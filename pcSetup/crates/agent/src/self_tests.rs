@@ -1,0 +1,532 @@
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+use gravity_remote_core::config::BridgeConfig;
+use gravity_remote_core::diagnostics::run_acp_smoke_check;
+use gravity_remote_core::network;
+use gravity_remote_core::{CheckItem, CheckStatus};
+
+use crate::server::{build_router, AppState};
+
+pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
+    let mut results = Vec::new();
+
+    // Spin up an isolated ephemeral test server on 0.0.0.0:0
+    let mut test_cfg = cfg.clone();
+    test_cfg.pairing_pin = "654321".to_string();
+    test_cfg.approval_timeout_seconds = 1;
+
+    let state = AppState::new(test_cfg.clone(), false);
+    let router = build_router(state.clone());
+
+    let listener = match tokio::net::TcpListener::bind("0.0.0.0:0").await {
+        Ok(l) => l,
+        Err(e) => {
+            results.push(CheckItem {
+                id: "bind_ephemeral".to_string(),
+                name: "Bind 0.0.0.0 Ephemeral Server".to_string(),
+                status: CheckStatus::Fail,
+                detail: format!("Failed binding test listener: {}", e),
+                duration_ms: 0,
+            });
+            return results;
+        }
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    // Case 1: Loopback & LAN IP reachability (/api/health)
+    let t1 = Instant::now();
+    let mut hosts = vec!["127.0.0.1".to_string()];
+    if let Ok(ns) = network::inspect_network(cfg.port) {
+        for entry in ns.ips {
+            if !entry.is_virtual && !entry.is_tailscale {
+                hosts.push(entry.ip);
+                break;
+            }
+        }
+    }
+    let mut reach_ok = Vec::new();
+    let mut reach_err = Vec::new();
+    for host in &hosts {
+        match http_request(host, port, "GET", "/api/health", None, None).await {
+            Ok((200, body)) if body.contains("\"status\":\"ok\"") => {
+                reach_ok.push(format!("{}:{}", host, port));
+            }
+            Ok((code, body)) => reach_err.push(format!("{}:{} -> HTTP {} {}", host, port, code, body)),
+            Err(e) => reach_err.push(format!("{}:{} -> {}", host, port, e)),
+        }
+    }
+    results.push(CheckItem {
+        id: "test_lan_bind".to_string(),
+        name: "Test Loopback & LAN HTTP Bind (/api/health)".to_string(),
+        status: if reach_err.is_empty() {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if reach_err.is_empty() {
+            format!("OK trên {}", reach_ok.join(", "))
+        } else {
+            format!("OK: [{}] | Lỗi: [{}]", reach_ok.join(", "), reach_err.join("; "))
+        },
+        duration_ms: t1.elapsed().as_millis(),
+    });
+
+    // Case 2: Auth 401 & Brute-Force PIN Lockout 429 & Valid Token
+    let t2 = Instant::now();
+    let unauth_ok = matches!(
+        http_request("127.0.0.1", port, "GET", "/api/projects", None, None).await,
+        Ok((401, _))
+    );
+    let mut got_lockout = false;
+    for attempt in 1..=5 {
+        if let Ok((code, _)) = http_request(
+            "127.0.0.1",
+            port,
+            "POST",
+            "/api/pair",
+            None,
+            Some(r#"{"pin":"000000"}"#),
+        )
+        .await
+        {
+            if attempt == 5 && code == 429 {
+                got_lockout = true;
+            }
+        }
+    }
+    // Pair directly via AuthManager for a different client key to test valid token flow
+    let valid_token = state
+        .auth
+        .pair_with_pin("test-client-2", "654321")
+        .map(|(t, _)| t)
+        .ok();
+    let authed_projects_ok = match valid_token.as_deref() {
+        Some(tok) => matches!(
+            http_request("127.0.0.1", port, "GET", "/api/projects", Some(tok), None).await,
+            Ok((200, _))
+        ),
+        None => false,
+    };
+
+    results.push(CheckItem {
+        id: "test_auth_bruteforce".to_string(),
+        name: "Test Bảo mật Token (401) & Chống dò PIN (429)".to_string(),
+        status: if unauth_ok && got_lockout && authed_projects_ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: format!(
+            "unauth_401={}, lockout_429={}, valid_token_200={}",
+            unauth_ok, got_lockout, authed_projects_ok
+        ),
+        duration_ms: t2.elapsed().as_millis(),
+    });
+
+    // Case 3: Path Traversal 403 Forbidden
+    let t3 = Instant::now();
+    let traversal_blocked = match valid_token.as_deref() {
+        Some(tok) => matches!(
+            http_request(
+                "127.0.0.1",
+                port,
+                "GET",
+                "/api/projects/..%5CWindows/diff",
+                Some(tok),
+                None,
+            )
+            .await,
+            Ok((403, _))
+        ),
+        None => false,
+    };
+    results.push(CheckItem {
+        id: "test_path_traversal".to_string(),
+        name: "Test Chặn Path Traversal (`..` -> 403 Forbidden)".to_string(),
+        status: if traversal_blocked {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if traversal_blocked {
+            "Chặn chính xác đường dẫn vượt ra ngoài allowed_roots".to_string()
+        } else {
+            "Không trả 403 khi truyền path traversal".to_string()
+        },
+        duration_ms: t3.elapsed().as_millis(),
+    });
+
+    // Case 4: Approval Timeout Auto-Deny
+    let t4 = Instant::now();
+    let approval_timeout_ok = if let Some(ref tok) = valid_token {
+        test_approval_timeout_flow(&state, port, tok).await
+    } else {
+        false
+    };
+    results.push(CheckItem {
+        id: "test_approval_timeout".to_string(),
+        name: "Test Approval Timeout Tự Động Deny".to_string(),
+        status: if approval_timeout_ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if approval_timeout_ok {
+            "Hết timeout tự động trả Deny an toàn, không treo agent".to_string()
+        } else {
+            "Không nhận được approval_resolved=deny khi timeout".to_string()
+        },
+        duration_ms: t4.elapsed().as_millis(),
+    });
+
+    // Case 5: WebSocket Disconnect & ReplayBuffer Recovery
+    let t5 = Instant::now();
+    let replay_ok = if let Some(ref tok) = valid_token {
+        test_ws_replay_flow(&state, port, tok).await
+    } else {
+        false
+    };
+    results.push(CheckItem {
+        id: "test_ws_replay".to_string(),
+        name: "Test Rớt mạng WebSocket & Khôi phục ReplayBuffer".to_string(),
+        status: if replay_ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if replay_ok {
+            "Reconnect với ?last_event_id= khôi phục đủ 100% event bị lỡ".to_string()
+        } else {
+            "Mất event hoặc không kết nối lại được WebSocket".to_string()
+        },
+        duration_ms: t5.elapsed().as_millis(),
+    });
+
+    // Case 6: PATCH session config + /ws/events + First-frame WS Auth + Device Revocation
+    let t6 = Instant::now();
+    let contract_ok = test_patch_ws_auth_and_device_revoke(&state, port).await;
+    results.push(CheckItem {
+        id: "test_patch_and_revoke".to_string(),
+        name: "Test PATCH Session, WS First-Frame Auth & Thu hồi Thiết bị".to_string(),
+        status: if contract_ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if contract_ok {
+            "PATCH model/mode, WS first-frame auth + /ws/events và revoke token hoạt động chính xác".to_string()
+        } else {
+            "Lỗi PATCH session, WS first-frame auth hoặc revoke token".to_string()
+        },
+        duration_ms: t6.elapsed().as_millis(),
+    });
+
+    // Case 6: Live `agy acp` initialize + session/new + session/cancel + clean exit
+    if let Some(agy_exe) = gravity_remote_core::agy::discover_agy_executable() {
+        let cwd = cfg
+            .allowed_roots
+            .first()
+            .map(|s| Path::new(s).to_path_buf())
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        results.push(run_acp_smoke_check(&agy_exe, &cwd).await);
+    } else {
+        results.push(CheckItem {
+            id: "acp_lifecycle".to_string(),
+            name: "ACP JSON-RPC (initialize + session/new + cancel)".to_string(),
+            status: CheckStatus::Skip,
+            detail: "Bỏ qua vì chưa cài `agy` CLI".to_string(),
+            duration_ms: 0,
+        });
+    }
+
+    srv_handle.abort();
+    results
+}
+
+async fn test_approval_timeout_flow(state: &AppState, port: u16, token: &str) -> bool {
+    let sid = state.sessions.create_test_session(1);
+    let url = format!("ws://127.0.0.1:{}/ws/sessions/{}?token={}", port, sid, token);
+    let Ok((mut ws, _)) = connect_async(&url).await else {
+        return false;
+    };
+    let prompt_msg = json!({ "type": "prompt", "text": "__TRIGGER_APPROVAL__" }).to_string();
+    if ws.send(WsMsg::Text(prompt_msg.into())).await.is_err() {
+        return false;
+    }
+
+    let mut saw_required = false;
+    let mut saw_denied = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    let t = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                    if t == "approval_required" {
+                        saw_required = true;
+                    } else if t == "approval_resolved"
+                        && v.get("decision").and_then(|d| d.as_str()) == Some("deny")
+                    {
+                        saw_denied = true;
+                    } else if t == "turn_complete" && saw_required && saw_denied {
+                        return true;
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    false
+}
+
+async fn test_ws_replay_flow(state: &AppState, port: u16, token: &str) -> bool {
+    let sid = state.sessions.create_test_session(1);
+    let url1 = format!("ws://127.0.0.1:{}/ws/sessions/{}?token={}", port, sid, token);
+    let Ok((mut ws1, _)) = connect_async(&url1).await else {
+        return false;
+    };
+
+    let _ = ws1
+        .send(WsMsg::Text(json!({ "type": "prompt", "text": "part1" }).to_string().into()))
+        .await;
+
+    let mut last_eid = 0u64;
+    let deadline1 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline1 {
+        match tokio::time::timeout(Duration::from_millis(300), ws1.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    if let Some(eid) = v.get("event_id").and_then(|e| e.as_u64()) {
+                        last_eid = last_eid.max(eid);
+                    }
+                    if v.get("type").and_then(|t| t.as_str()) == Some("turn_complete") {
+                        break;
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    let _ = ws1.close(None).await;
+    if last_eid == 0 {
+        return false;
+    }
+
+    // Trigger a prompt while disconnected
+    if state.sessions.send_prompt(&sid, "missed_while_offline".to_string()).await.is_err() {
+        return false;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // Reconnect with last_event_id and verify missed event arrives
+    let url2 = format!(
+        "ws://127.0.0.1:{}/ws/sessions/{}?token={}&last_event_id={}",
+        port, sid, token, last_eid
+    );
+    let Ok((mut ws2, _)) = connect_async(&url2).await else {
+        return false;
+    };
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline2 {
+        match tokio::time::timeout(Duration::from_millis(300), ws2.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                if txt.contains("missed_while_offline") {
+                    return true;
+                }
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+async fn test_patch_ws_auth_and_device_revoke(state: &AppState, port: u16) -> bool {
+    let Ok((tok, _)) = state
+        .auth
+        .pair_with_pin_for_device("127.0.0.10", "654321", Some("TestPhone"))
+    else {
+        return false;
+    };
+
+    let sid = state.sessions.create_test_session(1);
+
+    let patch_body = r#"{"model":"gemini-4-hydrogen-xhigh","mode":"plan"}"#;
+    let Ok((200, patch_resp)) = http_request(
+        "127.0.0.1",
+        port,
+        "PATCH",
+        &format!("/api/sessions/{}", sid),
+        Some(&tok),
+        Some(patch_body),
+    )
+    .await
+    else {
+        return false;
+    };
+    if !patch_resp.contains("gemini-4-hydrogen-xhigh") || !patch_resp.contains("plan") {
+        return false;
+    }
+
+    let ev_url = format!("ws://127.0.0.1:{}/ws/events", port);
+    let Ok((mut ev_ws, _)) = connect_async(&ev_url).await else {
+        return false;
+    };
+    let auth_frame = json!({ "type": "auth", "token": tok, "last_event_id": 0 }).to_string();
+    if ev_ws.send(WsMsg::Text(auth_frame.into())).await.is_err() {
+        return false;
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    if state
+        .sessions
+        .send_prompt(&sid, "multiplex_ping".to_string())
+        .await
+        .is_err()
+    {
+        return false;
+    }
+
+    let mut saw_pc_event = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(300), ev_ws.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                if txt.contains("pc_event") && txt.contains("turn_complete") {
+                    saw_pc_event = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    let _ = ev_ws.close(None).await;
+    if !saw_pc_event {
+        return false;
+    }
+
+    let Ok((200, devs_json)) = http_request("127.0.0.1", port, "GET", "/api/devices", Some(&tok), None).await else {
+        return false;
+    };
+    let Ok(devs_val) = serde_json::from_str::<Value>(&devs_json) else {
+        return false;
+    };
+    let Some(token_id) = devs_val
+        .get("devices")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|item| item.get("device_name").and_then(|n| n.as_str()) == Some("TestPhone"))
+        })
+        .and_then(|item| item.get("token_id").and_then(|v| v.as_str()))
+        .map(|s| s.to_string())
+    else {
+        return false;
+    };
+
+    let Ok((200, del_resp)) = http_request(
+        "127.0.0.1",
+        port,
+        "DELETE",
+        &format!("/api/devices/{}", token_id),
+        Some(&tok),
+        None,
+    )
+    .await
+    else {
+        return false;
+    };
+    if !del_resp.contains("true") {
+        return false;
+    }
+
+    matches!(
+        http_request("127.0.0.1", port, "GET", "/api/sessions", Some(&tok), None).await,
+        Ok((401, _))
+    )
+}
+
+async fn http_request(
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let addr = format!("{}:{}", host, port);
+    let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| format!("Connect timeout {}", addr))?
+        .map_err(|e| format!("Connect failed {}: {}", addr, e))?;
+
+    let mut req = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", method, path, addr);
+    if let Some(tok) = token {
+        req.push_str(&format!("Authorization: Bearer {}\r\n", tok));
+    }
+    if let Some(b) = body {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+        req.push_str("\r\n");
+        req.push_str(b);
+    } else {
+        req.push_str("\r\n");
+    }
+
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut raw)).await;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("Invalid HTTP response: {}", text))?;
+    let body_part = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    Ok((status, body_part))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_bridge_edge_cases_end_to_end() {
+        let mut cfg = BridgeConfig::default();
+        cfg.agy_executable = "nonexistent-agy-for-unit-test".to_string();
+        let items = run_edge_case_suite(&cfg).await;
+        for item in &items {
+            if item.id != "acp_lifecycle" {
+                assert_eq!(
+                    item.status,
+                    CheckStatus::Pass,
+                    "Edge case '{}' failed: {}",
+                    item.name,
+                    item.detail
+                );
+            }
+        }
+    }
+}

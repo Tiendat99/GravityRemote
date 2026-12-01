@@ -1,0 +1,253 @@
+package com.gravity.remote.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.RulePreset
+import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.ui.theme.GravityTheme
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SessionControlSheet(
+    pcStates: Map<String, PcRuntimeState>,
+    activePc: PcRuntimeState?,
+    activeProjectId: String?,
+    selectedModelId: String,
+    selectedMode: AgentMode,
+    rulePresets: List<RulePreset>,
+    onSelectPc: (String) -> Unit,
+    onSelectProject: (String) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSelectMode: (AgentMode) -> Unit,
+    onToggleRule: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "Không gian làm việc & Mô hình",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+
+            // 1. PC Switcher
+            if (pcStates.isNotEmpty()) {
+                SectionLabel("Máy tính PC")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pcStates.values.forEach { pc ->
+                        val selected = pc.profile.id == activePc?.profile?.id
+                        ChoicePill(
+                            label = pc.profile.displayName + if (pc.isOnline) "" else " (Offline)",
+                            selected = selected,
+                            onClick = { onSelectPc(pc.profile.id) },
+                        )
+                    }
+                }
+            }
+
+            // 2. Project Switcher
+            if (activePc != null && activePc.projects.isNotEmpty()) {
+                SectionLabel("Dự án Workspace")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    activePc.projects.forEach { proj ->
+                        val selected = proj.id == activeProjectId
+                        val branch = proj.git_branch?.let { " ($it)" }.orEmpty()
+                        ChoicePill(
+                            label = "${proj.name}$branch",
+                            selected = selected,
+                            onClick = { onSelectProject(proj.id) },
+                        )
+                    }
+                }
+            }
+
+            // 3. Model Selector
+            if (activePc != null && activePc.models.isNotEmpty()) {
+                SectionLabel("Mô hình AI (đổi trực tiếp trong chat)")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    activePc.models.forEach { m ->
+                        val selected = m.id == selectedModelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.accentSoft else palette.panelElevated)
+                                .border(
+                                    1.dp,
+                                    if (selected) palette.accent else palette.border,
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onSelectModel(m.id) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = m.name.ifBlank { m.id },
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = palette.textPrimary,
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Agent Mode Selector
+            SectionLabel("Chế độ thực thi (Agent Mode)")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AgentMode.entries.forEach { mode ->
+                    val selected = mode == selectedMode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.accentSoft else palette.panelElevated)
+                            .border(
+                                1.dp,
+                                if (selected) palette.accent else palette.border,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .clickable { onSelectMode(mode) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = mode.label,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) palette.accent else palette.textPrimary,
+                            )
+                            Text(
+                                text = mode.description,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Rule Presets Quick Toggles
+            if (rulePresets.isNotEmpty()) {
+                SectionLabel("Quy tắc đính kèm (Rules)")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rulePresets.forEach { rule ->
+                        ChoicePill(
+                            label = rule.title,
+                            selected = rule.enabled,
+                            onClick = { onToggleRule(rule.id, !rule.enabled) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val palette = GravityTheme.colors
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = palette.textMuted,
+    )
+}
+
+@Composable
+private fun ChoicePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    Text(
+        text = label,
+        fontSize = 13.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) palette.accent else palette.textPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(if (selected) palette.accentSoft else palette.panelElevated)
+            .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(99.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+    )
+}

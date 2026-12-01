@@ -1,0 +1,40 @@
+name: Bug Report
+description: Báo cáo lỗi xảy ra ở PC Agent/Setup hoặc ứng dụng Android
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Thành phần gặp lỗi
+      options:
+        - PC App (pcSetup)
+        - Android App (mobileSetup)
+        - Kết nối LAN / Tailscale / WebSocket
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Mô tả lỗi
+      description: Mô tả rõ hành vi thực tế và hành vi kỳ vọng.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Các bước tái hiện
+      placeholder: |
+        1. Mở Gravity Remote Setup trên PC...
+        2. Kết nối từ điện thoại Android...
+        3. Lỗi xuất hiện...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Môi trường
+      placeholder: |
+        - Windows version:
+        - Android version / Device:
+        - App version:

@@ -1,0 +1,43 @@
+name: PC App CI (Rust)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pcSetup/**"
+      - ".github/workflows/pc-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "pcSetup/**"
+      - ".github/workflows/pc-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    name: Test & Build Windows Agent/Setup
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pcSetup
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pcSetup
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked

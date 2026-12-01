@@ -1,0 +1,185 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIconBuilder};
+
+use gravity_remote_core::config::{app_data_dir, install_dir, load_or_default_config, BridgeConfig};
+use gravity_remote_core::win::build_hidden_command;
+
+use crate::server::{run_server, AppState};
+
+const TRAY_ICON_RGBA: &[u8] = include_bytes!("../../../assets/tray_icon_32x32.rgba");
+
+#[derive(Clone, Copy)]
+enum TrayCmd {
+    OpenDashboard,
+    CheckUpdates,
+    OpenConfigDir,
+    RestartServer,
+    Quit,
+}
+
+pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
+    let event_loop = EventLoopBuilder::<TrayCmd>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let icon = Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), 32, 32)
+        .map_err(|e| format!("Failed creating tray icon: {}", e))?;
+
+    let menu = Menu::new();
+    let status_item = MenuItem::new(
+        format!(
+            "Gravity Remote v{} · Port {}/TCP (PIN {})",
+            gravity_remote_core::APP_VERSION,
+            initial_cfg.port,
+            initial_cfg.pairing_pin
+        ),
+        false,
+        None,
+    );
+    let open_dash = MenuItem::new("Mở Setup & QR Dashboard", true, None);
+    let check_updates = MenuItem::new("Kiểm tra cập nhật...", true, None);
+    let open_cfg = MenuItem::new("Mở thư mục cấu hình", true, None);
+    let restart_srv = MenuItem::new("Khởi động lại Listener", true, None);
+    let quit_item = MenuItem::new("Thoát Gravity Remote Agent", true, None);
+
+    let open_dash_id = open_dash.id().clone();
+    let check_updates_id = check_updates.id().clone();
+    let open_cfg_id = open_cfg.id().clone();
+    let restart_id = restart_srv.id().clone();
+    let quit_id = quit_item.id().clone();
+
+    let _ = menu.append(&status_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&open_dash);
+    let _ = menu.append(&check_updates);
+    let _ = menu.append(&open_cfg);
+    let _ = menu.append(&restart_srv);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&quit_item);
+
+    let _tray_icon = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip(format!(
+            "Gravity Remote Agent v{} (Port {})",
+            gravity_remote_core::APP_VERSION,
+            initial_cfg.port
+        ))
+        .with_icon(icon)
+        .build()
+        .map_err(|e| format!("Failed building tray icon: {}", e))?;
+
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        if event.id == open_dash_id {
+            let _ = proxy.send_event(TrayCmd::OpenDashboard);
+        } else if event.id == check_updates_id {
+            let _ = proxy.send_event(TrayCmd::CheckUpdates);
+        } else if event.id == open_cfg_id {
+            let _ = proxy.send_event(TrayCmd::OpenConfigDir);
+        } else if event.id == restart_id {
+            let _ = proxy.send_event(TrayCmd::RestartServer);
+        } else if event.id == quit_id {
+            let _ = proxy.send_event(TrayCmd::Quit);
+        }
+    })));
+
+    let server_handle: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+        Arc::new(Mutex::new(None));
+    spawn_server_thread(initial_cfg, Arc::clone(&server_handle));
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if let Event::UserEvent(cmd) = event {
+            match cmd {
+                TrayCmd::OpenDashboard => {
+                    let setup_exe = install_dir().join("Gravity Remote Setup.exe");
+                    if setup_exe.is_file() {
+                        let _ = build_hidden_command(&setup_exe.to_string_lossy(), &[], None).spawn();
+                    } else {
+                        let cfg = load_or_default_config();
+                        let url = format!("http://127.0.0.1:{}", cfg.port);
+                        let _ = build_hidden_command("cmd.exe", &["/C", "start", "", &url], None).spawn();
+                    }
+                }
+                TrayCmd::CheckUpdates => {
+                    let setup_exe = install_dir().join("Gravity Remote Setup.exe");
+                    if setup_exe.is_file() {
+                        let _ = build_hidden_command(
+                            &setup_exe.to_string_lossy(),
+                            &["--open-updates"],
+                            None,
+                        )
+                        .spawn();
+                    } else if let Ok(cur) = std::env::current_exe() {
+                        let _ = build_hidden_command(
+                            &cur.to_string_lossy(),
+                            &["--open-updates"],
+                            None,
+                        )
+                        .spawn();
+                    }
+                }
+                TrayCmd::OpenConfigDir => {
+                    let dir = app_data_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = build_hidden_command("explorer.exe", &[&dir.to_string_lossy()], None).spawn();
+                }
+                TrayCmd::RestartServer => {
+                    if let Some(tx) = server_handle.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let cfg = load_or_default_config();
+                    status_item.set_text(format!(
+                        "Gravity Remote v{} · Port {}/TCP (PIN {})",
+                        gravity_remote_core::APP_VERSION,
+                        cfg.port,
+                        cfg.pairing_pin
+                    ));
+                    spawn_server_thread(cfg, Arc::clone(&server_handle));
+                }
+                TrayCmd::Quit => {
+                    if let Some(tx) = server_handle.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_server_thread(
+    cfg: BridgeConfig,
+    handle_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    *handle_slot.lock().unwrap() = Some(tx);
+
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        rt.block_on(async move {
+            let bind_addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
+                .parse()
+                .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], cfg.port)));
+            let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "gravity-pc".to_string());
+            let _mdns = crate::mdns::spawn_mdns_broadcaster(host_name, cfg.port);
+            let state = AppState::new(cfg, true);
+
+            tokio::select! {
+                res = run_server(state, bind_addr) => {
+                    if let Err(e) = res {
+                        eprintln!("[GravityRemoteAgent] Server exited: {}", e);
+                    }
+                }
+                _ = rx => {}
+            }
+        });
+    });
+}

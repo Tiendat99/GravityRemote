@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gravity Remote Setup</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --panel: #10182b;
+      --panel-2: #16213a;
+      --border: #253456;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      user-select: none;
+    }
+    .shell { display: grid; grid-template-columns: 240px 1fr; height: 100vh; }
+    .sidebar {
+      background: var(--panel); border-right: 1px solid var(--border);
+      padding: 20px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, #0ea5e9, #3b82f6);
+      display: grid; place-items: center; font-weight: 800; color: #fff;
+    }
+    .brand-title { font-weight: 700; font-size: 14px; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .nav-btn {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+      cursor: pointer; text-align: left;
+    }
+    .nav-btn:hover { background: var(--panel-2); color: var(--text); }
+    .nav-btn.active { background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.35); color: var(--accent); }
+    .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+
+    .main { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+    .topbar {
+      padding: 16px 24px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; background: rgba(16,24,43,.7);
+    }
+    .topbar h1 { margin: 0; font-size: 18px; }
+    .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .pill.pass { background: rgba(34,197,94,.14); color: #86efac; }
+    .pill.warn { background: rgba(245,158,11,.14); color: #fde68a; }
+    .pill.fail { background: rgba(239,68,68,.14); color: #fca5a5; }
+    .pill.idle { background: var(--panel-2); color: var(--muted); }
+
+    .content { flex: 1; overflow-y: auto; padding: 20px 24px; }
+    .page { display: none; flex-direction: column; gap: 14px; }
+    .page.active { display: flex; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px 16px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 14px; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+
+    .check-row {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border);
+    }
+    .check-name { font-weight: 600; font-size: 13px; }
+    .check-detail { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+
+    .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    button.btn {
+      border: none; border-radius: 9px; padding: 9px 15px; font-weight: 600;
+      font-size: 13px; cursor: pointer; color: #fff;
+    }
+    button.btn-primary { background: var(--accent-2); }
+    button.btn-primary:hover { background: #0369a1; }
+    button.btn-secondary { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+    button.btn-danger { background: #b91c1c; }
+    button.btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
+    input[type=text], input[type=number], textarea {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+    }
+    .toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+    .log-box {
+      background: #050811; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.5;
+      max-height: 260px; overflow-y: auto; white-space: pre-wrap; user-select: text;
+    }
+    .qr-wrap {
+      display: flex; gap: 20px; align-items: center; flex-wrap: wrap;
+    }
+    .qr-box {
+      background: #fff; padding: 10px; border-radius: 12px; width: 196px; height: 196px;
+      display: grid; place-items: center;
+    }
+    .qr-box svg { width: 176px; height: 176px; }
+    .mono { font-family: Consolas, monospace; user-select: text; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">G</div>
+      <div>
+        <div class="brand-title">Gravity Remote</div>
+        <div class="brand-sub">PC Setup &amp; Diagnostics</div>
+      </div>
+    </div>
+    <button class="nav-btn active" data-page="checks">1. Kiểm tra PC</button>
+    <button class="nav-btn" data-page="config">2. Cài đặt &amp; Startup</button>
+    <button class="nav-btn" data-page="tests">3. Testing Edge Cases</button>
+    <button class="nav-btn" data-page="pair">4. Ghép đôi Mobile</button>
+    <button class="nav-btn" data-page="updates">5. Cập nhật</button>
+    <div class="sidebar-foot">
+      <div id="app-version-text" style="font-weight:600;color:var(--text);margin-bottom:4px;">Phiên bản: v...</div>
+      <div id="agent-status-text">Agent: đang kiểm tra...</div>
+      <div id="install-path-text" class="muted" style="margin-top:4px;word-break:break-all;"></div>
+    </div>
+  </aside>
+
+  <section class="main">
+    <header class="topbar">
+      <h1 id="page-title">Kiểm tra điều kiện hệ thống PC</h1>
+      <span id="overall-badge" class="pill idle">Chưa kiểm tra</span>
+    </header>
+
+    <div class="content">
+      <div id="auto-upgrade-banner" class="card" style="display:none;margin-bottom:14px;border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.10);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <div>
+            <strong style="color:#86efac;">Tự động nâng cấp Listener &amp; Dịch vụ hoàn tất</strong>
+            <div id="auto-upgrade-banner-text" class="muted" style="color:var(--text);margin-top:3px;"></div>
+          </div>
+          <button class="btn btn-secondary" id="btn-dismiss-upgrade-banner" type="button" style="padding:5px 10px;font-size:12px;">Ẩn</button>
+        </div>
+      </div>
+      <!-- Page 1: Checks -->
+      <div id="page-checks" class="page active">
+        <div class="card">
+          <div class="btn-row" style="justify-content:space-between;">
+            <div>
+              <h3>Trạng thái sẵn sàng kết nối Mobile</h3>
+              <div class="muted">Kiểm tra Windows, dung lượng, `agy` CLI/Auth, mạng LAN/Tailscale, Firewall Private và chế độ Sleep.</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="btn-run-checks">Quét lại hệ thống</button>
+              <button class="btn btn-primary" id="btn-quick-install">Cài đặt &amp; Sửa tự động</button>
+            </div>
+          </div>
+        </div>
+        <div id="checks-list" class="grid-2"></div>
+      </div>
+
+      <!-- Page 2: Config & Install -->
+      <div id="page-config" class="page">
+        <div class="card grid-2">
+          <label class="field">
+            <span>Cổng kết nối (TCP Port)</span>
+            <input id="cfg-port" type="number" min="1" max="65535" value="8765" />
+          </label>
+          <label class="field">
+            <span>Mã ghép đôi Pairing PIN (6 số)</span>
+            <div class="btn-row">
+              <input id="cfg-pin" type="text" maxlength="6" style="flex:1;" />
+              <button class="btn btn-secondary" id="btn-gen-pin" type="button">Random</button>
+            </div>
+          </label>
+          <label class="field" style="grid-column: span 2;">
+            <span>Thư mục Workspace cho phép (mỗi dòng 1 đường dẫn)</span>
+            <textarea id="cfg-roots" rows="3"></textarea>
+          </label>
+          <div style="grid-column: span 2; display:flex; flex-direction:column; gap:8px;">
+            <label class="toggle">
+              <input id="cfg-autostart" type="checkbox" checked />
+              <span>Tự động chạy ngầm phần CLI Listener (`GravityRemoteAgent`) khi bật / khởi động lại PC (không mở cửa sổ)</span>
+            </label>
+            <label class="toggle">
+              <input id="cfg-keepawake" type="checkbox" />
+              <span>Tắt tự động Sleep khi cắm nguồn AC (`powercfg /change standby-timeout-ac 0`)</span>
+            </label>
+          </div>
+        </div>
+        <div class="card btn-row">
+          <button class="btn btn-primary" id="btn-save-install">Lưu cấu hình &amp; Cài đặt vào Windows</button>
+          <button class="btn btn-secondary" id="btn-install-agy">Cài / Cập nhật `agy` CLI</button>
+          <button class="btn btn-secondary" id="btn-agy-login">Đăng nhập Google (`agy acp --login`)</button>
+          <button class="btn btn-danger" id="btn-uninstall">Gỡ cài đặt</button>
+        </div>
+        <div class="card">
+          <h3>Nhật ký cài đặt</h3>
+          <div id="install-log" class="log-box">Sẵn sàng.</div>
+        </div>
+      </div>
+
+      <!-- Page 3: Comprehensive Edge-Case Tests -->
+      <div id="page-tests" class="page">
+        <div class="card btn-row" style="justify-content:space-between;">
+          <div>
+            <h3>Bộ kiểm thử mọi tình huống (Edge-Case Diagnostics)</h3>
+            <div class="muted">Test thật: ACP initialize/cancel, bind LAN &amp; 127.0.0.1, Auth 401/429 brute-force, Path Traversal 403, Approval Timeout Deny, WS ReplayBuffer.</div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="btn-run-tests">Chạy toàn bộ Test Suite</button>
+            <button class="btn btn-secondary" id="btn-export-report">Xuất Diagnostic JSON</button>
+          </div>
+        </div>
+        <div id="tests-list" class="grid-2"></div>
+        <div class="card">
+          <h3>Chi tiết kết quả</h3>
+          <div id="tests-log" class="log-box">Bấm "Chạy toàn bộ Test Suite" để kiểm tra toàn diện.</div>
+        </div>
+      </div>
+
+      <!-- Page 4: Pair -->
+      <div id="page-pair" class="page">
+        <div class="card qr-wrap">
+          <div style="display:flex;flex-direction:column;gap:8px;align-items:center;">
+            <div class="btn-row" id="qr-mode-tabs" style="gap:6px;">
+              <button class="btn btn-primary" id="qr-tab-lan" type="button" style="padding:5px 10px;font-size:12px;">LAN + Tailscale</button>
+              <button class="btn btn-secondary" id="qr-tab-ts" type="button" style="padding:5px 10px;font-size:12px;display:none;">Tailscale Riêng</button>
+            </div>
+            <div id="qr-container" class="qr-box"><span class="muted">Chưa có QR</span></div>
+          </div>
+          <div style="flex:1; min-width:240px; display:flex; flex-direction:column; gap:8px;">
+            <h3>Thông tin kết nối trên điện thoại</h3>
+            <div><span class="muted">LAN URL:</span> <span id="pair-lan-url" class="mono">-</span></div>
+            <div><span class="muted">Tailscale URL:</span> <span id="pair-ts-url" class="mono">-</span></div>
+            <div><span class="muted">Pairing PIN:</span> <strong id="pair-pin-val" class="mono">-</strong></div>
+            <div class="muted" style="font-size:12px;">Quét QR 1 lần để tự động lưu cả LAN Wi-Fi và Tailscale 4G/5G.</div>
+            <div class="btn-row" style="margin-top:8px;">
+              <button class="btn btn-primary" id="btn-start-agent">Khởi động / Restart Listener ngầm</button>
+              <button class="btn btn-secondary" id="btn-min-tray">Thu nhỏ xuống System Tray</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Page 5: Updates -->
+      <div id="page-updates" class="page">
+        <div class="card">
+          <div class="btn-row" style="justify-content:space-between;">
+            <div>
+              <h3>Cập nhật từ GitHub Releases (<span class="mono">Tiendat99/GravityRemote</span>)</h3>
+              <div class="muted">Chỉ kiểm tra khi bạn chủ động bấm nút. Khi chạy bản Setup mới hơn, hệ thống tự động cập nhật toàn bộ Listener &amp; dịch vụ đang chạy.</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-check-update" type="button">Kiểm tra cập nhật</button>
+              <button class="btn btn-secondary" id="btn-open-releases" type="button">Mở GitHub Releases</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div>
+              <div class="muted">Phiên bản hiện tại: <strong id="upd-cur-ver" class="mono" style="color:var(--text);">v-</strong></div>
+              <div class="muted" style="margin-top:4px;">Phiên bản mới nhất trên GitHub: <strong id="upd-latest-ver" class="mono" style="color:var(--accent);">-</strong></div>
+            </div>
+            <span id="upd-status-pill" class="pill idle">Chưa kiểm tra</span>
+          </div>
+          <div id="upd-message" class="muted">Bấm "Kiểm tra cập nhật" để kiểm tra phiên bản mới nhất trên GitHub.</div>
+          <div id="upd-asset-info" class="muted mono" style="display:none;font-size:12px;"></div>
+          <div class="btn-row" id="upd-action-row" style="display:none;">
+            <button class="btn btn-primary" id="btn-apply-update" type="button">Tải &amp; Cập nhật tự động ngay</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Ghi chú phát hành (Release Notes)</h3>
+          <div id="upd-notes" class="log-box">Chưa có dữ liệu.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const titles = {
+    checks: "Kiểm tra điều kiện hệ thống PC",
+    config: "Cấu hình & Tự động khởi động cùng Windows",
+    tests: "Testing toàn diện mọi Case",
+    pair: "Ghép đôi với điện thoại",
+    updates: "Kiểm tra & Cập nhật Gravity Remote"
+  };
+
+  function activatePage(id) {
+    document.querySelectorAll(".nav-btn").forEach((n) => n.classList.toggle("active", n.dataset.page === id));
+    document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + id));
+    document.getElementById("page-title").textContent = titles[id] || "";
+  }
+
+  document.querySelectorAll(".nav-btn").forEach((b) => {
+    b.addEventListener("click", () => activatePage(b.dataset.page));
+  });
+
+  function send(action, payload = {}) {
+    window.ipc.postMessage(JSON.stringify({ action, ...payload }));
+  }
+
+  function pillClass(status) {
+    if (status === "Pass") return "pass";
+    if (status === "Warn") return "warn";
+    if (status === "Fail") return "fail";
+    return "idle";
+  }
+
+  function renderChecks(items) {
+    const root = document.getElementById("checks-list");
+    root.innerHTML = "";
+    let hasFail = false, hasWarn = false;
+    for (const it of items || []) {
+      if (it.status === "Fail") hasFail = true;
+      if (it.status === "Warn") hasWarn = true;
+      const row = document.createElement("div");
+      row.className = "check-row";
+      row.innerHTML = `<div><div class="check-name">${esc(it.name)}</div><div class="check-detail">${esc(it.detail)}</div></div>
+        <span class="pill ${pillClass(it.status)}">${esc(it.status.toUpperCase())}</span>`;
+      root.appendChild(row);
+    }
+    const badge = document.getElementById("overall-badge");
+    if (hasFail) { badge.className = "pill fail"; badge.textContent = "Cần sửa lỗi"; }
+    else if (hasWarn) { badge.className = "pill warn"; badge.textContent = "Có cảnh báo"; }
+    else if ((items || []).length > 0) { badge.className = "pill pass"; badge.textContent = "Sẵn sàng kết nối"; }
+  }
+
+  function renderTests(items) {
+    const root = document.getElementById("tests-list");
+    root.innerHTML = "";
+    const lines = [];
+    for (const it of items || []) {
+      const row = document.createElement("div");
+      row.className = "check-row";
+      row.innerHTML = `<div><div class="check-name">${esc(it.name)}</div><div class="check-detail">${esc(it.detail)}</div></div>
+        <span class="pill ${pillClass(it.status)}">${esc(it.status.toUpperCase())}</span>`;
+      root.appendChild(row);
+      lines.push(`[${it.status.toUpperCase()}] ${it.name}: ${it.detail} (${it.duration_ms} ms)`);
+    }
+    document.getElementById("tests-log").textContent = lines.join("\n") || "Chưa có kết quả.";
+  }
+
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function readConfigForm() {
+    return {
+      port: parseInt(document.getElementById("cfg-port").value, 10) || 8765,
+      pairing_pin: document.getElementById("cfg-pin").value.trim(),
+      allowed_roots: document.getElementById("cfg-roots").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+      auto_start: document.getElementById("cfg-autostart").checked,
+      keep_awake: document.getElementById("cfg-keepawake").checked,
+    };
+  }
+
+  let latestQrLan = "";
+  let latestQrTs = "";
+  let activeQrMode = "lan";
+  let currentReleaseUrl = "https://github.com/Tiendat99/GravityRemote/releases";
+  let initialPageApplied = false;
+
+  function renderActiveQr() {
+    const box = document.getElementById("qr-container");
+    const svg = activeQrMode === "ts" && latestQrTs ? latestQrTs : latestQrLan;
+    if (svg) box.innerHTML = svg;
+    document.getElementById("qr-tab-lan").className = activeQrMode === "lan" ? "btn btn-primary" : "btn btn-secondary";
+    document.getElementById("qr-tab-ts").className = activeQrMode === "ts" ? "btn btn-primary" : "btn btn-secondary";
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes) return "";
+    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return bytes + " B";
+  }
+
+  function renderUpdateStatus(ev) {
+    const checkBtn = document.getElementById("btn-check-update");
+    const applyBtn = document.getElementById("btn-apply-update");
+    const pill = document.getElementById("upd-status-pill");
+    const msg = document.getElementById("upd-message");
+    const latestEl = document.getElementById("upd-latest-ver");
+    const assetEl = document.getElementById("upd-asset-info");
+    const actionRow = document.getElementById("upd-action-row");
+    const notesEl = document.getElementById("upd-notes");
+
+    if (ev.status === "checking") {
+      checkBtn.disabled = true;
+      applyBtn.disabled = true;
+      pill.className = "pill idle";
+      pill.textContent = "Đang kiểm tra...";
+      msg.textContent = ev.message || "Đang kết nối GitHub...";
+    } else if (ev.status === "downloading" || ev.status === "installing") {
+      checkBtn.disabled = true;
+      applyBtn.disabled = true;
+      pill.className = "pill warn";
+      pill.textContent = ev.status === "downloading" ? "Đang tải..." : "Đang cài đặt...";
+      msg.textContent = ev.message || "";
+    } else if (ev.status === "error") {
+      checkBtn.disabled = false;
+      applyBtn.disabled = false;
+      pill.className = "pill fail";
+      pill.textContent = "Lỗi kiểm tra";
+      msg.textContent = ev.error || "Không kiểm tra được cập nhật.";
+    } else if (ev.status === "checked" && ev.result) {
+      checkBtn.disabled = false;
+      const r = ev.result;
+      document.getElementById("upd-cur-ver").textContent = "v" + (r.current_version || "-");
+      latestEl.textContent = "v" + (r.latest_version || "-");
+      msg.textContent = r.message || "";
+      if (r.release_url) currentReleaseUrl = r.release_url;
+      notesEl.textContent = (r.release_notes && r.release_notes.trim()) ? r.release_notes : "Không có ghi chú phát hành.";
+
+      if (r.update_available) {
+        pill.className = "pill warn";
+        pill.textContent = "Có bản mới";
+        if (r.asset_name && r.asset_url) {
+          const shaPart = r.expected_sha256 ? (" · SHA-256: " + r.expected_sha256.slice(0, 12) + "...") : "";
+          assetEl.textContent = r.asset_name + (r.asset_size ? (" (" + formatBytes(r.asset_size) + ")") : "") + shaPart;
+          assetEl.style.display = "block";
+          actionRow.style.display = "flex";
+          applyBtn.disabled = false;
+        } else {
+          assetEl.style.display = "none";
+          actionRow.style.display = "none";
+        }
+      } else {
+        pill.className = "pill pass";
+        pill.textContent = "Mới nhất";
+        assetEl.style.display = "none";
+        actionRow.style.display = "none";
+      }
+    }
+  }
+
+  document.getElementById("qr-tab-lan").onclick = () => { activeQrMode = "lan"; renderActiveQr(); };
+  document.getElementById("qr-tab-ts").onclick = () => { activeQrMode = "ts"; renderActiveQr(); };
+
+  window.__onRustEvent = (ev) => {
+    if (ev.type === "state") {
+      if (ev.app_version) {
+        document.getElementById("app-version-text").textContent = "Phiên bản: v" + ev.app_version;
+        document.getElementById("upd-cur-ver").textContent = "v" + ev.app_version;
+      }
+      if (ev.releases_page_url) {
+        currentReleaseUrl = ev.releases_page_url;
+      }
+      if (ev.auto_upgrade_notice) {
+        document.getElementById("auto-upgrade-banner").style.display = "block";
+        document.getElementById("auto-upgrade-banner-text").textContent = ev.auto_upgrade_notice;
+      }
+      if (!initialPageApplied && ev.open_updates) {
+        initialPageApplied = true;
+        activatePage("updates");
+      } else {
+        initialPageApplied = true;
+      }
+      if (ev.config) {
+        document.getElementById("cfg-port").value = ev.config.port || 8765;
+        document.getElementById("cfg-pin").value = ev.config.pairing_pin || "";
+        document.getElementById("cfg-roots").value = (ev.config.allowed_roots || []).join("\n");
+        document.getElementById("cfg-autostart").checked = !!ev.config.auto_start;
+        document.getElementById("cfg-keepawake").checked = !!ev.config.keep_awake;
+      }
+      if (ev.checks) renderChecks(ev.checks);
+      if (ev.tests) renderTests(ev.tests);
+      latestQrLan = ev.qr_svg || "";
+      latestQrTs = ev.qr_ts_svg || "";
+      document.getElementById("qr-tab-ts").style.display = latestQrTs ? "inline-block" : "none";
+      renderActiveQr();
+      document.getElementById("pair-lan-url").textContent = (ev.lan_urls && ev.lan_urls[0]) || "-";
+      document.getElementById("pair-ts-url").textContent = (ev.tailscale_urls && ev.tailscale_urls[0]) || "-";
+      document.getElementById("pair-pin-val").textContent = (ev.config && ev.config.pairing_pin) || "-";
+      document.getElementById("agent-status-text").textContent = ev.agent_running ? "Agent: Đang chạy ngầm" : "Agent: Chưa chạy";
+      document.getElementById("install-path-text").textContent = ev.install_dir || "";
+    } else if (ev.type === "update_status") {
+      renderUpdateStatus(ev);
+    } else if (ev.type === "log") {
+      const box = document.getElementById("install-log");
+      box.textContent += (box.textContent ? "\n" : "") + ev.message;
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+
+  document.getElementById("btn-dismiss-upgrade-banner").onclick = () => {
+    document.getElementById("auto-upgrade-banner").style.display = "none";
+  };
+  document.getElementById("btn-check-update").onclick = () => send("check_update");
+  document.getElementById("btn-apply-update").onclick = () => send("apply_update");
+  document.getElementById("btn-open-releases").onclick = () => send("open_release_url", { url: currentReleaseUrl });
+
+  document.getElementById("btn-run-checks").onclick = () => send("run_checks");
+  document.getElementById("btn-quick-install").onclick = () => send("install_all", readConfigForm());
+  document.getElementById("btn-save-install").onclick = () => send("install_all", readConfigForm());
+  document.getElementById("btn-install-agy").onclick = () => send("install_agy");
+  document.getElementById("btn-agy-login").onclick = () => send("agy_login");
+  document.getElementById("btn-uninstall").onclick = () => send("uninstall");
+  document.getElementById("btn-run-tests").onclick = () => send("run_tests", readConfigForm());
+  document.getElementById("btn-export-report").onclick = () => send("export_report");
+  document.getElementById("btn-start-agent").onclick = () => send("restart_agent");
+  document.getElementById("btn-min-tray").onclick = () => send("minimize_to_tray");
+  document.getElementById("btn-gen-pin").onclick = () => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    document.getElementById("cfg-pin").value = String(100000 + (arr[0] % 900000));
+  };
+
+  send("init");
+})();
+</script>
+</body>
+</html>

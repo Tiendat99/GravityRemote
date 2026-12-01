@@ -1,0 +1,72 @@
+# ==============================================================================
+# Gravity Remote (Remote Antigravity) - Git Ignore Rules
+# ==============================================================================
+
+# --- OS & Editors ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.vs/
+.idea/
+*.iml
+
+# --- Logs & Temp ---
+*.log
+*.tmp
+*.bak
+
+# --- PC App (pcSetup - Rust / Windows / WebView2) ---
+pcSetup/target/
+**/*.rs.bk
+pcSetup/*.WebView2/
+**/*.WebView2/
+*.exe
+*.dll
+*.pdb
+*.msi
+*.msix
+
+# --- Android App (mobileSetup - Gradle / Kotlin / Android) ---
+mobileSetup/.gradle/
+**/.gradle/
+mobileSetup/.kotlin/
+**/.kotlin/
+mobileSetup/build/
+mobileSetup/app/build/
+.cxx/
+.externalNativeBuild/
+.navigation/
+captures/
+*.hprof
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Android Local SDK & Signing Secrets
+mobileSetup/local.properties
+local.properties
+*.jks
+*.keystore
+mobileSetup/keystore.properties
+keystore.properties
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Keep Gradle Wrapper JAR tracked
+!mobileSetup/gradle/wrapper/gradle-wrapper.jar
+
+# --- Runtime / Local Secrets (safety guard) ---
+tokens.json
+*.sha256
+
+# --- Release Staging & Update Cache ---
+dist/
+release-assets/
+updates/

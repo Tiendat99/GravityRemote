@@ -1,0 +1,28 @@
+name: Feature Request
+description: Đề xuất tính năng mới hoặc cải tiến cho Gravity Remote
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: target
+    attributes:
+      label: Phạm vi đề xuất
+      options:
+        - PC App (pcSetup)
+        - Android App (mobileSetup)
+        - Cả PC & Android
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Vấn đề hoặc nhu cầu
+      description: Tính năng này giải quyết khó khăn gì khi điều khiển từ xa?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Giải pháp mong muốn
+    validations:
+      required: true

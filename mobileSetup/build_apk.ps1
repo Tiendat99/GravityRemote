@@ -1,0 +1,80 @@
+param(
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+
+# 1. Locate JDK 17/21 required by AGP 8.7 + Gradle 8.11 (avoid JDK 25)
+$jdkCandidates = @(
+    "C:\Program Files\Android\openjdk\jdk-21.0.8",
+    "C:\Program Files\Eclipse Adoptium\jdk-21.0.4.101-hotspot",
+    "C:\Program Files\Eclipse Adoptium\jdk-17",
+    $env:JAVA_HOME
+) | Where-Object { $_ -and (Test-Path (Join-Path $_ "bin\java.exe")) }
+
+if (-not $jdkCandidates) {
+    throw "Could not find JDK 17/21. Set JAVA_HOME to JDK 17 or 21."
+}
+$env:JAVA_HOME = @($jdkCandidates)[0].TrimEnd('\')
+Write-Host "[JDK] Using $($env:JAVA_HOME)"
+
+# 2. Locate Android SDK and write local.properties
+$sdkCandidates = @(
+    $env:ANDROID_HOME,
+    $env:ANDROID_SDK_ROOT,
+    "D:\Android\Sdk",
+    (Join-Path $env:LOCALAPPDATA "Android\Sdk")
+) | Where-Object { $_ -and (Test-Path $_) }
+
+if (-not $sdkCandidates) {
+    throw "Android SDK not found. Set ANDROID_HOME or install SDK at D:\Android\Sdk."
+}
+$sdkPath = @($sdkCandidates)[0].TrimEnd('\')
+$env:ANDROID_HOME = $sdkPath
+$env:ANDROID_SDK_ROOT = $sdkPath
+$escapedSdk = $sdkPath -replace '\\', '\\'
+"sdk.dir=$escapedSdk" | Set-Content -Path (Join-Path $PSScriptRoot "local.properties") -Encoding ASCII
+Write-Host "[SDK] Using $sdkPath"
+
+# 3. Ensure release keystore exists for direct APK installation
+$ksFile = Join-Path $PSScriptRoot "gravity-remote-release.jks"
+$ksProps = Join-Path $PSScriptRoot "keystore.properties"
+if (-not (Test-Path $ksFile)) {
+    $keytool = Join-Path $env:JAVA_HOME "bin\keytool.exe"
+    Write-Host "[KEYSTORE] Generating local release signing key..."
+    & $keytool -genkeypair -v -keystore $ksFile -storepass gravityremote -keypass gravityremote `
+        -alias gravityremote -keyalg RSA -keysize 2048 -validity 10000 `
+        -dname "CN=Gravity Remote, OU=Mobile, O=RemoteAntigravity, L=Local, S=Local, C=VN" | Out-Null
+}
+if (-not (Test-Path $ksProps)) {
+@"
+storeFile=gravity-remote-release.jks
+storePassword=gravityremote
+keyAlias=gravityremote
+keyPassword=gravityremote
+"@ | Set-Content -Path $ksProps -Encoding ASCII
+}
+
+# 4. Run unit & MockWebServer integration tests
+$gradlew = Join-Path $PSScriptRoot "gradlew.bat"
+if (-not $SkipTests) {
+    Write-Host "[TEST] Running unit tests..."
+    & $gradlew testDebugUnitTest --no-daemon
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+# 5. Assemble signed release APK
+Write-Host "[BUILD] Building signed release APK..."
+& $gradlew assembleRelease --no-daemon
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$apkSrc = Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"
+if (-not (Test-Path $apkSrc)) {
+    throw "Expected APK not found at $apkSrc"
+}
+$apkDst = Join-Path $PSScriptRoot "GravityRemote.apk"
+Copy-Item $apkSrc $apkDst -Force
+
+$sizeMb = [math]::Round((Get-Item $apkDst).Length / 1MB, 2)
+Write-Host "[OK] Built APK: $apkDst ($sizeMb MB)"
