@@ -94,7 +94,7 @@ jobs:
           Copy-Item target/release/gravity-remote-setup.exe ../dist/Gravity-Remote-Setup.exe -Force
 
       - name: Upload PC artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pc-release
           path: dist/Gravity-Remote-Setup.exe
@@ -155,7 +155,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk ../dist/GravityRemote.apk
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-release
           path: dist/GravityRemote.apk
