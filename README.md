@@ -1,97 +1,175 @@
+<div align="center">
+
+<img src="mobileSetup/app/src/main/res/drawable-nodpi/ic_brand_logo.png" alt="Gravity Remote Logo" width="96" height="96" />
+
 # Gravity Remote
+
+**Control and monitor your Windows Antigravity sessions from Android over LAN Wi-Fi or Tailscale.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
 [![Release](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Tiendat99/GravityRemote?label=Release&color=0ea5e9)](https://github.com/Tiendat99/GravityRemote/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208.0%2B-38bdf8)](#direct-download)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-Điều khiển và giám sát các phiên làm việc **Antigravity** trên PC Windows từ điện thoại Android qua Wi-Fi LAN hoặc Tailscale.
+**English** | [**Tiếng Việt**](./README.vi.md)
+
+</div>
 
 ---
 
-## Kiến trúc tổng quan
+## Direct Download
 
-- **PC Agent & Setup ([`pcSetup/`](./pcSetup)) — Rust Workspace**
-  - `crates/core` — Client giao tiếp `agy acp --stdio`, quản lý cấu hình, mạng, startup/service, chẩn đoán hệ thống và GitHub updater (`updater.rs`).
-  - `crates/agent` — Dịch vụ chạy nền (`GravityRemoteAgent.exe`, HTTP/WebSocket server cổng `8765`, quản lý session, xác thực PIN/token, Git service, mDNS, tray icon).
-  - `crates/setup` — Trình cài đặt, nâng cấp tự động & cấu hình GUI/CLI (`Gravity Remote Setup.exe`).
-  - `assets/` — Giao diện setup (`setup_ui/`), Web UI dự phòng (`web_ui/`) và icon/manifest.
-- **Android Client ([`mobileSetup/`](./mobileSetup)) — Native Kotlin + Jetpack Compose**
-  - `com.gravity.remote` (`minSdk 26`, `targetSdk 35`, Gradle `8.11.1`).
-  - Quét LAN/mDNS/QR offline (CameraX + ZXing), điều khiển đa PC, xem Git diff, theo dõi quota/session, duyệt lệnh nền qua `ForegroundService`, và tự cập nhật APK từ GitHub Releases (`update/AppUpdateManager.kt`).
+Click directly below to download the latest pre-built installers from [GitHub Releases](https://github.com/Tiendat99/GravityRemote/releases/latest):
 
----
+| Platform | Package | Requirements | Direct Download |
+| :--- | :--- | :--- | :--- |
+| **Windows PC** | `Gravity-Remote-Setup.exe` | Windows 10 / 11 (`x86_64`), WebView2 Runtime | [**Download `.exe`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe) |
+| **Android Mobile** | `GravityRemote.apk` | Android 8.0+ (`minSdk 26`, `targetSdk 35`) | [**Download `.apk`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) |
+| **Checksums** | `SHA256SUMS.txt` | Optional integrity verification | [**View SHA-256**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/SHA256SUMS.txt) |
 
-## Tính năng Cập nhật & Nâng cấp Tự động (GitHub Releases)
-
-Cả ứng dụng **PC** và **Android** kiểm tra phiên bản trực tiếp qua GitHub Releases API của repository [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
-
-- **Kiểm tra chủ động (Manual-Only Check):** Ứng dụng **không tự động gọi API cập nhật khi khởi động**. Việc kiểm tra chỉ chạy khi người dùng chủ động bấm nút:
-  - **Trên PC:** Tab **5. Cập nhật → Kiểm tra cập nhật** trong `Gravity Remote Setup.exe`, menu System Tray (**Kiểm tra cập nhật...**), hoặc CLI `Gravity Remote Setup.exe --check-update`.
-  - **Trên Android:** Mở **Cài đặt → Cập nhật ứng dụng (GitHub Releases) → Kiểm tra cập nhật**.
-- **Xác thực toàn vẹn (Security Best Practices):**
-  - Chỉ cho phép tải qua `HTTPS` từ GitHub Releases.
-  - Tự động đối chiếu mã băm **SHA-256** từ `SHA256SUMS.txt` / release asset digest và kiểm tra chữ ký định dạng tệp (`MZ` PE executable trên Windows; `PK` ZIP + `applicationId` `com.gravity.remote` trên Android).
-- **Tự động nâng cấp Listener & Dịch vụ trên PC:**
-  - Khi chạy `Gravity Remote Setup.exe` phiên bản mới hơn bản đã cài đặt (từ cửa sổ Setup, dòng lệnh `--auto-update`, hoặc sau khi tải bản mới trong tab Cập nhật), trình cài đặt sẽ tự động:
-    1. Dừng an toàn toàn bộ `GravityRemoteAgent.exe`, Scheduled Task `GravityRemoteAgent`, và các listener/dịch vụ đang chạy.
-    2. Giữ nguyên `config.json` (PIN, port, `allowed_roots`), `tokens.json` và lịch sử phiên tại `%LOCALAPPDATA%\GravityRemote\`.
-    3. Cập nhật file nhị phân trong `%LOCALAPPDATA%\Programs\GravityRemote\`, cập nhật `version.txt`, Scheduled Task và Registry phiên bản.
-    4. Khởi chạy lại `GravityRemoteAgent.exe --agent --tray` và xác thực `/api/health` hoạt động bình thường.
-- **Cập nhật APK trên Android:**
-  - Tải APK vào bộ nhớ cache nội bộ an toàn (`cache/updates/`), kiểm tra quyền `REQUEST_INSTALL_PACKAGES` (hướng dẫn bật nếu chưa cấp), rồi mở trình cài đặt hệ thống qua `FileProvider`.
+> [!TIP]
+> You can also browse all versions and release notes on the [Releases page](https://github.com/Tiendat99/GravityRemote/releases).
 
 ---
 
-## Cấu trúc Repository
+## Key Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Windows PC Host (`pcSetup/`)
+- **One-Click Setup & Tray Agent**: `Gravity Remote Setup.exe` installs and runs `GravityRemoteAgent.exe` in the background with a system tray icon and Windows Scheduled Task.
+- **ACP Bridge (`agy acp --stdio`)**: Full JSON-RPC 2.0 session management over HTTP & WebSocket on port `8765`.
+- **Zero-Config Discovery**: Built-in mDNS broadcaster (`_gravity-remote._tcp.local.`), QR pairing code, and Private-only Windows Firewall rule.
+- **Fallback Web UI**: Lightweight browser interface served from `assets/web_ui/` when needed.
+- **Safe Auto-Upgrade**: Launching a newer `Gravity Remote Setup.exe` gracefully stops running listeners, preserves `config.json` & `tokens.json`, updates binaries, and restarts the agent.
+
+</td>
+<td width="50%" valign="top">
+
+### Android Client (`mobileSetup/`)
+- **Instant Discovery**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner (no Google Play Services required), and Tailscale support.
+- **Multi-PC Fleet Control**: Manage multiple PCs, switch projects (`allowed_roots`), and run parallel ACP sessions simultaneously.
+- **Live Streaming & Approvals**: Real-time chat with collapsible thinking blocks, syntax-highlighted code blocks, slash commands, and high-priority `ForegroundService` notifications with **Allow Once / Allow Always / Deny** actions.
+- **Git Diff & Quota Monitor**: Inspect modified/added/deleted files, review colorized Git diffs, switch models/modes, and monitor model quota usage.
+- **Hardware-Backed Security**: Access tokens encrypted with Android Keystore (`AES-256-GCM`).
+
+</td>
+</tr>
+</table>
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    subgraph Mobile["Android App (Kotlin + Jetpack Compose)"]
+        UI["5 Screens (Fleet, Workspace, Diff, Quota, Setup)"]
+        Coord["MultiPcCoordinator + WsSessionClient"]
+        Disc["LanScanner + NsdHelper (mDNS) + QR (CameraX/ZXing)"]
+        Svc["AgentMonitorService + ApprovalNotifier"]
+    end
+
+    subgraph PC["Windows PC (Rust Workspace)"]
+        Axum["GravityRemoteAgent (:8765)<br/>Axum REST + WebSocket"]
+        Auth["AuthManager<br/>PIN Rate-Limit + SHA-256 Tokens"]
+        Sess["SessionManager + Git Service"]
+        ACP["AcpProcess (agy acp --stdio)"]
+        Setup["Gravity Remote Setup.exe<br/>WebView2 Wizard + Updater"]
+    end
+
+    UI <--> Coord
+    Coord <-->|"HTTP + WS /ws/sessions/{id}"| Axum
+    Disc -->|"GET /api/health & mDNS"| Axum
+    Svc <--> Coord
+    Axum --> Auth
+    Axum --> Sess
+    Sess <-->|"JSON-RPC 2.0"| ACP
+    Setup -.->|"Installs & Upgrades"| Axum
+```
+
+---
+
+## Quick Start
+
+1. **On Windows PC**:
+   - Download and run [`Gravity-Remote-Setup.exe`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe).
+   - Follow the setup wizard to configure your `allowed_roots`, PIN, and firewall rule, then start the background agent (`GravityRemoteAgent.exe --agent --tray`).
+   - Keep the QR code or 6-digit PIN ready.
+2. **On Android**:
+   - Download and install [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (enable *Install unknown apps* if prompted).
+   - Open **Gravity Remote** — it will automatically scan your Wi-Fi LAN / mDNS for your PC, or tap **Scan QR** to pair instantly.
+3. **Remote Access via Tailscale (Optional)**:
+   - Install Tailscale on both your PC and Android phone, then add your PC's Tailscale IP/hostname in the app for seamless access outside your home/office Wi-Fi.
+
+---
+
+## Built-in Auto-Updater (GitHub Releases)
+
+Both **PC** and **Android** apps check for updates directly via the GitHub Releases API of [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
+
+- **Manual-Only Check**: No background update API calls on startup. Updates are checked only when you trigger them:
+  - **PC**: Open `Gravity Remote Setup.exe` → **Update** tab → **Check for Updates**, use the System Tray menu (**Check for Updates...**), or run `Gravity Remote Setup.exe --check-update`.
+  - **Android**: Open **Setup → App Updates (GitHub Releases) → Check for Updates**.
+- **Integrity Verification**:
+  - Enforces `HTTPS` downloads strictly from GitHub Releases.
+  - Verifies **SHA-256** checksums against `SHA256SUMS.txt` / release asset digests and validates binary headers (`MZ` PE executable on Windows; `PK` ZIP + `com.gravity.remote` `applicationId` on Android).
+- **Seamless PC Upgrade**:
+  - When running a newer `Gravity Remote Setup.exe` (via GUI, `--auto-update`, or in-app update), the installer safely stops running `GravityRemoteAgent.exe` processes and Scheduled Task, preserves `%LOCALAPPDATA%\GravityRemote\` (`config.json`, `tokens.json`, session history), updates `%LOCALAPPDATA%\Programs\GravityRemote\`, and restarts `GravityRemoteAgent.exe --agent --tray` while verifying `/api/health`.
+
+---
+
+## Repository Structure
 
 ```text
 GravityRemote/
 ├── .github/
-│   ├── ISSUE_TEMPLATE/         # Bug report & Feature request forms
-│   ├── workflows/              # CI cho PC (Windows/Rust), Android (Gradle) & Release Publish
+│   ├── ISSUE_TEMPLATE/         # Bug report & Feature request templates
+│   ├── workflows/              # PC CI (Windows/Rust), Android CI (Gradle), & Release Publish
 │   ├── PULL_REQUEST_TEMPLATE.md
-│   └── dependabot.yml          # Tự động kiểm tra cập nhật dependencies hàng tuần
-├── pcSetup/                    # Ứng dụng PC (Rust Workspace)
+│   └── dependabot.yml          # Weekly dependency update checks
+├── pcSetup/                    # Windows PC App (Rust Workspace)
 │   ├── .cargo/config.toml
-│   ├── assets/
+│   ├── assets/                 # Setup UI, fallback Web UI, icons & manifests
 │   ├── crates/{core,agent,setup}/
 │   ├── Cargo.toml & Cargo.lock
 │   └── build_release.ps1
-├── mobileSetup/                # Ứng dụng Android (Kotlin + Compose)
+├── mobileSetup/                # Android App (Kotlin + Jetpack Compose)
 │   ├── app/
 │   ├── gradle/wrapper/
 │   ├── build.gradle.kts & settings.gradle.kts
 │   ├── keystore.properties.example
-│   ├── PLAN.md                 # Thiết kế chi tiết app Android
+│   ├── PLAN.md                 # Android technical design
 │   └── build_apk.ps1
 ├── scripts/
-│   └── bump-version.ps1        # Đồng bộ version giữa PC (Cargo.toml/manifest) và Android (Gradle)
-├── .editorconfig
-├── .gitattributes
-├── .gitignore
+│   └── bump-version.ps1        # Sync version across Cargo.toml & Gradle
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
-├── PLAN.md                     # Kiến trúc & lộ trình phát triển tổng thể
-├── README.md
+├── PLAN.md                     # Overall architecture & roadmap
+├── README.md                   # English documentation
+├── README.vi.md                # Vietnamese documentation
 └── SECURITY.md
 ```
 
 ---
 
-## Hướng dẫn Build & Kiểm thử
+## Build from Source & Testing
 
 ### 1. PC App (`pcSetup/`)
 
-Yêu cầu: Windows 10/11 (`x86_64`), Rust toolchain (`stable`, MSVC).
+**Requirements**: Windows 10/11 (`x86_64`), Rust toolchain (`stable`, MSVC).
 
 ```powershell
 cd pcSetup
-./build_release.ps1
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
-Hoặc chỉ chạy kiểm thử & lint workspace:
+Or run workspace tests and linter only:
 
 ```powershell
 cd pcSetup
@@ -101,46 +179,47 @@ cargo clippy --offline --workspace -- -D warnings
 
 ### 2. Android App (`mobileSetup/`)
 
-Yêu cầu: JDK 17 hoặc JDK 21, Android SDK (`compileSdk 35`).
+**Requirements**: JDK 17 or JDK 21, Android SDK (`compileSdk 35`).
 
 ```powershell
 cd mobileSetup
-./build_apk.ps1
+powershell -ExecutionPolicy Bypass -File .\build_apk.ps1
 ```
 
-Hoặc chỉ chạy unit tests:
+Or run unit tests only:
 
 ```powershell
 cd mobileSetup
 .\gradlew.bat testDebugUnitTest --no-daemon
 ```
 
-> **Lưu ý bảo mật:** Các tệp khóa ký (`*.jks`, `keystore.properties`), cấu hình SDK cục bộ (`local.properties`), token runtime (`tokens.json`) và file build (`target/`, `app/build/`, `*.exe`, `*.apk`, `*.WebView2/`) đều đã được loại trừ trong [`.gitignore`](./.gitignore). Tham khảo [`mobileSetup/keystore.properties.example`](./mobileSetup/keystore.properties.example) khi cấu hình ký release thủ công.
+> [!IMPORTANT]
+> Signing keys (`*.jks`, `keystore.properties`), local SDK config (`local.properties`), runtime tokens (`tokens.json`), and build outputs (`target/`, `app/build/`, `*.exe`, `*.apk`, `*.WebView2/`) are excluded by [`.gitignore`](./.gitignore). See [`mobileSetup/keystore.properties.example`](./mobileSetup/keystore.properties.example) for manual release signing setup.
 
 ---
 
-## Quy trình phát hành bản mới (GitHub Release CI/CD)
+## Release Workflow (GitHub Actions CI/CD)
 
-Workflow [`.github/workflows/release.yml`](./.github/workflows/release.yml) tự động build cả **PC Setup (`Gravity-Remote-Setup.exe`)**, **Android APK (`GravityRemote.apk`)** và tệp kiểm tra **`SHA256SUMS.txt`** khi bạn đẩy tag `vX.Y.Z`.
+[`.github/workflows/release.yml`](./.github/workflows/release.yml) automatically builds **`Gravity-Remote-Setup.exe`**, **`GravityRemote.apk`**, and **`SHA256SUMS.txt`** whenever a `vX.Y.Z` tag is pushed (or via `workflow_dispatch`).
 
-### Bước 1: Cấu hình Secret ký APK trên GitHub (làm 1 lần để Android nâng cấp đè mượt mà)
+### 1. Configure Android Signing Secrets (One-Time Setup)
 
-Để APK tải từ GitHub Releases cài đè được lên bản đã cài trước đó mà không bị lỗi khác chữ ký, xuất keystore local sang Base64 trên PowerShell:
+To allow seamless in-place APK upgrades from GitHub Releases, encode your release keystore to Base64 in PowerShell:
 
 ```powershell
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("mobileSetup\gravity-remote-release.jks")) | Set-Clipboard
 ```
 
-Sau đó vào **GitHub Repo → Settings → Secrets and variables → Actions** và thêm các Repository Secrets:
+Add these Repository Secrets under **Settings → Secrets and variables → Actions**:
 
-| Secret Name | Giá trị |
+| Secret Name | Value |
 | :--- | :--- |
-| `ANDROID_KEYSTORE_BASE64` | Chuỗi Base64 vừa copy |
-| `ANDROID_KEYSTORE_PASSWORD` | Mật khẩu keystore (`storePassword`) |
-| `ANDROID_KEY_ALIAS` | Alias khóa (`gravityremote`) |
-| `ANDROID_KEY_PASSWORD` | Mật khẩu khóa (`keyPassword`) |
+| `ANDROID_KEYSTORE_BASE64` | Base64 string of `gravity-remote-release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password (`storePassword`) |
+| `ANDROID_KEY_ALIAS` | Key alias (`gravityremote`) |
+| `ANDROID_KEY_PASSWORD` | Key password (`keyPassword`) |
 
-### Bước 2: Tăng phiên bản & đẩy Tag
+### 2. Bump Version & Push Tag
 
 ```powershell
 .\scripts\bump-version.ps1 -Version 1.0.1
@@ -152,11 +231,11 @@ git push origin main --tags
 
 ---
 
-## Tài liệu & Đóng góp
+## Documentation & Contributing
 
-- Lộ trình kỹ thuật tổng thể: [`PLAN.md`](./PLAN.md)
-- Thiết kế ứng dụng Android: [`mobileSetup/PLAN.md`](./mobileSetup/PLAN.md)
-- Lịch sử thay đổi: [`CHANGELOG.md`](./CHANGELOG.md)
-- Hướng dẫn đóng góp: [`CONTRIBUTING.md`](./CONTRIBUTING.md)
-- Chính sách bảo mật: [`SECURITY.md`](./SECURITY.md)
-- Giấy phép mã nguồn mở: [`LICENSE`](./LICENSE)
+- Overall Architecture & Roadmap: [`PLAN.md`](./PLAN.md)
+- Android Design Document: [`mobileSetup/PLAN.md`](./mobileSetup/PLAN.md)
+- Changelog: [`CHANGELOG.md`](./CHANGELOG.md)
+- Contributing Guide: [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- Security Policy: [`SECURITY.md`](./SECURITY.md)
+- License: [`LICENSE`](./LICENSE)
