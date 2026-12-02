@@ -105,6 +105,10 @@ sealed class WsEvent {
         val events: List<WsEvent>,
     ) : WsEvent()
 
+    data class ProjectsUpdated(
+        override val eventId: Long,
+    ) : WsEvent()
+
     data class PcEventEnvelope(
         override val eventId: Long = 0L,
         val sessionId: String,
@@ -257,6 +261,7 @@ object WsProtocol {
                 }.orEmpty()
                 WsEvent.HistoryReplace(eventId = eventId, events = list)
             }
+            "projects_updated" -> WsEvent.ProjectsUpdated(eventId = eventId)
             "pc_event" -> {
                 val innerObj = obj["event"] as? JsonObject ?: return null
                 val inner = parseObject(innerObj, nowMs) ?: return null

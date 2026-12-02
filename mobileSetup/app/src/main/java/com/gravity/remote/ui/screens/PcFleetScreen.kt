@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -65,6 +66,8 @@ import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.QrScannerDialog
+import com.gravity.remote.ui.components.SemanticBadge
+import com.gravity.remote.ui.components.SemanticTone
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
 
@@ -72,6 +75,7 @@ import kotlinx.coroutines.launch
 fun PcFleetScreen(
     coordinator: MultiPcCoordinator,
     onOpenWorkspace: () -> Unit,
+    onManageProjects: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
@@ -90,13 +94,31 @@ fun PcFleetScreen(
     var editPcState by remember { mutableStateOf<PcRuntimeState?>(null) }
     var devicesPcId by remember { mutableStateOf<String?>(null) }
 
-    val pulse = rememberInfiniteTransition(label = "radar")
-    val radarAlpha by pulse.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-        label = "alpha",
-    )
+    val displayDevices = remember(scanState.devices, pcStates) {
+        val seenSavedIds = scanState.devices.mapNotNull { it.savedProfile?.id }.toSet()
+        val offlineSaved = pcStates.values
+            .filter { it.profile.id !in seenSavedIds }
+            .map { rt ->
+                val url = rt.activeUrl.ifBlank { rt.profile.lanUrl }
+                val uri = runCatching { java.net.URI(url) }.getOrNull()
+                val host = uri?.host.orEmpty()
+                val port = if ((uri?.port ?: -1) > 0) uri!!.port else rt.profile.port
+                DiscoveredPc(
+                    key = "saved:${rt.profile.id}",
+                    hostName = rt.profile.displayName,
+                    baseUrl = url,
+                    ip = host,
+                    port = port,
+                    agyVersion = rt.agyVersion,
+                    latencyMs = rt.latencyMs,
+                    isTailscale = url == rt.profile.tailscaleUrl && !rt.profile.tailscaleUrl.isNullOrBlank(),
+                    isOnline = rt.isOnline,
+                    macAddress = rt.profile.macAddress,
+                    savedProfile = rt.profile,
+                )
+            }
+        (scanState.devices + offlineSaved).distinctBy { it.key }
+    }
 
     Column(
         modifier = modifier
@@ -133,12 +155,15 @@ fun PcFleetScreen(
                     Icon(Icons.Outlined.Add, "Thêm thủ công", tint = palette.textPrimary)
                 }
                 IconButton(onClick = { coordinator.startLanScan() }) {
-                    Icon(
-                        Icons.Outlined.Refresh,
-                        "Quét Wi-Fi",
-                        tint = if (scanState.isScanning) palette.accent else palette.textPrimary,
-                        modifier = if (scanState.isScanning) Modifier.alpha(radarAlpha) else Modifier,
-                    )
+                    if (scanState.isScanning) {
+                        ScanningPulseIcon()
+                    } else {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            "Quét Wi-Fi",
+                            tint = palette.textPrimary,
+                        )
+                    }
                 }
             }
         }
@@ -184,7 +209,7 @@ fun PcFleetScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (scanState.devices.isEmpty() && !scanState.isScanning) {
+            if (displayDevices.isEmpty() && !scanState.isScanning) {
                 item {
                     Column(
                         modifier = Modifier
@@ -231,7 +256,7 @@ fun PcFleetScreen(
                 }
             }
 
-            items(scanState.devices, key = { it.key }) { dev ->
+            items(displayDevices, key = { it.key }) { dev ->
                 val runtime = dev.savedProfile?.id?.let { pcStates[it] }
                 val alertsOnPc = runtime?.let { rt ->
                     pendingAlerts.count { it.pcId == rt.profile.id }
@@ -260,6 +285,9 @@ fun PcFleetScreen(
                         pairInitialPin = ""
                     },
                     onWake = { runtime?.let { coordinator.wakePc(it.profile.id) } },
+                    onProjects = if (runtime != null && onManageProjects != null) {
+                        { onManageProjects(runtime.profile.id) }
+                    } else null,
                     onDevices = {
                         runtime?.let {
                             coordinator.refreshDevices(it.profile.id)
@@ -404,6 +432,7 @@ private fun PcDeviceCard(
     onConnect: () -> Unit,
     onPair: () -> Unit,
     onWake: () -> Unit,
+    onProjects: (() -> Unit)?,
     onDevices: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -445,7 +474,7 @@ private fun PcDeviceCard(
                     color = palette.textPrimary,
                 )
                 if (dev.isTailscale) {
-                    BadgeChip("Tailscale", palette.accent)
+                    SemanticBadge("Tailscale", SemanticTone.INFO)
                 }
             }
             if (isOnline && dev.latencyMs > 0) {
@@ -469,12 +498,12 @@ private fun PcDeviceCard(
 
         if (runtime != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BadgeChip("${runtime.projects.size} dự án", palette.textSecondary)
+                SemanticBadge("${runtime.projects.size} dự án", SemanticTone.NEUTRAL)
                 if (pendingAlerts > 0) {
-                    BadgeChip("$pendingAlerts chờ duyệt", palette.warn)
+                    SemanticBadge("$pendingAlerts chờ duyệt", SemanticTone.WARN)
                 }
                 if (runtime.tokenExpired) {
-                    BadgeChip("Cần ghép lại PIN", palette.danger)
+                    SemanticBadge("Cần ghép lại PIN", SemanticTone.DANGER)
                 }
             }
         }
@@ -525,6 +554,11 @@ private fun PcDeviceCard(
             }
 
             if (runtime != null) {
+                if (onProjects != null && isOnline && isPaired) {
+                    IconButton(onClick = onProjects, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Outlined.FolderOpen, "Quản lý Project", tint = palette.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
                 if (isOnline && isPaired) {
                     IconButton(onClick = onDevices, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Outlined.Devices, "Thiết bị", tint = palette.textMuted, modifier = Modifier.size(18.dp))
@@ -542,16 +576,20 @@ private fun PcDeviceCard(
 }
 
 @Composable
-private fun BadgeChip(text: String, color: Color) {
-    Text(
-        text = text,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Medium,
-        color = color,
-        modifier = Modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(color.copy(alpha = 0.12f))
-            .padding(horizontal = 9.dp, vertical = 3.dp),
+private fun ScanningPulseIcon() {
+    val palette = GravityTheme.colors
+    val pulse = rememberInfiniteTransition(label = "radar")
+    val radarAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        label = "alpha",
+    )
+    Icon(
+        Icons.Outlined.Refresh,
+        "Đang quét Wi-Fi",
+        tint = palette.accent,
+        modifier = Modifier.alpha(radarAlpha),
     )
 }
 

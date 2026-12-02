@@ -11,13 +11,18 @@ use tao::window::{Icon, WindowBuilder};
 use wry::WebViewBuilder;
 
 use gravity_remote_agent::self_tests;
+use gravity_remote_core::acp;
 use gravity_remote_core::agy;
-use gravity_remote_core::config::{app_data_dir, load_or_default_config, save_config, BridgeConfig};
+use gravity_remote_core::config::{
+    add_or_update_managed_project, app_data_dir, discover_projects_with_config,
+    edit_managed_project, load_or_default_config, normalize_windows_path_str, project_id_for_path,
+    remove_managed_project, save_config, BridgeConfig,
+};
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
 use gravity_remote_core::network;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater::{self, UpdateCheckResult};
-use gravity_remote_core::win::build_hidden_command;
+use gravity_remote_core::win::{build_hidden_command, run_hidden_powershell};
 use gravity_remote_core::{APP_VERSION, GITHUB_RELEASES_PAGE_URL};
 
 use crate::installer;
@@ -125,6 +130,7 @@ fn push_full_state(
     let qr_ts_svg = ts_url.and_then(|u| network::generate_pairing_qr_svg(u, &cfg.pairing_pin).ok());
     let tests = session_state.tests.lock().unwrap().clone();
     let auto_upgrade_notice = session_state.auto_upgrade_notice.lock().unwrap().clone();
+    let projects = discover_projects_with_config(cfg);
 
     push_event(
         proxy,
@@ -135,6 +141,7 @@ fn push_full_state(
             "open_updates": session_state.launch_opts.open_updates,
             "auto_upgrade_notice": auto_upgrade_notice,
             "config": cfg,
+            "projects": projects,
             "checks": pre.checks,
             "tests": tests,
             "qr_svg": qr_svg,
@@ -462,6 +469,95 @@ fn handle_ipc_message(
                 Err(e) => push_log(proxy, &format!("[LỖI] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state);
+        }
+        "browse_folder" => {
+            let ps = "Add-Type -AssemblyName System.Windows.Forms; \
+                      $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                      $d.Description = 'Chọn thư mục Project cho Antigravity'; \
+                      if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }";
+            if let Ok(res) = run_hidden_powershell(ps, Duration::from_secs(120)) {
+                let picked = res.stdout.trim();
+                if !picked.is_empty() {
+                    push_event(proxy, json!({ "type": "folder_picked", "path": picked }));
+                }
+            }
+        }
+        "add_project" => {
+            let mut cfg = load_or_default_config();
+            let path = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let name = val.get("name").and_then(|v| v.as_str());
+            let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("custom");
+            let create_if_missing = val.get("create_if_missing").and_then(|v| v.as_bool()).unwrap_or(false);
+            match add_or_update_managed_project(&mut cfg, path, name, source, None, None, None, create_if_missing) {
+                Ok(proj) => {
+                    let _ = save_config(&cfg);
+                    push_log(proxy, &format!("Đã thêm project '{}' ({})", proj.name, proj.path));
+                }
+                Err(e) => push_log(proxy, &format!("[LỖI thêm project] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state);
+        }
+        "edit_project" => {
+            let mut cfg = load_or_default_config();
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = val.get("name").and_then(|v| v.as_str());
+            let path = val.get("path").and_then(|v| v.as_str());
+            let pinned = val.get("pinned").and_then(|v| v.as_bool());
+            match edit_managed_project(&mut cfg, id, name, path, None, None, pinned) {
+                Ok(proj) => {
+                    let _ = save_config(&cfg);
+                    push_log(proxy, &format!("Đã cập nhật project '{}'", proj.name));
+                }
+                Err(e) => push_log(proxy, &format!("[LỖI sửa project] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state);
+        }
+        "remove_project" => {
+            let mut cfg = load_or_default_config();
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match remove_managed_project(&mut cfg, id) {
+                Ok(_) => {
+                    let _ = save_config(&cfg);
+                    push_log(proxy, "Đã gỡ project khỏi danh sách quản lý.");
+                }
+                Err(e) => push_log(proxy, &format!("[LỖI xóa project] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state);
+        }
+        "discover_desktop_projects" => {
+            let cfg = load_or_default_config();
+            let exe = agy::discover_agy_executable().unwrap_or_else(|| cfg.agy_executable.clone());
+            let existing = discover_projects_with_config(&cfg);
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
+            let convs = rt.block_on(acp::list_all_acp_conversations(&exe)).unwrap_or_default();
+            let mut by_path: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+            for c in convs {
+                if c.app_data_dir != "antigravity" || c.cwd.trim().is_empty() {
+                    continue;
+                }
+                let norm = normalize_windows_path_str(&c.cwd);
+                let p = std::path::Path::new(&norm);
+                if !p.is_dir() || p.parent().is_none() {
+                    continue;
+                }
+                let key = norm.to_ascii_lowercase();
+                let is_managed = existing.iter().any(|ep| normalize_windows_path_str(&ep.path).eq_ignore_ascii_case(&norm));
+                let entry = by_path.entry(key).or_insert_with(|| {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(&norm).to_string();
+                    json!({
+                        "id": project_id_for_path(p),
+                        "name": name,
+                        "path": norm,
+                        "conversation_count": 0,
+                        "is_managed": is_managed,
+                    })
+                });
+                if let Some(cnt) = entry.get_mut("conversation_count").and_then(|v| v.as_u64()).map(|n| n + 1) {
+                    entry.as_object_mut().unwrap().insert("conversation_count".to_string(), json!(cnt));
+                }
+            }
+            let list: Vec<Value> = by_path.into_values().collect();
+            push_event(proxy, json!({ "type": "desktop_projects", "projects": list }));
         }
         _ => {}
     }

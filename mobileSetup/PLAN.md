@@ -360,3 +360,27 @@ D:\remote-antigravity\mobileSetup\
    - Kiểm tra file APK bằng `aapt2 dump badging` / `apksigner verify`: xác nhận `application-label:'Gravity Remote'`, có icon đầy đủ, quyền hợp lệ, dung lượng gọn nhẹ.
 3. **Kiểm thử thực tế End-to-End qua Wi-Fi với `GravityRemoteAgent.exe` trên PC:**
    - Mở `Gravity Remote.apk` trên điện thoại -> tự quét thấy PC đang chạy trong Wi-Fi -> quét QR/nhập PIN -> duyệt danh sách Project -> gửi lệnh yêu cầu chạy shell command -> nhận notification/rung & bấm Approve -> kiểm tra Diff, Check `/usage` token, đổi Model/Mode, tắt Wi-Fi 10 giây rồi bật lại xác nhận không mất stream.
+
+---
+
+## 8. Nâng cấp v1.1 — Quản lý Project Desktop, Quick Switcher, Contrast & Hiệu năng Mobile
+
+### 8.1. Giao diện & Quản lý đa Desktop / Project / Conversation
+- **`ProjectManagerSheet` (`ui/components/ProjectManagerSheet.kt`):**
+  - Thêm mới project theo đường dẫn trên PC (tùy chọn tạo thư mục + `git init`), sửa tên/đường dẫn/model mặc định/mode mặc định, ghim project lên đầu danh sách, gỡ project, và quét trực tiếp các workspace từ **Antigravity Desktop** (`GET /api/desktop/projects`) để nhập 1 chạm.
+- **`QuickSwitcherSheet` (`ui/components/QuickSwitcherSheet.kt`) & Attribution Ribbon (`WorkspaceScreen.kt`):**
+  - Chạm nút **⚡ Chuyển nhanh** trên thanh tiêu đề hoặc thanh ngữ cảnh phía trên chat để chuyển tức thì giữa các **Desktop (PC)**, **Project**, và **Conversation**.
+  - Mọi hội thoại trong `QuickSwitcherSheet`, `HistoryDrawerContent`, `QuotaSessionsScreen` (mục **Phiên ACP đang mở**), và `WorkspaceScreen` đều gắn nhãn phân biệt rõ ràng: **`DesktopIdentityBadge`** (màu nhận diện riêng từng PC), nhãn **Project + Git branch**, và **`OriginSourceBadge`** (**Desktop** từ `--app-data-dir antigravity`, **CLI**, hoặc **Mobile**).
+- **Cách ly ngữ cảnh đa PC / đa Project (`MultiPcCoordinator.kt`):**
+  - Ghi nhớ `lastSessionByScope` theo cặp `pcId:projectId` khi chuyển đổi qua lại giữa các Desktop/Project để không bao giờ rò lịch sử chat của project cũ sang project mới.
+
+### 8.2. Khắc phục Contrast UI (WCAG Light & Dark)
+- **`Theme.kt` & `GravityComponents.kt`:** Chuẩn hóa bảng màu semantic với các cặp nền/chữ/viền có độ tương phản cao (`okContainer`/`onOkContainer`, `warnContainer`/`onWarnContainer`, `dangerContainer`/`onDangerContainer`, `infoContainer`/`onInfoContainer`, `accentContainer`/`onAccentContainer`, `snackbarBg`/`snackbarText`).
+- **`GravitySwitch`**: Thay toàn bộ Material `Switch` mặc định trong `SetupScreen` bằng `GravitySwitch` với màu track/thumb/border rõ ràng khi Bật lẫn khi Tắt trên cả chế độ Sáng và Tối.
+- **Thông báo & Banner:** Đồng bộ độ tương phản cao cho `SnackbarHost`, banner cảnh báo Approve chéo PC trong `MainActivity`, `ApprovalBannerCard`, `SystemNotice`, và các hộp trạng thái kiểm tra cập nhật trong `SetupScreen`.
+
+### 8.3. Tối ưu triệt để hiện tượng giật/khựng (60/120fps)
+- **Không giải mã AES-GCM thừa:** `.distinctUntilChanged()` trong `AppPreferencesRepository` ngăn giải mã lại Keystore khi chỉ đổi theme/slider.
+- **Không spam Notification:** `.distinctUntilChanged()` trong `AgentMonitorService` chỉ cập nhật notification khi `(activeCount, pendingCount)` thực sự thay đổi.
+- **Quét LAN & NSD nhẹ hơn:** Cache `OkHttpClient` theo `timeoutMs` trong `GravityApiClient`, khử trùng lặp `reconcileOnlineSavedPc` trong `MultiPcCoordinator`, và tuần tự hóa `NsdManager.resolveService` trong `NsdHelper`.
+- **Chat Stream & Scrolling mượt:** Tách `WorkspaceComposer` tránh recompose danh sách chat khi gõ phím; tắt `SelectionContainer` trong `MarkdownCodeView` lúc `isStreaming = true`; smart auto-scroll chỉ bám đáy khi người dùng đang ở cuối chat (kèm nút **Xuống cuối ↓**); pre-classify `DiffLine` + ổn định `LazyColumn` key trong `DiffScreen` và `HistoryDrawer`; tắt animation `rememberInfiniteTransition` trong `PcFleetScreen` khi không quét.

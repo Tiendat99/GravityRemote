@@ -3,7 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use gravity_remote_core::acp::{self, AcpConversationSummary, AcpIncoming, AcpProcess};
 use gravity_remote_core::agy::{self, ModelInfo, UsageResponse};
 use gravity_remote_core::config::{
-    discover_projects, normalize_windows_path_str, project_id_for_path, sessions_dir,
+    discover_projects_with_config, normalize_windows_path_str, project_id_for_path, sessions_dir,
     BridgeConfig, ProjectInfo,
 };
 
@@ -37,6 +37,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub source: String,
     #[serde(default)]
+    pub app_data_dir: String,
+    #[serde(default)]
     pub context_used: Option<u64>,
     #[serde(default)]
     pub context_size: Option<u64>,
@@ -54,10 +56,23 @@ pub struct ConversationSummary {
     pub mode: String,
     pub status: String,
     pub source: String,
+    #[serde(default)]
+    pub app_data_dir: String,
     pub updated_at: String,
     pub in_allowed_roots: bool,
     pub active_session_id: Option<String>,
     pub pending_approval: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopProjectInfo {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub conversation_count: usize,
+    pub last_active_at: String,
+    pub is_managed: bool,
+    pub is_git: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +100,8 @@ struct PersistedSessionMeta {
     model: String,
     mode: String,
     source: String,
+    #[serde(default)]
+    app_data_dir: String,
     updated_at: String,
 }
 
@@ -120,6 +137,7 @@ struct SessionInner {
     mode: Mutex<String>,
     status: Mutex<String>,
     source: Mutex<String>,
+    app_data_dir: Mutex<String>,
     updated_at: Mutex<String>,
     context_used: Mutex<Option<u64>>,
     context_size: Mutex<Option<u64>>,
@@ -304,6 +322,7 @@ impl SessionInner {
             acp_session_id: self.acp_session_id.lock().unwrap().clone(),
             cwd: self.cwd.clone(),
             source: self.source.lock().unwrap().clone(),
+            app_data_dir: self.app_data_dir.lock().unwrap().clone(),
             context_used: *self.context_used.lock().unwrap(),
             context_size: *self.context_size.lock().unwrap(),
         }
@@ -327,6 +346,7 @@ impl SessionInner {
             model: self.model.lock().unwrap().clone(),
             mode: self.mode.lock().unwrap().clone(),
             source: self.source.lock().unwrap().clone(),
+            app_data_dir: self.app_data_dir.lock().unwrap().clone(),
             updated_at: self.updated_at.lock().unwrap().clone(),
         };
         let path = dir.join(format!("{}.meta.json", safe_file_stem(&self.id)));
@@ -373,7 +393,7 @@ impl SessionInner {
 }
 
 pub struct SessionManager {
-    config: Arc<BridgeConfig>,
+    config: Arc<RwLock<BridgeConfig>>,
     persist_sessions: bool,
     sessions: Mutex<HashMap<String, Arc<SessionInner>>>,
     next_session_num: AtomicU64,
@@ -385,11 +405,11 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    pub fn new(config: Arc<BridgeConfig>) -> Self {
+    pub fn new(config: Arc<RwLock<BridgeConfig>>) -> Self {
         Self::new_with_persistence(config, true)
     }
 
-    pub fn new_with_persistence(config: Arc<BridgeConfig>, persist_sessions: bool) -> Self {
+    pub fn new_with_persistence(config: Arc<RwLock<BridgeConfig>>, persist_sessions: bool) -> Self {
         let (pc_events_tx, _) = broadcast::channel(512);
         let mgr = Self {
             config,
@@ -410,6 +430,34 @@ impl SessionManager {
 
     pub fn subscribe_pc_events(&self) -> broadcast::Receiver<Value> {
         self.pc_events_tx.subscribe()
+    }
+
+    pub fn invalidate_conversations_cache(&self) {
+        *self.conversations_cache.lock().unwrap() = None;
+    }
+
+    pub fn notify_projects_updated(&self) {
+        self.invalidate_conversations_cache();
+        let _ = self.pc_events_tx.send(json!({
+            "type": "projects_updated",
+        }));
+    }
+
+    pub fn cached_conversation_counts(&self) -> HashMap<String, usize> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for s in self.list_sessions() {
+            *counts.entry(s.project_id).or_insert(0) += 1;
+        }
+        if let Some((_, ref cached)) = *self.conversations_cache.lock().unwrap() {
+            for c in cached {
+                if !c.cwd.trim().is_empty() {
+                    let norm = normalize_windows_path_str(&c.cwd);
+                    let pid = project_id_for_path(Path::new(&norm));
+                    *counts.entry(pid).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
     }
 
     pub fn cached_slash_commands(&self) -> Vec<SlashCommandInfo> {
@@ -442,7 +490,7 @@ impl SessionManager {
             let jsonl_path = dir.join(format!("{}.jsonl", safe_file_stem(&meta.id)));
             let mut replay = VecDeque::new();
             let mut max_eid = 0u64;
-            let cap = self.config.replay_buffer_size.max(200);
+            let cap = self.config.read().unwrap().replay_buffer_size.max(200);
             if let Ok(raw) = fs::read_to_string(&jsonl_path) {
                 for line in raw.lines() {
                     if let Ok(val) = serde_json::from_str::<Value>(line) {
@@ -469,6 +517,11 @@ impl SessionManager {
                 mode: Mutex::new(meta.mode),
                 status: Mutex::new("dormant".to_string()),
                 source: Mutex::new(meta.source),
+                app_data_dir: Mutex::new(if meta.app_data_dir.is_empty() {
+                    "antigravity-cli".to_string()
+                } else {
+                    meta.app_data_dir
+                }),
                 updated_at: Mutex::new(meta.updated_at),
                 context_used: Mutex::new(None),
                 context_size: Mutex::new(None),
@@ -523,17 +576,25 @@ impl SessionManager {
         model: Option<String>,
         mode: Option<String>,
     ) -> Result<SessionSummary, String> {
+        let cfg_snap = self.config.read().unwrap().clone();
         let session_num = self.next_session_num.fetch_add(1, Ordering::SeqCst);
         let session_id = format!("sess_{}_{}", chrono::Utc::now().timestamp_millis(), session_num);
         let model_name = model
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.config.default_model.clone());
+            .or_else(|| project.default_model.clone().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| cfg_snap.default_model.clone());
         let mode_name = mode
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.config.default_mode.clone());
+            .or_else(|| project.default_mode.clone().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| cfg_snap.default_mode.clone());
         let (broadcast_tx, _) = broadcast::channel(256);
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
         let now = chrono::Utc::now().to_rfc3339();
+        let app_dir = if project.source == "desktop" {
+            "antigravity".to_string()
+        } else {
+            "antigravity-cli".to_string()
+        };
 
         let inner = Arc::new(SessionInner {
             id: session_id.clone(),
@@ -546,13 +607,14 @@ impl SessionManager {
             mode: Mutex::new(mode_name.clone()),
             status: Mutex::new("initializing".to_string()),
             source: Mutex::new("mobile".to_string()),
+            app_data_dir: Mutex::new(app_dir.clone()),
             updated_at: Mutex::new(now),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
             is_test: false,
             persist_to_disk: self.persist_sessions,
             next_event_id: AtomicU64::new(1),
-            replay_capacity: self.config.replay_buffer_size.max(200),
+            replay_capacity: cfg_snap.replay_buffer_size.max(200),
             replay_buffer: Mutex::new(VecDeque::new()),
             pending_approval: Mutex::new(None),
             broadcast_tx,
@@ -563,15 +625,16 @@ impl SessionManager {
         });
         inner.persist_meta();
 
-        let agy_exe = self.config.agy_executable.clone();
+        let agy_exe = cfg_snap.agy_executable.clone();
         let cwd = PathBuf::from(&project.path);
-        let approval_timeout = self.config.approval_timeout_seconds;
+        let approval_timeout = cfg_snap.approval_timeout_seconds;
         let inner_clone = Arc::clone(&inner);
 
         tokio::spawn(async move {
             run_acp_session_loop(
                 inner_clone,
                 agy_exe,
+                app_dir,
                 cwd,
                 approval_timeout,
                 None,
@@ -589,31 +652,89 @@ impl SessionManager {
         Ok(inner.to_summary())
     }
 
-    pub async fn list_conversations(&self, force_refresh: bool) -> Vec<ConversationSummary> {
-        let projects = discover_projects(&self.config.allowed_roots);
-        let mut acp_list: Option<Vec<AcpConversationSummary>> = None;
-
+    async fn fetch_acp_conversations_cached(&self, force_refresh: bool) -> Option<Vec<AcpConversationSummary>> {
         if !force_refresh {
             let guard = self.conversations_cache.lock().unwrap();
             if let Some((at, ref list)) = *guard {
                 if at.elapsed() < Duration::from_secs(15) {
-                    acp_list = Some(list.clone());
+                    return Some(list.clone());
                 }
             }
         }
 
-        if acp_list.is_none() {
-            let exe = self.config.agy_executable.clone();
-            let first_cwd = projects.first().map(|p| PathBuf::from(&p.path));
-            if let Ok(Ok(list)) = tokio::task::spawn(async move {
-                acp::list_acp_conversations(&exe, first_cwd.as_deref()).await
-            })
-            .await
-            {
-                *self.conversations_cache.lock().unwrap() = Some((Instant::now(), list.clone()));
-                acp_list = Some(list);
+        let exe = self.config.read().unwrap().agy_executable.clone();
+        if let Ok(Ok(list)) = tokio::task::spawn(async move {
+            acp::list_all_acp_conversations(&exe).await
+        })
+        .await
+        {
+            *self.conversations_cache.lock().unwrap() = Some((Instant::now(), list.clone()));
+            Some(list)
+        } else {
+            None
+        }
+    }
+
+    pub async fn discover_desktop_projects(&self) -> Vec<DesktopProjectInfo> {
+        let cfg_snap = self.config.read().unwrap().clone();
+        let existing_projects = discover_projects_with_config(&cfg_snap);
+        let acp_list = self.fetch_acp_conversations_cached(false).await.unwrap_or_default();
+
+        let mut by_path: HashMap<String, DesktopProjectInfo> = HashMap::new();
+        for c in acp_list {
+            if c.app_data_dir != "antigravity" || c.cwd.trim().is_empty() {
+                continue;
+            }
+            let norm = normalize_windows_path_str(&c.cwd);
+            let p = Path::new(&norm);
+            if !p.is_dir() || p.parent().is_none() {
+                continue;
+            }
+            let key = norm.to_ascii_lowercase();
+            let entry = by_path.entry(key).or_insert_with(|| {
+                let matched = existing_projects.iter().find(|ep| {
+                    normalize_windows_path_str(&ep.path).eq_ignore_ascii_case(&norm)
+                });
+                let id = matched
+                    .map(|m| m.id.clone())
+                    .unwrap_or_else(|| project_id_for_path(p));
+                let name = matched
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&norm)
+                            .to_string()
+                    });
+                DesktopProjectInfo {
+                    id,
+                    name,
+                    path: norm.clone(),
+                    conversation_count: 0,
+                    last_active_at: c.updated_at.clone(),
+                    is_managed: matched.is_some(),
+                    is_git: p.join(".git").exists(),
+                }
+            });
+            entry.conversation_count += 1;
+            if c.updated_at > entry.last_active_at {
+                entry.last_active_at = c.updated_at;
             }
         }
+
+        let mut list: Vec<DesktopProjectInfo> = by_path.into_values().collect();
+        list.sort_by(|a, b| {
+            b.last_active_at
+                .cmp(&a.last_active_at)
+                .then_with(|| b.conversation_count.cmp(&a.conversation_count))
+        });
+        list
+    }
+
+    pub async fn list_conversations(&self, force_refresh: bool) -> Vec<ConversationSummary> {
+        let cfg_snap = self.config.read().unwrap().clone();
+        let projects = discover_projects_with_config(&cfg_snap);
+        let acp_list = self.fetch_acp_conversations_cached(force_refresh).await;
 
         let mut out = Vec::new();
         let mut seen_acp_ids = HashSet::new();
@@ -624,21 +745,30 @@ impl SessionManager {
                 seen_acp_ids.insert(acp_id.clone());
             }
             seen_acp_ids.insert(s.id.clone());
+            let norm_cwd = normalize_windows_path_str(&s.cwd);
+            let matched_proj = projects.iter().find(|p| {
+                p.id == s.project_id
+                    || normalize_windows_path_str(&p.path).eq_ignore_ascii_case(&norm_cwd)
+            });
+            let resolved_project_name = matched_proj
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| s.project_name.clone());
             out.push(ConversationSummary {
                 id: s.acp_session_id.clone().unwrap_or_else(|| s.id.clone()),
                 acp_session_id: s.acp_session_id.clone(),
                 title: if s.title.is_empty() {
-                    s.project_name.clone()
+                    resolved_project_name.clone()
                 } else {
                     s.title.clone()
                 },
                 project_id: s.project_id.clone(),
-                project_name: s.project_name.clone(),
+                project_name: resolved_project_name,
                 cwd: s.cwd.clone(),
                 model: s.model.clone(),
                 mode: s.mode.clone(),
                 status: s.status.clone(),
                 source: s.source.clone(),
+                app_data_dir: s.app_data_dir.clone(),
                 updated_at: s.updated_at.clone(),
                 in_allowed_roots: true,
                 active_session_id: Some(s.id.clone()),
@@ -651,28 +781,52 @@ impl SessionManager {
                 if seen_acp_ids.contains(&c.session_id) {
                     continue;
                 }
-                let norm_cwd = normalize_windows_path_str(&c.cwd);
-                let matched_proj = projects.iter().find(|p| {
-                    normalize_windows_path_str(&p.path).eq_ignore_ascii_case(&norm_cwd)
-                });
-                let in_allowed = matched_proj.is_some()
-                    || self.config.allowed_roots.iter().any(|r| {
-                        norm_cwd
-                            .to_ascii_lowercase()
-                            .starts_with(&normalize_windows_path_str(r).to_ascii_lowercase())
-                    });
+                let norm_cwd = if c.cwd.trim().is_empty() {
+                    String::new()
+                } else {
+                    normalize_windows_path_str(&c.cwd)
+                };
+                let matched_proj = if norm_cwd.is_empty() {
+                    None
+                } else {
+                    projects.iter().find(|p| {
+                        normalize_windows_path_str(&p.path).eq_ignore_ascii_case(&norm_cwd)
+                    })
+                };
+                let in_allowed = !norm_cwd.is_empty()
+                    && (matched_proj.is_some()
+                        || cfg_snap.allowed_roots.iter().any(|r| {
+                            norm_cwd
+                                .to_ascii_lowercase()
+                                .starts_with(&normalize_windows_path_str(r).to_ascii_lowercase())
+                        }));
                 let proj_name = matched_proj
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| {
-                        Path::new(&norm_cwd)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("Workspace")
-                            .to_string()
+                        if norm_cwd.is_empty() {
+                            "Ngoài Project".to_string()
+                        } else {
+                            Path::new(&norm_cwd)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Workspace")
+                                .to_string()
+                        }
                     });
                 let proj_id = matched_proj
                     .map(|p| p.id.clone())
-                    .unwrap_or_else(|| project_id_for_path(Path::new(&norm_cwd)));
+                    .unwrap_or_else(|| {
+                        if norm_cwd.is_empty() {
+                            "outside-of-project".to_string()
+                        } else {
+                            project_id_for_path(Path::new(&norm_cwd))
+                        }
+                    });
+                let source = if c.app_data_dir == "antigravity" {
+                    "desktop".to_string()
+                } else {
+                    "cli".to_string()
+                };
 
                 out.push(ConversationSummary {
                     id: c.session_id.clone(),
@@ -681,10 +835,11 @@ impl SessionManager {
                     project_id: proj_id,
                     project_name: proj_name,
                     cwd: norm_cwd,
-                    model: self.config.default_model.clone(),
-                    mode: self.config.default_mode.clone(),
+                    model: cfg_snap.default_model.clone(),
+                    mode: cfg_snap.default_mode.clone(),
                     status: "pc_saved".to_string(),
-                    source: "pc".to_string(),
+                    source,
+                    app_data_dir: c.app_data_dir,
                     updated_at: c.updated_at,
                     in_allowed_roots: in_allowed,
                     active_session_id: None,
@@ -711,8 +866,8 @@ impl SessionManager {
 
         if !conv.in_allowed_roots {
             return Err(format!(
-                "Workspace '{}' nằm ngoài allowed_roots trên PC. Hãy thêm thư mục này trong Gravity Remote Setup.",
-                conv.cwd
+                "Workspace '{}' chưa được thêm vào danh sách Project quản lý. Hãy thêm project này trong mục Quản lý Project để mở.",
+                if conv.cwd.is_empty() { "(Ngoài Project)" } else { &conv.cwd }
             ));
         }
 
@@ -720,6 +875,17 @@ impl SessionManager {
         if !cwd_path.is_dir() {
             return Err(format!("Workspace directory does not exist: {}", conv.cwd));
         }
+
+        let cfg_snap = self.config.read().unwrap().clone();
+        let app_dir = if conv.app_data_dir.is_empty() {
+            if conv.source == "desktop" {
+                "antigravity".to_string()
+            } else {
+                "antigravity-cli".to_string()
+            }
+        } else {
+            conv.app_data_dir.clone()
+        };
 
         let (broadcast_tx, _) = broadcast::channel(256);
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
@@ -734,13 +900,14 @@ impl SessionManager {
             mode: Mutex::new(conv.mode.clone()),
             status: Mutex::new("initializing".to_string()),
             source: Mutex::new(conv.source.clone()),
+            app_data_dir: Mutex::new(app_dir.clone()),
             updated_at: Mutex::new(conv.updated_at.clone()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
             is_test: false,
             persist_to_disk: self.persist_sessions,
             next_event_id: AtomicU64::new(1),
-            replay_capacity: self.config.replay_buffer_size.max(200),
+            replay_capacity: cfg_snap.replay_buffer_size.max(200),
             replay_buffer: Mutex::new(VecDeque::new()),
             pending_approval: Mutex::new(None),
             broadcast_tx,
@@ -751,8 +918,8 @@ impl SessionManager {
         });
         inner.persist_meta();
 
-        let agy_exe = self.config.agy_executable.clone();
-        let approval_timeout = self.config.approval_timeout_seconds;
+        let agy_exe = cfg_snap.agy_executable.clone();
+        let approval_timeout = cfg_snap.approval_timeout_seconds;
         let resume_id = conv.acp_session_id.clone().or_else(|| Some(conv.id.clone()));
         let inner_clone = Arc::clone(&inner);
 
@@ -760,6 +927,7 @@ impl SessionManager {
             run_acp_session_loop(
                 inner_clone,
                 agy_exe,
+                app_dir,
                 cwd_path,
                 approval_timeout,
                 resume_id,
@@ -785,18 +953,21 @@ impl SessionManager {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
+            let cfg_snap = self.config.read().unwrap().clone();
             let (cmd_tx, cmd_rx) = mpsc::channel(32);
             *inner.cmd_tx.lock().unwrap() = cmd_tx;
             *inner.status.lock().unwrap() = "initializing".to_string();
-            let agy_exe = self.config.agy_executable.clone();
+            let agy_exe = cfg_snap.agy_executable.clone();
+            let app_dir = inner.app_data_dir.lock().unwrap().clone();
             let cwd = PathBuf::from(&inner.cwd);
-            let approval_timeout = self.config.approval_timeout_seconds;
+            let approval_timeout = cfg_snap.approval_timeout_seconds;
             let resume_id = inner.acp_session_id.lock().unwrap().clone();
             let inner_clone = Arc::clone(inner);
             tokio::spawn(async move {
                 run_acp_session_loop(
                     inner_clone,
                     agy_exe,
+                    app_dir,
                     cwd,
                     approval_timeout,
                     resume_id,
@@ -825,6 +996,7 @@ impl SessionManager {
             mode: Mutex::new("default".to_string()),
             status: Mutex::new("idle".to_string()),
             source: Mutex::new("mobile".to_string()),
+            app_data_dir: Mutex::new("antigravity-cli".to_string()),
             updated_at: Mutex::new(chrono::Utc::now().to_rfc3339()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
@@ -1041,7 +1213,7 @@ impl SessionManager {
                 }
             }
         }
-        let exe = self.config.agy_executable.clone();
+        let exe = self.config.read().unwrap().agy_executable.clone();
         let fetched = tokio::task::spawn_blocking(move || agy::fetch_models(&exe))
             .await
             .ok()
@@ -1071,7 +1243,7 @@ impl SessionManager {
     }
 
     pub async fn get_usage(&self) -> Result<UsageResponse, String> {
-        let cache_ttl = Duration::from_secs(self.config.usage_cache_seconds);
+        let cache_ttl = Duration::from_secs(self.config.read().unwrap().usage_cache_seconds);
         {
             let guard = self.usage_cache.lock().unwrap();
             if let Some((at, ref cached)) = *guard {
@@ -1080,7 +1252,7 @@ impl SessionManager {
                 }
             }
         }
-        let exe = self.config.agy_executable.clone();
+        let exe = self.config.read().unwrap().agy_executable.clone();
         let res = tokio::task::spawn_blocking(move || agy::fetch_usage(&exe))
             .await
             .map_err(|e| format!("Task join error: {}", e))??;
@@ -1202,17 +1374,21 @@ async fn dispatch_prompt_to_acp(
 async fn run_acp_session_loop(
     inner: Arc<SessionInner>,
     agy_exe: String,
+    app_data_dir: String,
     cwd: PathBuf,
     approval_timeout_secs: u64,
     resume_acp_session_id: Option<String>,
     mut cmd_rx: mpsc::Receiver<SessionCommand>,
 ) {
     let initial_mode = inner.mode.lock().unwrap().clone();
-    let extra: Vec<&str> = if initial_mode == "auto" {
-        vec!["--dangerously-skip-permissions"]
-    } else {
-        vec![]
-    };
+    let mut extra: Vec<&str> = Vec::new();
+    if !app_data_dir.is_empty() {
+        extra.push("--app-data-dir");
+        extra.push(&app_data_dir);
+    }
+    if initial_mode == "auto" {
+        extra.push("--dangerously-skip-permissions");
+    }
 
     let (mut proc, mut acp_rx) = match AcpProcess::spawn(&agy_exe, &cwd, &extra) {
         Ok(pair) => pair,

@@ -62,11 +62,66 @@ data class ProjectDto(
     val path: String,
     val git_branch: String? = null,
     val dirty: Boolean = false,
+    val source: String = "root",
+    val is_managed: Boolean = false,
+    val pinned: Boolean = false,
+    val default_model: String? = null,
+    val default_mode: String? = null,
+    val active_session_count: Int = 0,
+    val conversation_count: Int = 0,
 )
 
 @Serializable
 data class ProjectsResponse(
     val projects: List<ProjectDto> = emptyList(),
+)
+
+@Serializable
+data class DesktopProjectDto(
+    val id: String,
+    val name: String,
+    val path: String,
+    val conversation_count: Int = 0,
+    val last_active_at: String = "",
+    val is_managed: Boolean = false,
+    val is_git: Boolean = false,
+)
+
+@Serializable
+data class DesktopProjectsResponse(
+    val desktop_projects: List<DesktopProjectDto> = emptyList(),
+)
+
+@Serializable
+data class CreateProjectRequest(
+    val path: String,
+    val name: String? = null,
+    val source: String = "custom",
+    val default_model: String? = null,
+    val default_mode: String? = null,
+    val pinned: Boolean? = null,
+    val create_if_missing: Boolean = false,
+    val init_git: Boolean = false,
+)
+
+@Serializable
+data class PatchProjectRequest(
+    val name: String? = null,
+    val path: String? = null,
+    val default_model: String? = null,
+    val default_mode: String? = null,
+    val pinned: Boolean? = null,
+)
+
+@Serializable
+data class ProjectMutationResponse(
+    val project: ProjectDto,
+)
+
+@Serializable
+data class DeleteProjectResponse(
+    val removed: Boolean = false,
+    val id: String = "",
 )
 
 @Serializable
@@ -213,6 +268,7 @@ data class SessionSummaryDto(
     val acp_session_id: String? = null,
     val cwd: String = "",
     val source: String = "mobile",
+    val app_data_dir: String = "",
     val context_used: Long? = null,
     val context_size: Long? = null,
 )
@@ -234,6 +290,7 @@ data class ConversationDto(
     val mode: String = "default",
     val status: String = "dormant",
     val source: String = "pc",
+    val app_data_dir: String = "",
     val updated_at: String = "",
     val in_allowed_roots: Boolean = true,
     val active_session_id: String? = null,
@@ -255,6 +312,7 @@ data class OpenConversationResponse(
     val title: String = "",
     val status: String = "initializing",
     val acp_session_id: String? = null,
+    val app_data_dir: String = "",
 )
 
 @Serializable

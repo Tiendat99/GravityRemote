@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
@@ -72,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,13 +98,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.R
 import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.ChatItem
+import com.gravity.remote.data.model.FileTreeEntryDto
+import com.gravity.remote.data.model.ProjectCapabilitiesResponse
+import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.data.remote.WsConnectionState
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.ApprovalBannerCard
+import com.gravity.remote.ui.components.DesktopIdentityBadge
 import com.gravity.remote.ui.components.MarkdownCodeView
+import com.gravity.remote.ui.components.OriginSourceBadge
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SessionControlSheet
 import com.gravity.remote.ui.theme.GravityTheme
@@ -119,18 +128,21 @@ fun WorkspaceScreen(
     onOpenDrawer: () -> Unit,
     onOpenDiff: () -> Unit,
     onJumpToPcs: () -> Unit,
+    onOpenQuickSwitcher: (() -> Unit)? = null,
+    onOpenProjectManager: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val activeSessionKey by coordinator.activeSessionKey.collectAsState()
+    val activeConversationId by coordinator.activeConversationId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val sessionStates by coordinator.sessionStates.collectAsState()
+    val conversations by coordinator.conversations.collectAsState()
     val settings by coordinator.settings.collectAsState()
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
     val projectFilesMap by coordinator.projectFiles.collectAsState()
@@ -140,27 +152,31 @@ fun WorkspaceScreen(
     val activeSession = activeSessionKey?.let { sessionStates[it] }
     val activeProject = pcState?.projects?.firstOrNull { it.id == activeProjectId }
         ?: pcState?.projects?.firstOrNull()
+    val activeConv = remember(conversations, activeConversationId, activeSessionKey) {
+        val lookupId = activeConversationId ?: activeSessionKey?.sessionId
+        if (lookupId.isNullOrBlank()) null
+        else conversations.firstOrNull { it.id == lookupId || it.activeSessionId == lookupId }
+    }
 
-    var selectedModel by remember(activePcId, activeSession?.model, pcState?.profile?.preferredModelId, pcState?.defaultModel) {
+    var selectedModel by remember(activePcId, activeProject?.id, activeProject?.default_model, activeSession?.model, pcState?.profile?.preferredModelId, pcState?.defaultModel) {
         mutableStateOf(
             activeSession?.model?.ifBlank { null }
+                ?: activeProject?.default_model?.ifBlank { null }
                 ?: pcState?.profile?.preferredModelId?.ifBlank { null }
                 ?: pcState?.defaultModel?.ifBlank { null }
                 ?: "gemini-4-hydrogen-high"
         )
     }
-    var selectedMode by remember(activePcId, activeSession?.mode, pcState?.profile?.preferredMode, settings.defaultMode) {
+    var selectedMode by remember(activePcId, activeProject?.id, activeProject?.default_mode, activeSession?.mode, pcState?.profile?.preferredMode, settings.defaultMode) {
         mutableStateOf(
             AgentMode.fromCli(
-                activeSession?.mode ?: pcState?.profile?.preferredMode ?: settings.defaultMode
+                activeSession?.mode ?: activeProject?.default_mode ?: pcState?.profile?.preferredMode ?: settings.defaultMode
             )
         )
     }
 
-    var promptText by remember { mutableStateOf("") }
-    val attachedImages = remember { mutableStateListOf<PromptImageAttachment>() }
+    var pendingDraftText by remember { mutableStateOf<String?>(null) }
     var showControlSheet by remember { mutableStateOf(false) }
-    var showToolsSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -168,43 +184,32 @@ fun WorkspaceScreen(
     val projectFiles = projectFilesMap[cacheKey].orEmpty()
     val projectCaps = projectCapsMap[cacheKey]
 
-    val pickPhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val img = encodeUriToAttachment(context, uri)
-                if (img != null) attachedImages.add(img)
-                else coordinator.showToast("Không đọc được ảnh đã chọn")
-            }
-        }
-    }
-
-    val takePhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview(),
-    ) { bmp ->
-        if (bmp != null) {
-            scope.launch {
-                val img = encodeBitmapToAttachment(bmp, "camera_${System.currentTimeMillis()}.jpg")
-                attachedImages.add(img)
-            }
-        }
-    }
-
-    val voiceLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                promptText = if (promptText.isBlank()) spoken else "$promptText $spoken"
-            }
-        }
-    }
-
     val items = activeSession?.chatItems.orEmpty()
-    LaunchedEffect(items.size, items.lastOrNull()?.let { (it as? ChatItem.AssistantMessage)?.text?.length }) {
-        if (items.isNotEmpty()) {
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+    var userPinnedBottom by remember(activeSessionKey) { mutableStateOf(true) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            userPinnedBottom = isAtBottom
+        }
+    }
+    LaunchedEffect(items.size, activeSessionKey) {
+        val lastIsUser = items.lastOrNull() is ChatItem.UserMessage
+        if (items.isNotEmpty() && (userPinnedBottom || lastIsUser)) {
+            listState.scrollToItem(items.lastIndex)
+        }
+    }
+    LaunchedEffect(items.lastOrNull()?.let { (it as? ChatItem.AssistantMessage)?.text?.length }) {
+        if (items.isNotEmpty() && userPinnedBottom) {
             listState.scrollToItem(items.lastIndex)
         }
     }
@@ -300,8 +305,13 @@ fun WorkspaceScreen(
                 }
             }
 
-            // Right Actions: Diff + New Chat
+            // Right Actions: Quick Switch + Diff + New Chat
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (pcState != null && onOpenQuickSwitcher != null) {
+                    IconButton(onClick = onOpenQuickSwitcher) {
+                        Icon(Icons.Outlined.Bolt, contentDescription = "Chuyển nhanh", tint = palette.accent)
+                    }
+                }
                 if (pcState != null) {
                     Box {
                         IconButton(onClick = onOpenDiff) {
@@ -325,6 +335,72 @@ fun WorkspaceScreen(
             }
         }
 
+        // Clear Attribution Ribbon: Desktop · Project · Conversation
+        if (pcState != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier.clickable {
+                        if (onOpenQuickSwitcher != null) onOpenQuickSwitcher()
+                        else showControlSheet = true
+                    },
+                ) {
+                    DesktopIdentityBadge(
+                        pcName = pcState.profile.displayName,
+                        pcId = pcState.profile.id,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.panelElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(99.dp))
+                        .clickable {
+                            if (onOpenProjectManager != null) onOpenProjectManager()
+                            else showControlSheet = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = palette.accent, modifier = Modifier.size(12.dp))
+                    Text(
+                        text = buildString {
+                            append(activeProject?.name ?: "Chọn Project")
+                            if (!activeProject?.git_branch.isNullOrBlank()) append(" (${activeProject?.git_branch})")
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+                if (activeConv != null) {
+                    OriginSourceBadge(
+                        source = activeConv.source,
+                        appDataDir = activeConv.appDataDir,
+                    )
+                    if (activeConv.title.isNotBlank()) {
+                        Text(
+                            text = activeConv.title,
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 160.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         // Chat Stream or Hero Empty State
         if (items.isEmpty()) {
             EmptyNewChatHero(
@@ -344,28 +420,60 @@ fun WorkspaceScreen(
                             selectedMode = selectedMode,
                         )
                     } else {
-                        promptText = text
+                        pendingDraftText = text
                     }
                 },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(items, key = { it.id }) { item ->
-                    ChatItemView(
-                        item = item,
-                        autoExpandThinking = settings.autoExpandThinking,
-                        codeFontSizeSp = settings.codeFontSizeSp,
-                        onCopy = { txt ->
-                            clipboard.setText(AnnotatedString(txt))
-                            coordinator.showToast("Đã sao chép")
-                        },
-                    )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(items, key = { it.id }) { item ->
+                        ChatItemView(
+                            item = item,
+                            autoExpandThinking = settings.autoExpandThinking,
+                            codeFontSizeSp = settings.codeFontSizeSp,
+                            onCopy = { txt ->
+                                clipboard.setText(AnnotatedString(txt))
+                                coordinator.showToast("Đã sao chép")
+                            },
+                        )
+                    }
+                }
+                if (!isAtBottom) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 10.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.panelSurface)
+                            .border(1.dp, palette.accentBorder, RoundedCornerShape(99.dp))
+                            .clickable {
+                                userPinnedBottom = true
+                                scope.launch { listState.animateScrollToItem(items.lastIndex) }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Xuống cuối",
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Xuống cuối",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
                 }
             }
         }
@@ -374,6 +482,8 @@ fun WorkspaceScreen(
         activeSession?.pendingApproval?.let { appr ->
             ApprovalBannerCard(
                 approval = appr,
+                pcName = pcState?.profile?.displayName,
+                projectName = activeProject?.name,
                 onDecision = { dec ->
                     coordinator.resolveApproval(activeSession.key.pcId, activeSession.key.sessionId, appr.requestId, dec)
                 },
@@ -381,268 +491,35 @@ fun WorkspaceScreen(
             )
         }
 
-        // Autocomplete Overlay for `/` commands or `@` files
-        val slashMatches = remember(promptText, projectCaps, settings.slashTemplates) {
-            if (!promptText.startsWith("/") || promptText.contains(" ") || promptText.contains("\n")) {
-                emptyList()
-            } else {
-                val q = promptText.removePrefix("/").lowercase()
-                val dynamic = projectCaps?.acp_commands.orEmpty().map {
-                    Triple("/${it.name}", it.description, "/${it.name} ")
-                }
-                val skills = projectCaps?.skills.orEmpty().map {
-                    Triple("/${it.name}", it.description.ifBlank { "Skill (${it.source})" }, "/${it.name} ")
-                }
-                val templates = settings.slashTemplates.map {
-                    Triple(it.command, it.description, it.templateText)
-                }
-                (dynamic + templates + skills)
-                    .distinctBy { it.first.lowercase() }
-                    .filter { q.isEmpty() || it.first.lowercase().contains(q) || it.second.lowercase().contains(q) }
-                    .take(6)
-            }
-        }
-
-        val atToken = remember(promptText) {
-            val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
-            val token = promptText.substring(lastSpace + 1)
-            if (token.startsWith("@")) token.drop(1) else null
-        }
-
-        val fileMatches = remember(atToken, projectFiles) {
-            if (atToken == null || projectFiles.isEmpty()) emptyList()
-            else {
-                val q = atToken.lowercase()
-                projectFiles.filter { q.isEmpty() || it.path.lowercase().contains(q) }.take(7)
-            }
-        }
-
-        if (slashMatches.isNotEmpty()) {
-            AutocompleteCard {
-                slashMatches.forEach { (cmd, desc, tpl) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { promptText = tpl }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
-                        Text(desc, fontSize = 12.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        } else if (fileMatches.isNotEmpty()) {
-            AutocompleteCard {
-                fileMatches.forEach { entry ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
-                                val prefix = if (lastSpace >= 0) promptText.substring(0, lastSpace + 1) else ""
-                                promptText = "$prefix@${entry.path} "
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.AttachFile, null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                        Text(entry.path, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-
-        // Floating ChatGPT/Claude/Gemini Style Bottom Composer Capsule
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(26.dp),
-            color = palette.panelSurface,
-            tonalElevation = 0.dp,
-            shadowElevation = if (palette.isDark) 0.dp else 2.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (attachedImages.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        attachedImages.forEach { img ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.panelElevated)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(Icons.Outlined.Image, null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                                Text(img.name, fontSize = 11.5.sp, color = palette.textPrimary, maxLines = 1)
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "Gỡ ảnh",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(14.dp).clickable { attachedImages.remove(img) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                ) {
-                    if (promptText.isEmpty()) {
-                        Text(
-                            text = if (pcState == null) "Kết nối PC để nhắn tin..." else "Nhắn với Antigravity...",
-                            fontSize = 15.sp,
-                            color = palette.textMuted,
-                        )
-                    }
-                    BasicTextField(
-                        value = promptText,
-                        onValueChange = { promptText = it },
-                        textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
-                        cursorBrush = SolidColor(palette.accent),
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(palette.panelElevated)
-                                .clickable { showToolsSheet = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = "Đính kèm & Công cụ", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                        }
-
-                        // Compact Mode Pill
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(palette.panelElevated)
-                                .clickable { showControlSheet = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            val modeDot = when (selectedMode) {
-                                AgentMode.AUTO -> palette.danger
-                                AgentMode.ACCEPT_EDITS -> palette.warn
-                                AgentMode.PLAN -> palette.accent
-                                AgentMode.DEFAULT -> palette.ok
-                            }
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(modeDot))
-                            Text(
-                                text = selectedMode.shortLabel,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textSecondary,
-                            )
-                        }
-
-                        val used = activeSession?.contextUsed
-                        val total = activeSession?.contextSize
-                        if (used != null && total != null && total > 0L) {
-                            val pct = ((used * 100L) / total).coerceIn(0L, 100L)
-                            Text(
-                                text = "${pct}% ctx",
-                                fontSize = 11.sp,
-                                color = palette.textMuted,
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (promptText.isBlank() && attachedImages.isEmpty() && activeSession?.isRunning != true) {
-                            IconButton(
-                                onClick = {
-                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói yêu cầu cho Antigravity")
-                                    }
-                                    runCatching { voiceLauncher.launch(intent) }
-                                        .onFailure { coordinator.showToast("Thiết bị không hỗ trợ nhập giọng nói") }
-                                },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(Icons.Outlined.Mic, contentDescription = "Giọng nói", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
-                            }
-                        }
-
-                        if (activeSession?.isRunning == true) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.danger)
-                                    .clickable { coordinator.cancelActiveTurn(activeSession.key) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Stop, contentDescription = "Dừng", tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            val canSend = (promptText.isNotBlank() || attachedImages.isNotEmpty()) && pcState != null && activeProject != null
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
-                                    .clickable(enabled = canSend) {
-                                        val projId = activeProject?.id ?: return@clickable
-                                        val msg = promptText
-                                        val imgs = attachedImages.toList()
-                                        promptText = ""
-                                        attachedImages.clear()
-                                        coordinator.sendPrompt(
-                                            pcId = pcState!!.profile.id,
-                                            projectId = projId,
-                                            rawText = msg,
-                                            selectedModel = selectedModel,
-                                            selectedMode = selectedMode,
-                                            images = imgs,
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.ArrowUpward,
-                                    contentDescription = "Gửi",
-                                    tint = if (canSend) palette.primaryButtonText else palette.textMuted,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        WorkspaceComposer(
+            pcState = pcState,
+            activeProject = activeProject,
+            selectedModel = selectedModel,
+            selectedMode = selectedMode,
+            isRunning = activeSession?.isRunning == true,
+            contextUsed = activeSession?.contextUsed,
+            contextSize = activeSession?.contextSize,
+            projectFiles = projectFiles,
+            projectCaps = projectCaps,
+            settings = settings,
+            pendingDraftText = pendingDraftText,
+            onConsumePendingDraft = { pendingDraftText = null },
+            onOpenControlSheet = { showControlSheet = true },
+            onCancelTurn = { activeSession?.let { coordinator.cancelActiveTurn(it.key) } },
+            onToast = { coordinator.showToast(it) },
+            onSend = { msg, imgs ->
+                val proj = activeProject ?: return@WorkspaceComposer
+                val pc = pcState ?: return@WorkspaceComposer
+                coordinator.sendPrompt(
+                    pcId = pc.profile.id,
+                    projectId = proj.id,
+                    rawText = msg,
+                    selectedModel = selectedModel,
+                    selectedMode = selectedMode,
+                    images = imgs,
+                )
+            },
+        )
     }
 
     if (showControlSheet) {
@@ -681,7 +558,353 @@ fun WorkspaceScreen(
                 }
             },
             onDismiss = { showControlSheet = false },
+            onOpenProjectManager = onOpenProjectManager,
         )
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onQrDetected = { raw ->
+                showQrScanner = false
+                val parsed = QrPayloadParser.parse(raw)
+                if (parsed == null) {
+                    coordinator.showToast("Mã QR không đúng định dạng Gravity Remote")
+                } else if (!parsed.pin.isNullOrBlank()) {
+                    scope.launch {
+                        val res = coordinator.pairAndSavePc(
+                            rawUrl = parsed.baseUrl,
+                            pin = parsed.pin,
+                            extraTailscaleUrl = parsed.tailscaleUrl,
+                        )
+                        res.onSuccess { coordinator.showToast("Đã kết nối ${it.displayName}") }
+                            .onFailure { err -> coordinator.showToast("Ghép đôi lỗi: ${err.message}") }
+                    }
+                } else {
+                    onJumpToPcs()
+                }
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceComposer(
+    pcState: PcRuntimeState?,
+    activeProject: ProjectDto?,
+    selectedModel: String,
+    selectedMode: AgentMode,
+    isRunning: Boolean,
+    contextUsed: Long?,
+    contextSize: Long?,
+    projectFiles: List<FileTreeEntryDto>,
+    projectCaps: ProjectCapabilitiesResponse?,
+    settings: AppSettings,
+    pendingDraftText: String?,
+    onConsumePendingDraft: () -> Unit,
+    onOpenControlSheet: () -> Unit,
+    onCancelTurn: () -> Unit,
+    onToast: (String) -> Unit,
+    onSend: (String, List<PromptImageAttachment>) -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var promptText by remember { mutableStateOf("") }
+    val attachedImages = remember { mutableStateListOf<PromptImageAttachment>() }
+    var showToolsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingDraftText) {
+        if (!pendingDraftText.isNullOrBlank()) {
+            promptText = pendingDraftText
+            onConsumePendingDraft()
+        }
+    }
+
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val img = encodeUriToAttachment(context, uri)
+                if (img != null) attachedImages.add(img)
+                else onToast("Không đọc được ảnh đã chọn")
+            }
+        }
+    }
+
+    val takePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview(),
+    ) { bmp ->
+        if (bmp != null) {
+            scope.launch {
+                val img = encodeBitmapToAttachment(bmp, "camera_${System.currentTimeMillis()}.jpg")
+                attachedImages.add(img)
+            }
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                promptText = if (promptText.isBlank()) spoken else "$promptText $spoken"
+            }
+        }
+    }
+
+    val slashMatches = remember(promptText, projectCaps, settings.slashTemplates) {
+        if (!promptText.startsWith("/") || promptText.contains(" ") || promptText.contains("\n")) {
+            emptyList()
+        } else {
+            val q = promptText.removePrefix("/").lowercase()
+            val dynamic = projectCaps?.acp_commands.orEmpty().map {
+                Triple("/${it.name}", it.description, "/${it.name} ")
+            }
+            val skills = projectCaps?.skills.orEmpty().map {
+                Triple("/${it.name}", it.description.ifBlank { "Skill (${it.source})" }, "/${it.name} ")
+            }
+            val templates = settings.slashTemplates.map {
+                Triple(it.command, it.description, it.templateText)
+            }
+            (dynamic + templates + skills)
+                .distinctBy { it.first.lowercase() }
+                .filter { q.isEmpty() || it.first.lowercase().contains(q) || it.second.lowercase().contains(q) }
+                .take(6)
+        }
+    }
+
+    val atToken = remember(promptText) {
+        val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+        val token = promptText.substring(lastSpace + 1)
+        if (token.startsWith("@")) token.drop(1) else null
+    }
+
+    val fileMatches = remember(atToken, projectFiles) {
+        if (atToken == null || projectFiles.isEmpty()) emptyList()
+        else {
+            val q = atToken.lowercase()
+            projectFiles.filter { q.isEmpty() || it.path.lowercase().contains(q) }.take(7)
+        }
+    }
+
+    if (slashMatches.isNotEmpty()) {
+        AutocompleteCard {
+            slashMatches.forEach { (cmd, desc, tpl) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { promptText = tpl }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                    Text(desc, fontSize = 12.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } else if (fileMatches.isNotEmpty()) {
+        AutocompleteCard {
+            fileMatches.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+                            val prefix = if (lastSpace >= 0) promptText.substring(0, lastSpace + 1) else ""
+                            promptText = "$prefix@${entry.path} "
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.AttachFile, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                    Text(entry.path, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = palette.panelSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = if (palette.isDark) 0.dp else 2.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (attachedImages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    attachedImages.forEach { img ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.panelElevated)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.Image, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(img.name, fontSize = 11.5.sp, color = palette.textPrimary, maxLines = 1)
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Gỡ ảnh",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(14.dp).clickable { attachedImages.remove(img) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            ) {
+                if (promptText.isEmpty()) {
+                    Text(
+                        text = if (pcState == null) "Kết nối PC để nhắn tin..." else "Nhắn với Antigravity...",
+                        fontSize = 15.sp,
+                        color = palette.textMuted,
+                    )
+                }
+                BasicTextField(
+                    value = promptText,
+                    onValueChange = { promptText = it },
+                    textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
+                    cursorBrush = SolidColor(palette.accent),
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.panelElevated)
+                            .clickable { showToolsSheet = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = "Đính kèm & Công cụ", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.panelElevated)
+                            .clickable(onClick = onOpenControlSheet)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val modeDot = when (selectedMode) {
+                            AgentMode.AUTO -> palette.danger
+                            AgentMode.ACCEPT_EDITS -> palette.warn
+                            AgentMode.PLAN -> palette.accent
+                            AgentMode.DEFAULT -> palette.ok
+                        }
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(modeDot))
+                        Text(
+                            text = selectedMode.shortLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textSecondary,
+                        )
+                    }
+
+                    if (contextUsed != null && contextSize != null && contextSize > 0L) {
+                        val pct = ((contextUsed * 100L) / contextSize).coerceIn(0L, 100L)
+                        Text(
+                            text = "${pct}% ctx",
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (promptText.isBlank() && attachedImages.isEmpty() && !isRunning) {
+                        IconButton(
+                            onClick = {
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói yêu cầu cho Antigravity")
+                                }
+                                runCatching { voiceLauncher.launch(intent) }
+                                    .onFailure { onToast("Thiết bị không hỗ trợ nhập giọng nói") }
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(Icons.Outlined.Mic, contentDescription = "Giọng nói", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.danger)
+                                .clickable(onClick = onCancelTurn),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = "Dừng", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        val canSend = (promptText.isNotBlank() || attachedImages.isNotEmpty()) && pcState != null && activeProject != null
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
+                                .clickable(enabled = canSend) {
+                                    val msg = promptText
+                                    val imgs = attachedImages.toList()
+                                    promptText = ""
+                                    attachedImages.clear()
+                                    onSend(msg, imgs)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.ArrowUpward,
+                                contentDescription = "Gửi",
+                                tint = if (canSend) palette.primaryButtonText else palette.textMuted,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showToolsSheet) {
@@ -751,15 +974,7 @@ fun WorkspaceScreen(
                                     .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                                     .clickable {
                                         showToolsSheet = false
-                                        if (pcState != null && activeProject != null) {
-                                            coordinator.sendPrompt(
-                                                pcId = pcState.profile.id,
-                                                projectId = activeProject.id,
-                                                rawText = qc.prompt,
-                                                selectedModel = selectedModel,
-                                                selectedMode = selectedMode,
-                                            )
-                                        }
+                                        onSend(qc.prompt, emptyList())
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -783,31 +998,6 @@ fun WorkspaceScreen(
                 }
             }
         }
-    }
-
-    if (showQrScanner) {
-        QrScannerDialog(
-            onQrDetected = { raw ->
-                showQrScanner = false
-                val parsed = QrPayloadParser.parse(raw)
-                if (parsed == null) {
-                    coordinator.showToast("Mã QR không đúng định dạng Gravity Remote")
-                } else if (!parsed.pin.isNullOrBlank()) {
-                    scope.launch {
-                        val res = coordinator.pairAndSavePc(
-                            rawUrl = parsed.baseUrl,
-                            pin = parsed.pin,
-                            extraTailscaleUrl = parsed.tailscaleUrl,
-                        )
-                        res.onSuccess { coordinator.showToast("Đã kết nối ${it.displayName}") }
-                            .onFailure { err -> coordinator.showToast("Ghép đôi lỗi: ${err.message}") }
-                    }
-                } else {
-                    onJumpToPcs()
-                }
-            },
-            onDismiss = { showQrScanner = false },
-        )
     }
 }
 
@@ -1072,7 +1262,11 @@ private fun ChatItemView(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                MarkdownCodeView(markdown = item.text, codeFontSizeSp = codeFontSizeSp)
+                MarkdownCodeView(
+                    markdown = item.text,
+                    codeFontSizeSp = codeFontSizeSp,
+                    isStreaming = item.isStreaming,
+                )
                 if (!item.isStreaming && item.text.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1089,15 +1283,19 @@ private fun ChatItemView(
             }
         }
         is ChatItem.SystemNotice -> {
-            val col = if (item.isError) palette.danger else palette.ok
+            val bg = if (item.isError) palette.dangerContainer else palette.okContainer
+            val fg = if (item.isError) palette.onDangerContainer else palette.onOkContainer
+            val bd = if (item.isError) palette.dangerBorder else palette.okBorder
             Text(
                 text = item.text,
-                fontSize = 12.sp,
-                color = col,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(col.copy(alpha = 0.11f))
+                    .background(bg)
+                    .border(1.dp, bd, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             )
         }

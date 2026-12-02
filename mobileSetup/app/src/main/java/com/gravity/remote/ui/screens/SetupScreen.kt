@@ -23,11 +23,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +46,8 @@ import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.RulePreset
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.ui.components.DesktopIdentityBadge
+import com.gravity.remote.ui.components.GravitySwitch
 import com.gravity.remote.ui.theme.GravityTheme
 import com.gravity.remote.update.AppUpdateManager
 import com.gravity.remote.update.AppUpdateState
@@ -58,6 +60,7 @@ fun SetupScreen(
     coordinator: MultiPcCoordinator,
     modifier: Modifier = Modifier,
     updateManager: AppUpdateManager? = null,
+    onManageProjects: ((String) -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val context = LocalContext.current
@@ -76,6 +79,7 @@ fun SetupScreen(
     }
 
     var portsDraft by remember(settings.extraPortsCsv) { mutableStateOf(settings.extraPortsCsv) }
+    var codeFontDraft by remember(settings.codeFontSizeSp) { mutableIntStateOf(settings.codeFontSizeSp) }
     var showAddRule by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -98,10 +102,10 @@ fun SetupScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.accentSoft else palette.panelElevated)
+                                .background(if (selected) palette.accentContainer else palette.panelElevated)
                                 .border(
                                     1.dp,
-                                    if (selected) palette.accent else palette.border,
+                                    if (selected) palette.accentBorder else palette.border,
                                     RoundedCornerShape(12.dp),
                                 )
                                 .clickable { coordinator.setThemePreference(pref) }
@@ -116,7 +120,7 @@ fun SetupScreen(
                                 },
                                 fontSize = 13.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.accent else palette.textPrimary,
+                                color = if (selected) palette.onAccentContainer else palette.textPrimary,
                             )
                         }
                     }
@@ -151,22 +155,43 @@ fun SetupScreen(
                             )
                         }
                         is AppUpdateState.UpToDate -> {
-                            Text(st.info.message, fontSize = 12.5.sp, color = palette.ok)
+                            Text(
+                                text = st.info.message,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.onOkContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.okContainer)
+                                    .border(1.dp, palette.okBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
                         }
                         is AppUpdateState.Available -> {
-                            Text(
-                                text = "${st.info.message}${formatApkSizeSuffix(st.info.apkSizeBytes)}",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.warn,
-                            )
-                            if (st.info.releaseNotes.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.warnContainer)
+                                    .border(1.dp, palette.warnBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Text(
-                                    text = st.info.releaseNotes.trim(),
-                                    fontSize = 12.sp,
-                                    color = palette.textSecondary,
-                                    maxLines = 6,
+                                    text = "${st.info.message}${formatApkSizeSuffix(st.info.apkSizeBytes)}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.onWarnContainer,
                                 )
+                                if (st.info.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = st.info.releaseNotes.trim(),
+                                        fontSize = 12.sp,
+                                        color = palette.onWarnContainer.copy(alpha = 0.88f),
+                                        maxLines = 6,
+                                    )
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (!st.info.apkDownloadUrl.isNullOrBlank()) {
@@ -222,7 +247,13 @@ fun SetupScreen(
                             Text(
                                 text = "Đã tải xong v${st.info.latestVersion}. Cần bật quyền 'Cài đặt ứng dụng không xác định' cho Gravity Remote để cập nhật.",
                                 fontSize = 12.5.sp,
-                                color = palette.warn,
+                                color = palette.onWarnContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.warnContainer)
+                                    .border(1.dp, palette.warnBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                             )
                             Button(
                                 onClick = {
@@ -243,7 +274,13 @@ fun SetupScreen(
                             Text(
                                 text = "Đã tải và xác thực APK v${st.info.latestVersion}. Nếu trình cài đặt chưa mở, bấm nút bên dưới.",
                                 fontSize = 12.5.sp,
-                                color = palette.ok,
+                                color = palette.onOkContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.okContainer)
+                                    .border(1.dp, palette.okBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                             )
                             Button(
                                 onClick = { resolvedUpdateManager.launchApkInstaller(File(st.apkPath)) },
@@ -257,7 +294,17 @@ fun SetupScreen(
                             }
                         }
                         is AppUpdateState.Error -> {
-                            Text(st.message, fontSize = 12.5.sp, color = palette.danger)
+                            Text(
+                                text = st.message,
+                                fontSize = 12.5.sp,
+                                color = palette.onDangerContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.dangerContainer)
+                                    .border(1.dp, palette.dangerBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
                         }
                     }
 
@@ -346,7 +393,7 @@ fun SetupScreen(
                                 Text(rule.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                 Text(rule.promptPrefix, fontSize = 11.5.sp, color = palette.textMuted, maxLines = 2)
                             }
-                            Switch(
+                            GravitySwitch(
                                 checked = rule.enabled,
                                 onCheckedChange = { checked ->
                                     scope.launch {
@@ -425,11 +472,14 @@ fun SetupScreen(
                     ) {
                         Text("Lưu cổng & Quét lại")
                     }
-                    Text("Cỡ chữ Code & Diff: ${settings.codeFontSizeSp} sp", fontSize = 13.sp, color = palette.textPrimary)
+                    Text("Cỡ chữ Code & Diff: $codeFontDraft sp", fontSize = 13.sp, color = palette.textPrimary)
                     Slider(
-                        value = settings.codeFontSizeSp.toFloat(),
-                        onValueChange = { valSp ->
-                            scope.launch { coordinator.prefs.updateSettings { it.copy(codeFontSizeSp = valSp.toInt()) } }
+                        value = codeFontDraft.toFloat(),
+                        onValueChange = { valSp -> codeFontDraft = valSp.toInt() },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                coordinator.prefs.updateSettings { it.copy(codeFontSizeSp = codeFontDraft) }
+                            }
                         },
                         valueRange = 10f..16f,
                         steps = 5,
@@ -441,14 +491,33 @@ fun SetupScreen(
         // Host Info
         item {
             SettingsCard("Thông tin PC Host") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (activePc != null) {
-                        Text("PC: ${activePc.profile.displayName} (${activePc.profile.hostName})", fontSize = 13.sp, color = palette.textPrimary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DesktopIdentityBadge(
+                                pcId = activePc.profile.id,
+                                pcName = activePc.profile.displayName,
+                                isOnline = activePc.isOnline,
+                            )
+                            Text(activePc.profile.hostName, fontSize = 12.5.sp, color = palette.textSecondary)
+                        }
                         Text("LAN: ${activePc.profile.lanUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.accent)
                         if (!activePc.profile.tailscaleUrl.isNullOrBlank()) {
                             Text("Tailscale: ${activePc.profile.tailscaleUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.textSecondary)
                         }
                         Text("agy CLI: ${activePc.agyVersion.ifBlank { "-" }}", fontSize = 12.sp, color = palette.textMuted)
+                        if (onManageProjects != null) {
+                            OutlinedButton(
+                                onClick = { onManageProjects(activePc.profile.id) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                Text("Quản lý Project trên PC này (${activePc.projects.size})", fontSize = 12.5.sp, color = palette.accent)
+                            }
+                        }
                     } else {
                         Text("Chưa chọn PC.", fontSize = 12.sp, color = palette.textMuted)
                     }
@@ -540,7 +609,7 @@ private fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Un
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f).padding(end = 8.dp))
-        Switch(checked = checked, onCheckedChange = onToggle)
+        GravitySwitch(checked = checked, onCheckedChange = onToggle)
     }
 }
 

@@ -8,11 +8,14 @@ import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ConversationDto
 import com.gravity.remote.data.model.ConversationRecord
+import com.gravity.remote.data.model.CreateProjectRequest
 import com.gravity.remote.data.model.CrossPcAlert
+import com.gravity.remote.data.model.DesktopProjectDto
 import com.gravity.remote.data.model.DiscoveredPc
 import com.gravity.remote.data.model.FileTreeEntryDto
 import com.gravity.remote.data.model.ModelInfoDto
 import com.gravity.remote.data.model.PairedDeviceDto
+import com.gravity.remote.data.model.PatchProjectRequest
 import com.gravity.remote.data.model.PcProfile
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDiffResponse
@@ -130,6 +133,9 @@ class MultiPcCoordinator(
     private val _projectCapabilities = MutableStateFlow<Map<String, ProjectCapabilitiesResponse>>(emptyMap())
     val projectCapabilities: StateFlow<Map<String, ProjectCapabilitiesResponse>> = _projectCapabilities.asStateFlow()
 
+    private val _desktopProjects = MutableStateFlow<Map<String, List<DesktopProjectDto>>>(emptyMap())
+    val desktopProjects: StateFlow<Map<String, List<DesktopProjectDto>>> = _desktopProjects.asStateFlow()
+
     private val _pendingApprovals = MutableStateFlow<List<CrossPcAlert>>(emptyList())
     val pendingApprovals: StateFlow<List<CrossPcAlert>> = _pendingApprovals.asStateFlow()
 
@@ -157,6 +163,9 @@ class MultiPcCoordinator(
     private val pcEventJobs = ConcurrentHashMap<String, Job>()
     private val deltaBuffers = ConcurrentHashMap<SessionKey, DeltaBuffer>()
     private val pendingOutgoing = ConcurrentHashMap<SessionKey, MutableList<PendingOutgoingPrompt>>()
+    private val lastSessionByScope = ConcurrentHashMap<String, SessionKey>()
+    private val projectContextFetchedAt = ConcurrentHashMap<String, Long>()
+    private val projectContextInFlight = ConcurrentHashMap.newKeySet<String>()
 
     private var scanJob: Job? = null
     private var nsdJob: Job? = null
@@ -353,12 +362,16 @@ class MultiPcCoordinator(
             val curSettings = _settings.value
             val ports = LanScanner.parsePortCsv(curSettings.extraPortsCsv)
             val timeoutMs = curSettings.scanTimeoutMs.toLong().coerceIn(200L, 2000L)
+            val reconciledKeys = HashSet<String>()
 
             scanner.scanFlow(appContext, saved, ports, timeoutMs).collect { snap ->
                 _scanState.value = snap
                 for (dev in snap.devices) {
                     if (dev.isOnline && dev.savedProfile != null) {
-                        reconcileOnlineSavedPc(dev)
+                        val sig = "${dev.savedProfile.id}|${dev.baseUrl}|${dev.agyVersion}|${dev.macAddress.orEmpty()}"
+                        if (reconciledKeys.add(sig) || !snap.isScanning) {
+                            reconcileOnlineSavedPc(dev)
+                        }
                     }
                 }
             }
@@ -539,21 +552,27 @@ class MultiPcCoordinator(
     }
 
     fun selectPc(pcId: String) {
+        rememberActiveScopeSession()
         _activePcId.value = pcId
+        val st = _pcStates.value[pcId]
+        val nextProjId = resolveDefaultProjectIdForPc(pcId, st)
+        _activeProjectId.value = nextProjId
+        restoreScopeSessionOrClear(pcId, nextProjId)
         scope.launch {
             prefs.setActivePcId(pcId)
-            val st = _pcStates.value[pcId]
             if (st != null && st.projects.isEmpty() && st.profile.hasValidToken) {
                 refreshPcWorkspace(pcId, autoConnectSessions = false)
-            } else {
-                syncDefaultProjectForPc(pcId)
+            } else if (nextProjId != null) {
+                refreshProjectContext(pcId, nextProjId)
             }
         }
     }
 
     fun selectProject(pcId: String, projectId: String) {
+        rememberActiveScopeSession()
         _activePcId.value = pcId
         _activeProjectId.value = projectId
+        restoreScopeSessionOrClear(pcId, projectId)
         scope.launch {
             val prof = _pcStates.value[pcId]?.profile
             if (prof != null) {
@@ -564,6 +583,11 @@ class MultiPcCoordinator(
     }
 
     fun startNewChat() {
+        val pcId = _activePcId.value
+        val projId = _activeProjectId.value
+        if (pcId != null && projId != null) {
+            lastSessionByScope.remove("$pcId:$projId")
+        }
         _activeSessionKey.value = null
         _activeConversationId.value = null
     }
@@ -575,15 +599,50 @@ class MultiPcCoordinator(
         val st = _sessionStates.value[key]
         if (st != null) {
             _activeProjectId.value = st.projectId
+            lastSessionByScope["${key.pcId}:${st.projectId}"] = key
             refreshProjectContext(key.pcId, st.projectId)
         } else {
             val summary = _pcStates.value[key.pcId]?.sessions?.firstOrNull { it.id == key.sessionId }
             if (summary != null) {
                 _activeProjectId.value = summary.project_id
+                lastSessionByScope["${key.pcId}:${summary.project_id}"] = key
                 ensureSessionSocketConnected(key.pcId, summary)
                 refreshProjectContext(key.pcId, summary.project_id)
             }
         }
+    }
+
+    private fun rememberActiveScopeSession() {
+        val curKey = _activeSessionKey.value ?: return
+        val curSess = _sessionStates.value[curKey] ?: return
+        lastSessionByScope["${curKey.pcId}:${curSess.projectId}"] = curKey
+    }
+
+    private fun restoreScopeSessionOrClear(pcId: String, projectId: String?) {
+        if (projectId == null) {
+            _activeSessionKey.value = null
+            _activeConversationId.value = null
+            return
+        }
+        val remembered = lastSessionByScope["$pcId:$projectId"]
+        if (remembered != null && _sessionStates.value.containsKey(remembered)) {
+            _activeSessionKey.value = remembered
+            _activeConversationId.value = remembered.sessionId
+        } else {
+            val curKey = _activeSessionKey.value
+            val curSess = curKey?.let { _sessionStates.value[it] }
+            if (curKey == null || curKey.pcId != pcId || curSess?.projectId != projectId) {
+                _activeSessionKey.value = null
+                _activeConversationId.value = null
+            }
+        }
+    }
+
+    private fun resolveDefaultProjectIdForPc(pcId: String, pc: PcRuntimeState?): String? {
+        if (pc == null) return null
+        val preferred = pc.profile.preferredProjectId
+        return pc.projects.firstOrNull { it.id == preferred }?.id
+            ?: pc.projects.firstOrNull()?.id
     }
 
     fun openConversation(conv: ConversationRecord) {
@@ -649,6 +708,7 @@ class MultiPcCoordinator(
                         ))
                     }
                     _activeSessionKey.value = realKey
+                    lastSessionByScope["${conv.pcId}:${summary.project_id}"] = realKey
                     ensureSessionSocketConnected(conv.pcId, summary)
                     refreshProjectContext(conv.pcId, summary.project_id)
                 }
@@ -695,6 +755,7 @@ class MultiPcCoordinator(
                 mode = dto.mode,
                 status = dto.status,
                 source = dto.source,
+                appDataDir = dto.app_data_dir,
                 updatedAt = dto.updated_at,
                 inAllowedRoots = dto.in_allowed_roots,
                 activeSessionId = dto.active_session_id,
@@ -766,23 +827,190 @@ class MultiPcCoordinator(
         }
     }
 
-    fun refreshProjectContext(pcId: String, projectId: String) {
+    fun refreshProjectContext(pcId: String, projectId: String, force: Boolean = false) {
+        val cacheKey = "$pcId:$projectId"
+        val now = System.currentTimeMillis()
+        val lastAt = projectContextFetchedAt[cacheKey] ?: 0L
+        if (!force && (now - lastAt) < 25_000L && _projectFiles.value.containsKey(cacheKey)) {
+            return
+        }
+        if (!projectContextInFlight.add(cacheKey)) return
+
+        scope.launch {
+            try {
+                val profile = _pcStates.value[pcId]?.profile ?: return@launch
+                val base = resolveReachableBaseUrl(profile)
+                if (base.isBlank() || !profile.hasValidToken) return@launch
+                launch {
+                    runCatching { apiClient.getProjectTree(base, profile.accessToken, projectId) }
+                        .onSuccess { resp ->
+                            _projectFiles.update { it + (cacheKey to resp.files) }
+                            projectContextFetchedAt[cacheKey] = System.currentTimeMillis()
+                        }
+                }
+                launch {
+                    runCatching { apiClient.getProjectCapabilities(base, profile.accessToken, projectId) }
+                        .onSuccess { caps ->
+                            _projectCapabilities.update { it + (cacheKey to caps) }
+                            projectContextFetchedAt[cacheKey] = System.currentTimeMillis()
+                        }
+                }
+            } finally {
+                projectContextInFlight.remove(cacheKey)
+            }
+        }
+    }
+
+    fun refreshProjects(pcId: String) {
         scope.launch {
             val profile = _pcStates.value[pcId]?.profile ?: return@launch
             val base = resolveReachableBaseUrl(profile)
             if (base.isBlank() || !profile.hasValidToken) return@launch
-            val cacheKey = "$pcId:$projectId"
-            launch {
-                runCatching { apiClient.getProjectTree(base, profile.accessToken, projectId) }
-                    .onSuccess { resp ->
-                        _projectFiles.update { it + (cacheKey to resp.files) }
+            runCatching { apiClient.getProjects(base, profile.accessToken) }
+                .onSuccess { resp ->
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(projects = resp.projects))
                     }
+                    if (_activePcId.value == pcId) {
+                        syncDefaultProjectForPc(pcId)
+                    }
+                }
+                .onFailure { e ->
+                    if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
+                }
+        }
+    }
+
+    fun refreshDesktopProjects(pcId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            if (base.isBlank() || !profile.hasValidToken) return@launch
+            runCatching { apiClient.getDesktopProjects(base, profile.accessToken) }
+                .onSuccess { resp ->
+                    _desktopProjects.update { it + (pcId to resp.desktop_projects) }
+                }
+                .onFailure { e ->
+                    if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
+                    else _toastMessage.value = "Không quét được project từ Desktop: ${e.message}"
+                }
+        }
+    }
+
+    suspend fun addProject(
+        pcId: String,
+        path: String,
+        name: String? = null,
+        source: String = "custom",
+        defaultModel: String? = null,
+        defaultMode: String? = null,
+        pinned: Boolean = false,
+        createIfMissing: Boolean = false,
+        initGit: Boolean = false,
+    ): Result<ProjectDto> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            val res = apiClient.createProject(
+                base,
+                profile.accessToken,
+                CreateProjectRequest(
+                    path = path.trim(),
+                    name = name?.trim()?.takeIf { it.isNotBlank() },
+                    source = source,
+                    default_model = defaultModel?.takeIf { it.isNotBlank() },
+                    default_mode = defaultMode?.takeIf { it.isNotBlank() },
+                    pinned = pinned,
+                    create_if_missing = createIfMissing,
+                    init_git = initGit,
+                ),
+            ).project
+            refreshProjects(pcId)
+            refreshDesktopProjects(pcId)
+            refreshConversations(pcId, force = false)
+            selectProject(pcId, res.id)
+            res
+        }.onFailure {
+            if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message)
+        }
+    }
+
+    suspend fun editProject(
+        pcId: String,
+        projectId: String,
+        name: String? = null,
+        path: String? = null,
+        defaultModel: String? = null,
+        defaultMode: String? = null,
+        pinned: Boolean? = null,
+    ): Result<ProjectDto> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            val res = apiClient.patchProject(
+                base,
+                profile.accessToken,
+                projectId,
+                PatchProjectRequest(
+                    name = name?.trim(),
+                    path = path?.trim()?.takeIf { it.isNotBlank() },
+                    default_model = defaultModel,
+                    default_mode = defaultMode,
+                    pinned = pinned,
+                ),
+            ).project
+            refreshProjects(pcId)
+            refreshConversations(pcId, force = false)
+            res
+        }.onFailure {
+            if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message)
+        }
+    }
+
+    suspend fun deleteProject(pcId: String, projectId: String): Result<Unit> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.deleteProject(base, profile.accessToken, projectId)
+            lastSessionByScope.remove("$pcId:$projectId")
+            _pcStates.update { map ->
+                val cur = map[pcId] ?: return@update map
+                map + (pcId to cur.copy(projects = cur.projects.filterNot { it.id == projectId }))
             }
-            launch {
-                runCatching { apiClient.getProjectCapabilities(base, profile.accessToken, projectId) }
-                    .onSuccess { caps ->
-                        _projectCapabilities.update { it + (cacheKey to caps) }
-                    }
+            if (_activePcId.value == pcId && _activeProjectId.value == projectId) {
+                val fallback = _pcStates.value[pcId]?.projects?.firstOrNull()?.id
+                _activeProjectId.value = fallback
+                restoreScopeSessionOrClear(pcId, fallback)
+            }
+            refreshProjects(pcId)
+            refreshDesktopProjects(pcId)
+            refreshConversations(pcId, force = false)
+            Unit
+        }.onFailure {
+            if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message)
+        }
+    }
+
+    fun openConversationWithAutoProject(conv: ConversationRecord) {
+        if (conv.inAllowedRoots || conv.cwd.isBlank()) {
+            openConversation(conv)
+            return
+        }
+        scope.launch {
+            val added = addProject(
+                pcId = conv.pcId,
+                path = conv.cwd,
+                name = conv.projectName,
+                source = if (conv.source == "desktop") "desktop" else "custom",
+            )
+            added.onSuccess { proj ->
+                openConversation(conv.copy(projectId = proj.id, projectName = proj.name, inAllowedRoots = true))
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "Không mở được project trên PC"
             }
         }
     }
@@ -960,6 +1188,7 @@ class MultiPcCoordinator(
             _activeProjectId.value = projectId
             _activeSessionKey.value = key
             _activeConversationId.value = created.session_id
+            lastSessionByScope["$pcId:$projectId"] = key
             ensureSessionSocketConnected(pcId, summary)
             key
         }.onFailure {
@@ -1159,6 +1388,10 @@ class MultiPcCoordinator(
                     )
                 }
             }
+            is WsEvent.ProjectsUpdated -> {
+                refreshProjects(pcId)
+                refreshConversations(pcId, force = false)
+            }
             else -> {}
         }
     }
@@ -1287,8 +1520,10 @@ class MultiPcCoordinator(
         val buf = deltaBuffers.getOrPut(key) { DeltaBuffer() }
         synchronized(buf.lock) {
             if (buf.flushJob?.isActive == true) return
+            val tailLen = (_sessionStates.value[key]?.chatItems?.lastOrNull() as? ChatItem.AssistantMessage)?.text?.length ?: 0
+            val delayMs = if (tailLen > 3000) 85L else 50L
             buf.flushJob = scope.launch {
-                delay(40L)
+                delay(delayMs)
                 flushDeltaBuffer(key)
             }
         }
@@ -1338,12 +1573,14 @@ class MultiPcCoordinator(
                         buf.text.clear()
                     }
                 }
-                val rebuilt = buildChatItemsFromEvents(ev.events)
-                _sessionStates.update { map ->
-                    val cur = map[key] ?: return@update map
-                    map + (key to cur.copy(chatItems = rebuilt))
+                scope.launch(Dispatchers.Default) {
+                    val rebuilt = buildChatItemsFromEvents(ev.events)
+                    _sessionStates.update { map ->
+                        val cur = map[key] ?: return@update map
+                        map + (key to cur.copy(chatItems = rebuilt))
+                    }
+                    persistSessionItems(key)
                 }
-                persistSessionItems(key)
             }
             is WsEvent.UserMessageEvent -> {
                 flushDeltaBuffer(key)
@@ -1490,6 +1727,7 @@ class MultiPcCoordinator(
                 }
                 persistSessionItems(key)
             }
+            is WsEvent.ProjectsUpdated -> Unit
             is WsEvent.PcEventEnvelope -> Unit
         }
     }
@@ -1572,14 +1810,20 @@ class MultiPcCoordinator(
     }
 
     companion object {
-        fun finalizeStreamingItems(items: List<ChatItem>): List<ChatItem> =
-            items.map { item ->
+        fun finalizeStreamingItems(items: List<ChatItem>): List<ChatItem> {
+            val hasStreaming = items.any {
+                (it is ChatItem.ThoughtBlock && it.isStreaming) ||
+                    (it is ChatItem.AssistantMessage && it.isStreaming)
+            }
+            if (!hasStreaming) return items
+            return items.map { item ->
                 when (item) {
                     is ChatItem.ThoughtBlock -> if (item.isStreaming) item.copy(isStreaming = false) else item
                     is ChatItem.AssistantMessage -> if (item.isStreaming) item.copy(isStreaming = false) else item
                     else -> item
                 }
             }
+        }
 
         fun applyCoalescedDeltas(
             existing: List<ChatItem>,

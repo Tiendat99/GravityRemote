@@ -52,8 +52,22 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.ProjectDiffResponse
 import com.gravity.remote.data.model.ProjectFileResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.ui.components.DesktopIdentityBadge
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
+
+private enum class DiffLineKind {
+    ADD,
+    DEL,
+    HUNK,
+    CONTEXT,
+}
+
+private data class DiffLineItem(
+    val index: Int,
+    val text: String,
+    val kind: DiffLineKind,
+)
 
 @Composable
 fun DiffScreen(
@@ -123,13 +137,30 @@ fun DiffScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = project?.name ?: "Chưa chọn Project",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (pcState != null) {
+                        DesktopIdentityBadge(
+                            pcId = pcState.profile.id,
+                            pcName = pcState.profile.displayName,
+                            isOnline = pcState.isOnline,
+                        )
+                    }
+                    Text(
+                        text = project?.name ?: "Chưa chọn Project",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = "Branch: ${diffResp?.branch?.ifBlank { project?.git_branch ?: "-" } ?: "-"}",
                     fontSize = 12.sp,
@@ -196,7 +227,15 @@ fun DiffScreen(
 
             val files = diffResp?.files.orEmpty()
             val diffLines = remember(diffResp?.diff_text) {
-                diffResp?.diff_text?.lines().orEmpty()
+                diffResp?.diff_text?.lines()?.mapIndexed { index, line ->
+                    val kind = when {
+                        line.startsWith("+") && !line.startsWith("+++") -> DiffLineKind.ADD
+                        line.startsWith("-") && !line.startsWith("---") -> DiffLineKind.DEL
+                        line.startsWith("@@") || line.startsWith("diff --git") -> DiffLineKind.HUNK
+                        else -> DiffLineKind.CONTEXT
+                    }
+                    DiffLineItem(index = index, text = line.ifEmpty { " " }, kind = kind)
+                }.orEmpty()
             }
 
             if (files.isNotEmpty()) {
@@ -274,21 +313,21 @@ fun DiffScreen(
                             .then(if (!wrapLines) Modifier.horizontalScroll(hScroll) else Modifier),
                         contentPadding = PaddingValues(vertical = 8.dp),
                     ) {
-                        items(diffLines) { line ->
-                            val bg = when {
-                                line.startsWith("+") && !line.startsWith("+++") -> palette.diffAddBg
-                                line.startsWith("-") && !line.startsWith("---") -> palette.diffDelBg
-                                line.startsWith("@@") || line.startsWith("diff --git") -> palette.diffHunkBg
-                                else -> Color.Transparent
+                        items(diffLines, key = { it.index }) { line ->
+                            val bg = when (line.kind) {
+                                DiffLineKind.ADD -> palette.diffAddBg
+                                DiffLineKind.DEL -> palette.diffDelBg
+                                DiffLineKind.HUNK -> palette.diffHunkBg
+                                DiffLineKind.CONTEXT -> Color.Transparent
                             }
-                            val fg = when {
-                                line.startsWith("+") && !line.startsWith("+++") -> palette.diffAddText
-                                line.startsWith("-") && !line.startsWith("---") -> palette.diffDelText
-                                line.startsWith("@@") || line.startsWith("diff --git") -> palette.accent
-                                else -> palette.textPrimary
+                            val fg = when (line.kind) {
+                                DiffLineKind.ADD -> palette.diffAddText
+                                DiffLineKind.DEL -> palette.diffDelText
+                                DiffLineKind.HUNK -> palette.accent
+                                DiffLineKind.CONTEXT -> palette.textPrimary
                             }
                             Text(
-                                text = line.ifEmpty { " " },
+                                text = line.text,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = settings.codeFontSizeSp.sp,
                                 color = fg,
@@ -339,7 +378,7 @@ fun DiffScreen(
                         .then(if (!wrapLines) Modifier.horizontalScroll(hScroll) else Modifier),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    itemsIndexed(codeLines) { idx, line ->
+                    itemsIndexed(codeLines, key = { idx, _ -> idx }) { idx, line ->
                         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
                             Text(
                                 text = "${idx + 1}".padStart(4, ' ') + "  ",
@@ -493,11 +532,11 @@ private fun SubTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
         text = label,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.SemiBold,
-        color = if (selected) palette.accent else palette.textSecondary,
+        color = if (selected) palette.onAccentContainer else palette.textSecondary,
         modifier = Modifier
             .clip(RoundedCornerShape(99.dp))
-            .background(if (selected) palette.accentSoft else palette.panelSurface)
-            .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(99.dp))
+            .background(if (selected) palette.accentContainer else palette.panelSurface)
+            .border(1.dp, if (selected) palette.accentBorder else palette.border, RoundedCornerShape(99.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 6.dp),
     )

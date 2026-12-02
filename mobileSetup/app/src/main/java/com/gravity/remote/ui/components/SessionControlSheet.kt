@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -51,6 +52,7 @@ fun SessionControlSheet(
     onSelectMode: (AgentMode) -> Unit,
     onToggleRule: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
+    onOpenProjectManager: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
 
@@ -93,21 +95,64 @@ fun SessionControlSheet(
             }
 
             // 2. Project Switcher
-            if (activePc != null && activePc.projects.isNotEmpty()) {
-                SectionLabel("Dự án Workspace")
+            if (activePc != null) {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    activePc.projects.forEach { proj ->
-                        val selected = proj.id == activeProjectId
-                        val branch = proj.git_branch?.let { " ($it)" }.orEmpty()
-                        ChoicePill(
-                            label = "${proj.name}$branch",
-                            selected = selected,
-                            onClick = { onSelectProject(proj.id) },
-                        )
+                    SectionLabel("Dự án Workspace")
+                    if (onOpenProjectManager != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.accentContainer)
+                                .border(1.dp, palette.accentBorder, RoundedCornerShape(99.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenProjectManager()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = palette.onAccentContainer,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Thêm / Sửa Project",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onAccentContainer,
+                            )
+                        }
                     }
+                }
+                if (activePc.projects.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        activePc.projects.forEach { proj ->
+                            val selected = proj.id == activeProjectId
+                            val pinPrefix = if (proj.pinned) "★ " else ""
+                            val branch = proj.git_branch?.let { " ($it)" }.orEmpty()
+                            ChoicePill(
+                                label = "$pinPrefix${proj.name}$branch",
+                                selected = selected,
+                                onClick = { onSelectProject(proj.id) },
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Chưa có project nào trên Desktop này. Nhấn \"Thêm / Sửa Project\" để nhập từ Antigravity hoặc tạo mới.",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                    )
                 }
             }
 
@@ -121,10 +166,10 @@ fun SessionControlSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.accentSoft else palette.panelElevated)
+                                .background(if (selected) palette.accentContainer else palette.panelElevated)
                                 .border(
                                     1.dp,
-                                    if (selected) palette.accent else palette.border,
+                                    if (selected) palette.accentBorder else palette.border,
                                     RoundedCornerShape(12.dp),
                                 )
                                 .clickable { onSelectModel(m.id) }
@@ -136,7 +181,7 @@ fun SessionControlSheet(
                                 text = m.name.ifBlank { m.id },
                                 fontSize = 14.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = palette.textPrimary,
+                                color = if (selected) palette.onAccentContainer else palette.textPrimary,
                             )
                             if (selected) {
                                 Icon(
@@ -160,10 +205,10 @@ fun SessionControlSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) palette.accentSoft else palette.panelElevated)
+                            .background(if (selected) palette.accentContainer else palette.panelElevated)
                             .border(
                                 1.dp,
-                                if (selected) palette.accent else palette.border,
+                                if (selected) palette.accentBorder else palette.border,
                                 RoundedCornerShape(12.dp),
                             )
                             .clickable { onSelectMode(mode) }
@@ -176,12 +221,12 @@ fun SessionControlSheet(
                                 text = mode.label,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (selected) palette.accent else palette.textPrimary,
+                                color = if (selected) palette.onAccentContainer else palette.textPrimary,
                             )
                             Text(
                                 text = mode.description,
                                 fontSize = 11.5.sp,
-                                color = palette.textMuted,
+                                color = if (selected) palette.onAccentContainer.copy(alpha = 0.85f) else palette.textSecondary,
                             )
                         }
                         if (selected) {
@@ -240,13 +285,13 @@ private fun ChoicePill(
         text = label,
         fontSize = 13.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) palette.accent else palette.textPrimary,
+        color = if (selected) palette.onAccentContainer else palette.textPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .clip(RoundedCornerShape(99.dp))
-            .background(if (selected) palette.accentSoft else palette.panelElevated)
-            .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(99.dp))
+            .background(if (selected) palette.accentContainer else palette.panelElevated)
+            .border(1.dp, if (selected) palette.accentBorder else palette.border, RoundedCornerShape(99.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 7.dp),
     )

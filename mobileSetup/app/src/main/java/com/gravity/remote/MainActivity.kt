@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -63,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import com.gravity.remote.ui.components.ProjectManagerSheet
+import com.gravity.remote.ui.components.QuickSwitcherSheet
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
@@ -172,6 +177,8 @@ private fun GravityMainShell(
     val palette = GravityTheme.colors
     var currentView by remember { mutableStateOf(SecondaryView.CHAT) }
     var drawerOpen by remember { mutableStateOf(false) }
+    var showQuickSwitcher by remember { mutableStateOf(false) }
+    var projectManagerPcId by remember { mutableStateOf<String?>(null) }
 
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
     val activeSessionKey by coordinator.activeSessionKey.collectAsState()
@@ -216,7 +223,17 @@ private fun GravityMainShell(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = palette.bgCanvas,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = palette.snackbarBg,
+                        contentColor = palette.snackbarText,
+                        actionColor = palette.snackbarAction,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                }
+            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
@@ -229,27 +246,32 @@ private fun GravityMainShell(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(palette.warn)
+                            .background(palette.warnContainer)
+                            .border(1.dp, palette.warnBorder, RoundedCornerShape(12.dp))
                             .clickable {
                                 coordinator.selectSession(SessionKey(backgroundAlert.pcId, backgroundAlert.sessionId))
                                 currentView = SecondaryView.CHAT
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "[${backgroundAlert.pcName}] ${backgroundAlert.projectName}: ${backgroundAlert.approval.title}",
-                            color = Color(0xFF141518),
+                            color = palette.onWarnContainer,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
                         Text(
                             text = "DUYỆT →",
-                            color = Color(0xFF141518),
+                            color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.warn)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -288,11 +310,18 @@ private fun GravityMainShell(
                         },
                         onOpenDiff = { currentView = SecondaryView.DIFF },
                         onJumpToPcs = { currentView = SecondaryView.PCS },
+                        onOpenQuickSwitcher = { showQuickSwitcher = true },
+                        onOpenProjectManager = {
+                            val targetPc = activePcId ?: pcStates.keys.firstOrNull()
+                            if (targetPc != null) projectManagerPcId = targetPc
+                            else currentView = SecondaryView.PCS
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                     SecondaryView.PCS -> PcFleetScreen(
                         coordinator = coordinator,
                         onOpenWorkspace = { currentView = SecondaryView.CHAT },
+                        onManageProjects = { pcId -> projectManagerPcId = pcId },
                         modifier = Modifier.fillMaxSize(),
                     )
                     SecondaryView.DIFF -> DiffScreen(
@@ -322,6 +351,7 @@ private fun GravityMainShell(
                     SecondaryView.SETTINGS -> SetupScreen(
                         coordinator = coordinator,
                         updateManager = updateManager,
+                        onManageProjects = { pcId -> projectManagerPcId = pcId },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -403,7 +433,7 @@ private fun GravityMainShell(
                         drawerOpen = false
                     },
                     onSelectConversation = { conv ->
-                        coordinator.openConversation(conv)
+                        coordinator.openConversationWithAutoProject(conv)
                         currentView = SecondaryView.CHAT
                         drawerOpen = false
                     },
@@ -433,8 +463,51 @@ private fun GravityMainShell(
                         currentView = SecondaryView.SETTINGS
                         drawerOpen = false
                     },
+                    activeProjectId = activeProject?.id,
+                    onOpenProjectManager = {
+                        drawerOpen = false
+                        val targetPc = activePcId ?: pcStates.keys.firstOrNull()
+                        if (targetPc != null) projectManagerPcId = targetPc
+                        else currentView = SecondaryView.PCS
+                    },
+                    onOpenQuickSwitcher = {
+                        drawerOpen = false
+                        showQuickSwitcher = true
+                    },
                 )
             }
+        }
+
+        if (showQuickSwitcher) {
+            QuickSwitcherSheet(
+                coordinator = coordinator,
+                onDismiss = { showQuickSwitcher = false },
+                onOpenProjectManager = { pcId ->
+                    showQuickSwitcher = false
+                    val targetPc = pcId ?: activePcId ?: pcStates.keys.firstOrNull()
+                    if (targetPc != null) projectManagerPcId = targetPc
+                    else currentView = SecondaryView.PCS
+                },
+                onOpenConversation = { conv ->
+                    coordinator.openConversationWithAutoProject(conv)
+                    currentView = SecondaryView.CHAT
+                    showQuickSwitcher = false
+                },
+            )
+        }
+
+        val pmPc = projectManagerPcId
+        if (pmPc != null) {
+            ProjectManagerSheet(
+                coordinator = coordinator,
+                initialPcId = pmPc,
+                onDismiss = { projectManagerPcId = null },
+                onSelectProjectAndClose = { pcId, projId ->
+                    coordinator.selectProject(pcId, projId)
+                    currentView = SecondaryView.CHAT
+                    projectManagerPcId = null
+                },
+            )
         }
     }
 }

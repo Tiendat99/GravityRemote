@@ -237,6 +237,25 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
         duration_ms: t6.elapsed().as_millis(),
     });
 
+    // Case 7: Project Management CRUD (POST / PATCH / DELETE /api/projects + traversal check)
+    let t7 = Instant::now();
+    let proj_crud_ok = test_project_management_crud(&state, port).await;
+    results.push(CheckItem {
+        id: "test_project_management".to_string(),
+        name: "Test Quản lý Project (Add / Edit / Delete + Chặn Traversal)".to_string(),
+        status: if proj_crud_ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        detail: if proj_crud_ok {
+            "Thêm, đổi tên, ghim và xóa project qua API hoạt động chính xác".to_string()
+        } else {
+            "Lỗi thêm/sửa/xóa project qua REST API".to_string()
+        },
+        duration_ms: t7.elapsed().as_millis(),
+    });
+
     // Case 6: Live `agy acp` initialize + session/new + session/cancel + clean exit
     if let Some(agy_exe) = gravity_remote_core::agy::discover_agy_executable() {
         let cwd = cfg
@@ -460,6 +479,106 @@ async fn test_patch_ws_auth_and_device_revoke(state: &AppState, port: u16) -> bo
     )
 }
 
+async fn test_project_management_crud(state: &AppState, port: u16) -> bool {
+    let Ok((tok, _)) = state
+        .auth
+        .pair_with_pin_for_device("127.0.0.20", "654321", Some("ProjectTester"))
+    else {
+        return false;
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("gr_api_proj_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // 1. Path traversal must be rejected (403)
+    let bad_body = json!({ "path": "C:\\Users\\..\\Windows", "name": "Bad" }).to_string();
+    let Ok((403, _)) = http_request(
+        "127.0.0.1",
+        port,
+        "POST",
+        "/api/projects",
+        Some(&tok),
+        Some(&bad_body),
+    )
+    .await
+    else {
+        return false;
+    };
+
+    // 2. Create project with create_if_missing = true
+    let add_body = json!({
+        "path": tmp_dir.to_string_lossy(),
+        "name": "Desktop Alpha",
+        "source": "desktop",
+        "pinned": true,
+        "create_if_missing": true
+    })
+    .to_string();
+    let Ok((200, add_resp)) = http_request(
+        "127.0.0.1",
+        port,
+        "POST",
+        "/api/projects",
+        Some(&tok),
+        Some(&add_body),
+    )
+    .await
+    else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    };
+    let Ok(add_val) = serde_json::from_str::<Value>(&add_resp) else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    };
+    let Some(proj_id) = add_val
+        .get("project")
+        .and_then(|p| p.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+    else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    };
+
+    // 3. Edit project alias
+    let patch_body = json!({ "name": "Desktop Beta", "pinned": false }).to_string();
+    let Ok((200, patch_resp)) = http_request(
+        "127.0.0.1",
+        port,
+        "PATCH",
+        &format!("/api/projects/{}", proj_id),
+        Some(&tok),
+        Some(&patch_body),
+    )
+    .await
+    else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    };
+    if !patch_resp.contains("Desktop Beta") {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    }
+
+    // 4. Delete project from config
+    let Ok((200, del_resp)) = http_request(
+        "127.0.0.1",
+        port,
+        "DELETE",
+        &format!("/api/projects/{}", proj_id),
+        Some(&tok),
+        None,
+    )
+    .await
+    else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return false;
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    del_resp.contains("\"removed\":true")
+}
+
 async fn http_request(
     host: &str,
     port: u16,
@@ -514,8 +633,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_bridge_edge_cases_end_to_end() {
-        let mut cfg = BridgeConfig::default();
-        cfg.agy_executable = "nonexistent-agy-for-unit-test".to_string();
+        let cfg = BridgeConfig {
+            agy_executable: "nonexistent-agy-for-unit-test".to_string(),
+            ..Default::default()
+        };
         let items = run_edge_case_suite(&cfg).await;
         for item in &items {
             if item.id != "acp_lifecycle" {

@@ -3,9 +3,12 @@ package com.gravity.remote.data.remote
 import android.os.Build
 import com.gravity.remote.data.model.ApiErrorResponse
 import com.gravity.remote.data.model.ConversationsResponse
+import com.gravity.remote.data.model.CreateProjectRequest
 import com.gravity.remote.data.model.CreateSessionRequest
 import com.gravity.remote.data.model.CreateSessionResponse
+import com.gravity.remote.data.model.DeleteProjectResponse
 import com.gravity.remote.data.model.DeleteSessionResponse
+import com.gravity.remote.data.model.DesktopProjectsResponse
 import com.gravity.remote.data.model.DevicesResponse
 import com.gravity.remote.data.model.GitActionResponse
 import com.gravity.remote.data.model.GitCommitRequest
@@ -15,10 +18,12 @@ import com.gravity.remote.data.model.ModelsResponse
 import com.gravity.remote.data.model.OpenConversationResponse
 import com.gravity.remote.data.model.PairRequest
 import com.gravity.remote.data.model.PairResponse
+import com.gravity.remote.data.model.PatchProjectRequest
 import com.gravity.remote.data.model.PatchSessionRequest
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDiffResponse
 import com.gravity.remote.data.model.ProjectFileResponse
+import com.gravity.remote.data.model.ProjectMutationResponse
 import com.gravity.remote.data.model.ProjectTreeResponse
 import com.gravity.remote.data.model.ProjectsResponse
 import com.gravity.remote.data.model.RevokeDeviceResponse
@@ -59,16 +64,22 @@ class GravityApiClient(
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val probeClients = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
 
     fun httpClient(): OkHttpClient = baseClient
 
+    private fun getProbeClient(timeoutMs: Long): OkHttpClient =
+        probeClients.computeIfAbsent(timeoutMs) { t ->
+            baseClient.newBuilder()
+                .connectTimeout(t, TimeUnit.MILLISECONDS)
+                .readTimeout(t, TimeUnit.MILLISECONDS)
+                .callTimeout(t + 250L, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
     suspend fun health(baseUrl: String, timeoutMs: Long = 800L): Pair<HealthResponse, Long> =
         withContext(Dispatchers.IO) {
-            val probeClient = baseClient.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs + 250L, TimeUnit.MILLISECONDS)
-                .build()
+            val probeClient = getProbeClient(timeoutMs)
             val start = System.nanoTime()
             val req = Request.Builder()
                 .url("${cleanBase(baseUrl)}/api/health")
@@ -122,6 +133,51 @@ class GravityApiClient(
         executeJson(baseUrl, "/api/projects", "GET", token) {
             json.decodeFromString<ProjectsResponse>(it)
         }
+
+    suspend fun getDesktopProjects(baseUrl: String, token: String): DesktopProjectsResponse =
+        executeJson(baseUrl, "/api/desktop/projects", "GET", token) {
+            json.decodeFromString<DesktopProjectsResponse>(it)
+        }
+
+    suspend fun createProject(
+        baseUrl: String,
+        token: String,
+        req: CreateProjectRequest,
+    ): ProjectMutationResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/projects",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(req),
+        ) { json.decodeFromString<ProjectMutationResponse>(it) }
+
+    suspend fun patchProject(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        req: PatchProjectRequest,
+    ): ProjectMutationResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/projects/$enc",
+            method = "PATCH",
+            token = token,
+            bodyJson = json.encodeToString(req),
+        ) { json.decodeFromString<ProjectMutationResponse>(it) }
+    }
+
+    suspend fun deleteProject(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): DeleteProjectResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc", "DELETE", token) {
+            json.decodeFromString<DeleteProjectResponse>(it)
+        }
+    }
 
     suspend fun getProjectDiff(
         baseUrl: String,

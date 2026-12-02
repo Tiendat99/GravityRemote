@@ -166,3 +166,33 @@ Qua đối chiếu trực tiếp mã nguồn `pcSetup/` và `mobileSetup/`, các
 | **Sprint 2 — Discovery, Security & Persistence** | PC phát mDNS `_gravity-remote._tcp.`, atomic `tokens.json` + device list/revoke + WS first-frame auth, lưu session JSONL + TTL cleanup, phân trang Git diff + untracked preview. | `pcSetup/crates/agent`, `pcSetup/crates/setup`, `mobileSetup/.../discovery` | Mobile nhận diện PC qua NSD `< 200ms`; restart agent vẫn giữ lịch sử session; thu hồi token từ PC chặn Mobile ngay (`401`). |
 | **Sprint 3 — Mobile UX & Battery** | Multiplex WS `/ws/events` cho `AgentMonitorService`, stream coalescing 60fps, Wi-Fi <-> Tailscale auto-failover, dual-QR trong Setup PC. | `pcSetup/crates/agent`, `pcSetup/assets/setup_ui`, `mobileSetup/` | `./gradlew testDebugUnitTest` pass; chuyển từ Wi-Fi sang 4G+Tailscale tự nối lại WS không mất event. |
 | **Sprint 4 — Feature Expansion** | Gửi ảnh/screenshot từ ĐT, File Tree + `@file` + Code Viewer, Quick Git Actions, Sync Skills/MCP `~/.gemini/`, Live Subagent Checklist, Wake-on-LAN & Widget. | Full-stack (`pcSetup/` + `mobileSetup/`) | E2E test qua Wi-Fi thật: gửi ảnh + `@file` -> duyệt lệnh -> xem diff -> commit/test -> WoL hoạt động. |
+
+---
+
+## 6. Giai đoạn 4 — Antigravity Desktop Sync, Quản lý Project, Quick Switcher & Tối ưu Contrast/Hiệu năng (Đã triển khai)
+
+### 6.1. Antigravity Desktop Deep Sync & Quản lý Project hai chiều (`pcSetup/` + `mobileSetup/`)
+- **Đồng bộ đúng nguồn Antigravity Desktop (`acp.rs`, `session_manager.rs`):**
+  - Giải mã đường dẫn Windows percent-encoded trả về từ `agy acp --app-data-dir antigravity` (ví dụ `/e%3A/Anti/gravity-remote` -> `E:\Anti\gravity-remote`), đọc đồng thời phiên từ cả `--app-data-dir antigravity` (Desktop) và `--app-data-dir antigravity-cli` (CLI), gắn `app_data_dir` & `source` chuẩn xác để phân biệt rõ ràng hội thoại **Desktop**, **CLI**, và **Mobile**.
+  - `GET /api/desktop/projects`: Tự quét và gom nhóm workspace từ lịch sử Antigravity Desktop (`conversation_count`, `last_active_at`, `is_managed`, `is_git`) để nhập 1 chạm vào danh sách quản lý.
+- **CRUD Quản lý Project không cần khởi động lại Agent (`config.rs`, `server.rs`, `setup/gui.rs`, `setup_ui/index.html`):**
+  - Mở rộng `BridgeConfig` với `managed_projects` (`ManagedProjectConfig`: `id`, `name`, `path`, `source`, `pinned`, `default_model`, `default_mode`) & `hidden_project_ids`, cập nhật hot-reload `Arc<RwLock<BridgeConfig>>` và phát sự kiện WS `projects_updated`.
+  - API REST có xác thực Bearer + chống path traversal: `POST /api/projects` (hỗ trợ tạo thư mục + `git init`), `PATCH /api/projects/{id}` (đổi tên, đổi đường dẫn, ghim, đặt model/mode mặc định), `DELETE /api/projects/{id}`.
+  - Trên **PC Setup UI (`Gravity Remote Setup.exe`)**: bổ sung mục Quản lý Project với **Chọn thư mục (Native Folder Picker)**, **Quét từ Antigravity Desktop**, thêm/đổi tên/xóa trực tiếp.
+- **Quick Switcher & Phân biệt rạch ròi Desktop / Project / Conversation (`mobileSetup/`):**
+  - **`QuickSwitcherSheet` (`⚡`) & Context Attribution Ribbon**: Chuyển nhanh 1-2 chạm giữa mọi Desktop (PC), Project (hiện ghim, branch, số hội thoại), và Conversation (nhãn `DesktopIdentityBadge` mã màu riêng từng PC + nhãn Project + `OriginSourceBadge` `Desktop`/`CLI`/`Mobile`).
+  - **`ProjectManagerSheet`**: Thêm, sửa, ghim, đặt model/mode mặc định, xóa project và quét/nhập workspace từ Antigravity Desktop ngay trên điện thoại.
+  - **`MultiPcCoordinator` Scope Isolation**: Sửa lỗi rò phiên chéo PC/Project qua `lastSessionByScope` (`pcId:projectId`), bổ sung `openConversationWithAutoProject(conv)`, cache `refreshProjectContext` 25s + in-flight dedupe.
+  - **`HistoryDrawerContent` & `QuotaSessionsScreen`**: Nhóm/lọc theo **PC / Project** hoặc **Ngày**, khôi phục danh sách **Phiên ACP đang mở** đa PC kèm nút mở nhanh & đóng phiên.
+
+### 6.2. Sửa lỗi Contrast UI (Light/Dark Mode) & Triệt tiêu Lag/Khựng trên Mobile
+- **Hệ thống màu WCAG Semantic (`Theme.kt`, `GravityComponents.kt`):**
+  - Bổ sung bộ token semantic đầy đủ (`okContainer`/`onOkContainer`/`okBorder`, `warnContainer`/`onWarnContainer`/`warnBorder`, `dangerContainer`/`onDangerContainer`/`dangerBorder`, `infoContainer`/`onInfoContainer`/`infoBorder`, `accentContainer`/`onAccentContainer`/`accentBorder`, `snackbarBg`/`snackbarText`/`snackbarAction`).
+  - Chuẩn hóa **`GravitySwitch`** với màu track/thumb/border rõ nét cho cả trạng thái Bật và Tắt trên nền Light & Dark; sửa triệt để độ tương phản cho Banner cảnh báo chéo PC (`MainActivity`), `ApprovalBannerCard`, `SystemNotice`, `SetupScreen` Update status cards, `PcFleetScreen` badges, và `web_ui/style.css`.
+- **Tối ưu hiệu năng 60/120fps (`mobileSetup/`):**
+  - `AppPreferencesRepository`: Thêm `.distinctUntilChanged()` trên raw DataStore keys trước khi giải mã Android Keystore AES-GCM khi cập nhật các setting không liên quan.
+  - `AgentMonitorService`: Thêm `.distinctUntilChanged()` tránh spam `NotificationManager.notify` mỗi 40ms khi text stream.
+  - `GravityApiClient` & `MultiPcCoordinator`: Cache `OkHttpClient` theo timeout khi quét LAN (thay vì tạo 254 client mỗi lần quét) và khử trùng lặp `reconcileOnlineSavedPc` theo phiên quét.
+  - `NsdHelper`: Tuần tự hóa `nsd.resolveService` bằng queue an toàn, tránh drop sự kiện `FAILURE_ALREADY_ACTIVE`.
+  - `WorkspaceScreen` & `MarkdownCodeView`: Cô lập trạng thái nhập liệu vào `WorkspaceComposer`, bật `shouldAutoScroll` thông minh (không giằng cuộn khi người dùng đọc tin cũ) + nút `"Xuống cuối"`, tắt `SelectionContainer` trong lúc `isStreaming = true` và `key()` theo segment.
+  - `PcFleetScreen`, `DiffScreen`, `SetupScreen`: Chỉ chạy `rememberInfiniteTransition` khi `scanState.isScanning`, pre-classify `DiffLine` kèm `key` ổn định trong `LazyColumn`, và debounce `Slider` xuống `onValueChangeFinished`.

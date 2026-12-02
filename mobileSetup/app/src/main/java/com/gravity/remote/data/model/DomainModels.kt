@@ -161,6 +161,7 @@ data class ConversationRecord(
     val mode: String = AgentMode.DEFAULT.cliValue,
     val status: String = "dormant",
     val source: String = "mobile",
+    val appDataDir: String = "",
     val updatedAt: String = "",
     val inAllowedRoots: Boolean = true,
     val activeSessionId: String? = null,

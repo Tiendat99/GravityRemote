@@ -138,4 +138,66 @@ class GravityApiClientTest {
         val devs = client.getDevices(baseUrl, "tok_1")
         assertEquals("Pixel", devs.devices.first().device_name)
     }
+
+    @Test
+    fun desktopProjectsAndProjectCrudLifecycle() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"desktop_projects":[{"id":"dp1","name":"gravity-remote","path":"E:\\Anti\\gravity-remote","conversation_count":12,"last_active_at":"2026-12-02T10:00:00Z","is_managed":false,"is_git":true}]}"""
+            )
+        )
+        val desktop = client.getDesktopProjects(baseUrl, "tok_1")
+        assertEquals(1, desktop.desktop_projects.size)
+        assertEquals("gravity-remote", desktop.desktop_projects[0].name)
+        assertEquals(12, desktop.desktop_projects[0].conversation_count)
+        assertEquals("/api/desktop/projects", server.takeRequest().path)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"project":{"id":"p_new","name":"MyApp","path":"E:\\Work\\MyApp","git_branch":"main","dirty":false,"source":"custom","is_managed":true,"pinned":true,"default_model":"gemini-4-hydrogen-high","default_mode":"plan","conversation_count":2}}"""
+            )
+        )
+        val created = client.createProject(
+            baseUrl = baseUrl,
+            token = "tok_1",
+            req = com.gravity.remote.data.model.CreateProjectRequest(
+                path = "E:\\Work\\MyApp",
+                name = "MyApp",
+                source = "custom",
+                default_model = "gemini-4-hydrogen-high",
+                default_mode = "plan",
+                pinned = true,
+                create_if_missing = true,
+                init_git = true,
+            ),
+        )
+        assertEquals("p_new", created.project.id)
+        assertTrue(created.project.is_managed)
+        assertTrue(created.project.pinned)
+        assertEquals("plan", created.project.default_mode)
+        assertEquals("POST", server.takeRequest().method)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"project":{"id":"p_new","name":"RenamedApp","path":"E:\\Work\\MyApp","source":"desktop","is_managed":true,"pinned":false}}"""
+            )
+        )
+        val patched = client.patchProject(
+            baseUrl = baseUrl,
+            token = "tok_1",
+            projectId = "p_new",
+            req = com.gravity.remote.data.model.PatchProjectRequest(name = "RenamedApp", pinned = false),
+        )
+        assertEquals("RenamedApp", patched.project.name)
+        val patchReq = server.takeRequest()
+        assertEquals("PATCH", patchReq.method)
+        assertEquals("/api/projects/p_new", patchReq.path)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"removed":true,"id":"p_new"}""")
+        )
+        val deleted = client.deleteProject(baseUrl, "tok_1", "p_new")
+        assertTrue(deleted.removed)
+        assertEquals("DELETE", server.takeRequest().method)
+    }
 }

@@ -200,8 +200,9 @@
     for (const c of list) {
       const item = document.createElement("div");
       item.className = "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : "");
+      const srcLabel = c.source === "desktop" ? "Antigravity Desktop" : (c.source === "cli" ? "CLI" : "Mobile");
       item.innerHTML = `<div class="conv-title">${esc(c.title || c.project_name)}</div>
-        <div class="conv-meta">${esc(c.project_name)} · ${c.source === "pc" ? "PC" : "Mobile"}</div>`;
+        <div class="conv-meta">${esc(c.project_name)} · ${srcLabel}</div>`;
       item.onclick = async () => {
         const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
         state.sessionId = res.session_id;

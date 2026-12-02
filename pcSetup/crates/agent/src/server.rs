@@ -9,7 +9,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -17,10 +17,13 @@ use serde_json::{json, Value};
 
 use gravity_remote_core::agy;
 use gravity_remote_core::config::{
-    discover_antigravity_capabilities, discover_projects, list_project_tree,
-    resolve_project_by_id_or_path, resolve_safe_project_file, BridgeConfig,
+    add_or_update_managed_project, discover_antigravity_capabilities,
+    discover_projects_with_config, edit_managed_project, list_project_tree,
+    remove_managed_project, resolve_project_with_config, resolve_safe_project_file, save_config,
+    BridgeConfig, ProjectInfo,
 };
 use gravity_remote_core::network;
+use gravity_remote_core::win::run_hidden_cmd;
 
 use crate::auth::{AuthManager, PairError};
 use crate::git_service;
@@ -39,7 +42,8 @@ struct HealthSnapshotCache {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub config: Arc<BridgeConfig>,
+    pub config: Arc<RwLock<BridgeConfig>>,
+    pub persist_state: bool,
     pub auth: Arc<AuthManager>,
     pub sessions: Arc<SessionManager>,
     health_cache: Arc<RwLock<HealthSnapshotCache>>,
@@ -47,19 +51,24 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn config_snapshot(&self) -> BridgeConfig {
+        self.config.read().unwrap().clone()
+    }
+
     pub fn new(config: BridgeConfig, persist_state: bool) -> Self {
-        let cfg = Arc::new(config);
-        let auth = Arc::new(AuthManager::new(
-            cfg.pairing_pin.clone(),
-            cfg.token_ttl_hours,
-            persist_state,
-        ));
+        let cfg = Arc::new(RwLock::new(config));
+        let (pin, ttl_hours) = {
+            let g = cfg.read().unwrap();
+            (g.pairing_pin.clone(), g.token_ttl_hours)
+        };
+        let auth = Arc::new(AuthManager::new(pin, ttl_hours, persist_state));
         let sessions = Arc::new(SessionManager::new_with_persistence(
             Arc::clone(&cfg),
             persist_state,
         ));
         let state = Self {
             config: cfg,
+            persist_state,
             auth,
             sessions,
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
@@ -85,8 +94,10 @@ impl AppState {
         {
             return;
         }
-        let exe = self.config.agy_executable.clone();
-        let port = self.config.port;
+        let (exe, port) = {
+            let g = self.config.read().unwrap();
+            (g.agy_executable.clone(), g.port)
+        };
         let cache = Arc::clone(&self.health_cache);
         let flag = Arc::clone(&self.health_refreshing);
         tokio::spawn(async move {
@@ -121,7 +132,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/refresh", post(api_auth_refresh))
         .route("/api/devices", get(api_list_devices))
         .route("/api/devices/{token_id}", delete(api_revoke_device))
-        .route("/api/projects", get(api_projects))
+        .route("/api/projects", get(api_projects).post(api_create_project))
+        .route(
+            "/api/projects/{id}",
+            patch(api_patch_project).delete(api_delete_project),
+        )
+        .route("/api/desktop/projects", get(api_desktop_projects))
         .route("/api/projects/{id}/diff", get(api_project_diff))
         .route("/api/projects/{id}/tree", get(api_project_tree))
         .route("/api/projects/{id}/file", get(api_project_file))
@@ -209,8 +225,10 @@ async fn api_health(
 ) -> Json<Value> {
     let force_refresh = q.refresh == Some(1);
     if force_refresh {
-        let exe = state.config.agy_executable.clone();
-        let port = state.config.port;
+        let (exe, port) = {
+            let g = state.config.read().unwrap();
+            (g.agy_executable.clone(), g.port)
+        };
         let (ver, macs) = tokio::task::spawn_blocking(move || {
             let ver = agy::agy_version(&exe).unwrap_or_else(|_| "unknown".to_string());
             let macs = network::inspect_network(port)
@@ -254,7 +272,7 @@ async fn api_health(
         "agent_version": gravity_remote_core::APP_VERSION,
         "agy_version": agy_ver,
         "host_name": host_name,
-        "port": state.config.port,
+        "port": state.config.read().unwrap().port,
         "active_sessions": active_sessions,
         "mac_addresses": mac_addresses,
         "capabilities": [
@@ -262,6 +280,8 @@ async fn api_health(
             "patch_session",
             "multiplex_ws",
             "conversations_sync",
+            "desktop_sync",
+            "project_management",
             "file_explorer",
             "image_prompt",
             "wol",
@@ -347,6 +367,32 @@ async fn api_revoke_device(
     Ok(Json(json!({ "revoked": revoked })))
 }
 
+fn serialize_project_json(
+    p: ProjectInfo,
+    active_session_count: usize,
+    conversation_count: usize,
+) -> Value {
+    let (branch, dirty) = if p.is_git {
+        git_service::get_git_status_summary(Path::new(&p.path))
+    } else {
+        (None, false)
+    };
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "path": p.path,
+        "git_branch": branch,
+        "dirty": dirty,
+        "source": p.source,
+        "is_managed": p.is_managed,
+        "pinned": p.pinned,
+        "default_model": p.default_model,
+        "default_mode": p.default_mode,
+        "active_session_count": active_session_count,
+        "conversation_count": conversation_count,
+    })
+}
+
 async fn api_projects(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -354,24 +400,21 @@ async fn api_projects(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let roots = state.config.allowed_roots.clone();
+    let cfg_snap = state.config_snapshot();
+    let sessions = state.sessions.list_sessions();
+    let conv_counts = state.sessions.cached_conversation_counts();
+
     let list = tokio::task::spawn_blocking(move || {
-        let projects = discover_projects(&roots);
+        let projects = discover_projects_with_config(&cfg_snap);
         projects
             .into_iter()
             .map(|p| {
-                let (branch, dirty) = if p.is_git {
-                    git_service::get_git_status_summary(Path::new(&p.path))
-                } else {
-                    (None, false)
-                };
-                json!({
-                    "id": p.id,
-                    "name": p.name,
-                    "path": p.path,
-                    "git_branch": branch,
-                    "dirty": dirty,
-                })
+                let active_cnt = sessions
+                    .iter()
+                    .filter(|s| s.project_id == p.id && s.status != "closed")
+                    .count();
+                let conv_cnt = conv_counts.get(&p.id).copied().unwrap_or(active_cnt);
+                serialize_project_json(p, active_cnt, conv_cnt)
             })
             .collect::<Vec<Value>>()
     })
@@ -379,6 +422,215 @@ async fn api_projects(
     .unwrap_or_default();
 
     Ok(Json(json!({ "projects": list })))
+}
+
+#[derive(Deserialize)]
+struct CreateProjectReq {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    default_mode: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    create_if_missing: bool,
+    #[serde(default)]
+    init_git: bool,
+}
+
+async fn api_create_project(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<CreateProjectReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+
+    let persist = state.persist_state;
+    let source = body
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom")
+        .to_string();
+
+    let proj = {
+        let mut cfg = state.config.write().unwrap();
+        let added = add_or_update_managed_project(
+            &mut cfg,
+            &body.path,
+            body.name.as_deref(),
+            &source,
+            body.default_model,
+            body.default_mode,
+            body.pinned,
+            body.create_if_missing,
+        )
+        .map_err(|e| {
+            let code = if e.contains("traversal") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
+        if persist {
+            save_config(&cfg).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+            })?;
+        }
+        added
+    };
+
+    if body.init_git && !proj.is_git {
+        let p_path = proj.path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            run_hidden_cmd("git.exe", &["init"], Some(Path::new(&p_path)), Duration::from_secs(10))
+        })
+        .await;
+    }
+
+    state.sessions.notify_projects_updated();
+    let proj_json = tokio::task::spawn_blocking(move || {
+        let mut updated = proj;
+        updated.is_git = Path::new(&updated.path).join(".git").exists();
+        serialize_project_json(updated, 0, 0)
+    })
+    .await
+    .unwrap_or_else(|_| json!({}));
+
+    Ok(Json(json!({ "project": proj_json })))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchProjectReq {
+    name: Option<String>,
+    path: Option<String>,
+    default_model: Option<String>,
+    default_mode: Option<String>,
+    pinned: Option<bool>,
+}
+
+async fn api_patch_project(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PatchProjectReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+
+    let persist = state.persist_state;
+    let model_opt = body.default_model.map(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    });
+    let mode_opt = body.default_mode.map(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    });
+
+    let updated = {
+        let mut cfg = state.config.write().unwrap();
+        let res = edit_managed_project(
+            &mut cfg,
+            &id,
+            body.name.as_deref(),
+            body.path.as_deref(),
+            model_opt,
+            mode_opt,
+            body.pinned,
+        )
+        .map_err(|e| {
+            let code = if e.contains("traversal") {
+                StatusCode::FORBIDDEN
+            } else if e.contains("Unknown project") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
+        if persist {
+            save_config(&cfg).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+            })?;
+        }
+        res
+    };
+
+    state.sessions.notify_projects_updated();
+    let active_cnt = state
+        .sessions
+        .list_sessions()
+        .iter()
+        .filter(|s| s.project_id == updated.id && s.status != "closed")
+        .count();
+    let proj_json = tokio::task::spawn_blocking(move || serialize_project_json(updated, active_cnt, active_cnt))
+        .await
+        .unwrap_or_else(|_| json!({}));
+
+    Ok(Json(json!({ "project": proj_json })))
+}
+
+async fn api_delete_project(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let persist = state.persist_state;
+
+    let removed_id = {
+        let mut cfg = state.config.write().unwrap();
+        let res = remove_managed_project(&mut cfg, &id).map_err(|e| {
+            let code = if e.contains("traversal") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
+        if persist {
+            save_config(&cfg).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+            })?;
+        }
+        res
+    };
+
+    state.sessions.notify_projects_updated();
+    Ok(Json(json!({ "removed": true, "id": removed_id })))
+}
+
+async fn api_desktop_projects(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let list = state.sessions.discover_desktop_projects().await;
+    Ok(Json(json!({ "desktop_projects": list })))
 }
 
 #[derive(Deserialize, Default)]
@@ -396,7 +648,8 @@ async fn api_project_diff(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let max_bytes = q.max_bytes.unwrap_or(250_000).clamp(4096, 1_000_000);
     let file_filter = q.file;
 
@@ -417,7 +670,8 @@ async fn api_project_tree(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let files = tokio::task::spawn_blocking(move || list_project_tree(Path::new(&proj.path), 1500))
         .await
         .unwrap_or_default();
@@ -438,7 +692,8 @@ async fn api_project_file(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let (_proj, file_path) = resolve_safe_project_file(&state.config.allowed_roots, &id, &q.path)
+    let cfg_snap = state.config_snapshot();
+    let (_proj, file_path) = resolve_safe_project_file(&cfg_snap.allowed_roots, &id, &q.path)
         .map_err(|e| {
             let code = if e.contains("forbidden") || e.contains("escapes") || e.contains("outside") {
                 StatusCode::FORBIDDEN
@@ -488,7 +743,8 @@ async fn api_project_capabilities(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let proj_path = proj.path.clone();
     let (skills, mcps, has_agents_md, quick_commands) = tokio::task::spawn_blocking(move || {
         let p = Path::new(&proj_path);
@@ -536,7 +792,8 @@ async fn api_git_stage(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let msg = tokio::task::spawn_blocking(move || git_service::git_stage(Path::new(&proj.path), &body.paths))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
@@ -558,7 +815,8 @@ async fn api_git_commit(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let msg = tokio::task::spawn_blocking(move || git_service::git_commit(Path::new(&proj.path), &body.message))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
@@ -574,7 +832,8 @@ async fn api_git_pull(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let msg = tokio::task::spawn_blocking(move || git_service::git_pull(Path::new(&proj.path)))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
@@ -590,7 +849,8 @@ async fn api_git_push(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = map_project_lookup(resolve_project_by_id_or_path(&state.config.allowed_roots, &id))?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
     let msg = tokio::task::spawn_blocking(move || git_service::git_push(Path::new(&proj.path)))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
@@ -608,7 +868,7 @@ async fn api_models(
     let models = state.sessions.get_models().await;
     Ok(Json(json!({
         "models": models,
-        "default_model": state.config.default_model,
+        "default_model": state.config.read().unwrap().default_model,
     })))
 }
 
@@ -704,7 +964,8 @@ async fn api_create_session(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    let proj = resolve_project_by_id_or_path(&state.config.allowed_roots, &body.project_id)
+    let cfg_snap = state.config_snapshot();
+    let proj = resolve_project_with_config(&cfg_snap, &body.project_id)
         .map_err(|e| {
             let code = if e.contains("traversal") || e.contains("outside") {
                 StatusCode::FORBIDDEN

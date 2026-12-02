@@ -10,6 +10,7 @@ import com.gravity.remote.discovery.LanScanner
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.ui.components.groupConversationsByDate
+import com.gravity.remote.ui.components.groupConversationsByDesktopAndProject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -152,5 +153,30 @@ class ProtocolAndParserTest {
         assertEquals(AgentMode.ACCEPT_EDITS, AgentMode.fromCli("accept-edits"))
         assertEquals(AgentMode.PLAN, AgentMode.fromCli("plan"))
         assertEquals(AgentMode.DEFAULT, AgentMode.fromCli("unknown"))
+    }
+
+    @Test
+    fun projectsUpdatedEvent_andDesktopProjectGrouping_areClearAndUnambiguous() {
+        val ev = WsProtocol.parseIncoming("""{"event_id":99,"type":"projects_updated"}""")
+        assertTrue(ev is WsEvent.ProjectsUpdated)
+        assertEquals(99L, ev!!.eventId)
+
+        val pcEv = WsProtocol.parseIncoming(
+            """{"type":"pc_event","session_id":"s1","project_id":"p1","project_name":"app","title":"","event":{"event_id":100,"type":"projects_updated"}}"""
+        ) as? WsEvent.PcEventEnvelope
+        assertNotNull(pcEv)
+        assertTrue(pcEv!!.inner is WsEvent.ProjectsUpdated)
+
+        val convs = listOf(
+            ConversationRecord("c1", "pc_a", "Workstation", null, "Fix API", "p1", "app", source = "pc", appDataDir = "antigravity"),
+            ConversationRecord("c2", "pc_b", "Home Laptop", null, "Add UI", "p1", "app", source = "mobile", appDataDir = "antigravity-cli"),
+            ConversationRecord("c3", "pc_a", "Workstation", null, "Refactor DB", "p2", "backend", source = "pc", appDataDir = "antigravity-cli"),
+        )
+        val grouped = groupConversationsByDesktopAndProject(convs)
+        assertEquals(
+            listOf("Workstation · app", "Home Laptop · app", "Workstation · backend"),
+            grouped.map { it.first },
+        )
+        assertEquals("antigravity", grouped[0].second.first().appDataDir)
     }
 }

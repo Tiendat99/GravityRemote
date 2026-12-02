@@ -6,6 +6,8 @@ import android.net.nsd.NsdServiceInfo
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class NsdEndpoint(
     val serviceName: String,
@@ -27,6 +29,48 @@ class NsdHelper(private val context: Context) {
             return@callbackFlow
         }
 
+        val pending = ConcurrentLinkedQueue<NsdServiceInfo>()
+        val resolving = AtomicBoolean(false)
+
+        fun resolveNext() {
+            if (!resolving.compareAndSet(false, true)) return
+            val next = pending.poll()
+            if (next == null) {
+                resolving.set(false)
+                return
+            }
+            val ok = runCatching {
+                @Suppress("DEPRECATION")
+                nsd.resolveService(
+                    next,
+                    object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(si: NsdServiceInfo?, errorCode: Int) {
+                            resolving.set(false)
+                            resolveNext()
+                        }
+
+                        override fun onServiceResolved(si: NsdServiceInfo?) {
+                            val resolved = si
+                            if (resolved != null) {
+                                @Suppress("DEPRECATION")
+                                val host = resolved.host?.hostAddress
+                                val port = resolved.port
+                                if (host != null && port in 1..65535) {
+                                    trySend(NsdEndpoint(resolved.serviceName, host, port))
+                                }
+                            }
+                            resolving.set(false)
+                            resolveNext()
+                        }
+                    },
+                )
+            }.isSuccess
+            if (!ok) {
+                resolving.set(false)
+                resolveNext()
+            }
+        }
+
         val listener = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {}
             override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
@@ -36,24 +80,8 @@ class NsdHelper(private val context: Context) {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
                 val info = serviceInfo ?: return
-                runCatching {
-                    @Suppress("DEPRECATION")
-                    nsd.resolveService(
-                        info,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(si: NsdServiceInfo?, errorCode: Int) {}
-                            override fun onServiceResolved(si: NsdServiceInfo?) {
-                                val resolved = si ?: return
-                                @Suppress("DEPRECATION")
-                                val host = resolved.host?.hostAddress ?: return
-                                val port = resolved.port
-                                if (port in 1..65535) {
-                                    trySend(NsdEndpoint(resolved.serviceName, host, port))
-                                }
-                            }
-                        },
-                    )
-                }
+                pending.add(info)
+                resolveNext()
             }
         }
 

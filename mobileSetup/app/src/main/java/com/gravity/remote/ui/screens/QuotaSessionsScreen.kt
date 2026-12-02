@@ -7,13 +7,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,9 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.data.remote.SessionKey
+import com.gravity.remote.ui.components.DesktopIdentityBadge
+import com.gravity.remote.ui.components.OriginSourceBadge
+import com.gravity.remote.ui.components.SemanticBadge
+import com.gravity.remote.ui.components.SemanticTone
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -57,7 +66,15 @@ fun QuotaSessionsScreen(
 
     val pcState = activePcId?.let { pcStates[it] }
     var showRawUsage by remember { mutableStateOf(false) }
+    var showAllDesktopSessions by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
+
+    val activeSessions = remember(pcStates, showAllDesktopSessions, activePcId) {
+        pcStates.values
+            .filter { showAllDesktopSessions || it.profile.id == activePcId }
+            .flatMap { pc -> pc.sessions.map { sess -> pc to sess } }
+            .distinctBy { (pc, sess) -> "${pc.profile.id}:${sess.id}" }
+    }
 
     LaunchedEffect(activePcId) {
         activePcId?.let {
@@ -115,17 +132,14 @@ fun QuotaSessionsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = pcState.profile.displayName,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
+                    DesktopIdentityBadge(
+                        pcId = pcState.profile.id,
+                        pcName = pcState.profile.displayName,
+                        isOnline = pcState.isOnline,
                     )
-                    Text(
+                    SemanticBadge(
                         text = if (pcState.tokenExpired) "CẦN GHÉP LẠI" else "ĐÃ XÁC THỰC",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (pcState.tokenExpired) palette.danger else palette.ok,
+                        tone = if (pcState.tokenExpired) SemanticTone.DANGER else SemanticTone.OK,
                     )
                 }
                 Text(
@@ -139,6 +153,134 @@ fun QuotaSessionsScreen(
                     fontFamily = FontFamily.Monospace,
                     color = palette.textMuted,
                 )
+            }
+        }
+
+        // Active ACP Sessions across Desktops
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Phiên ACP đang mở (${activeSessions.size})",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = if (showAllDesktopSessions) "Tất cả PC" else "Chỉ PC này",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.onInfoContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.infoContainer)
+                        .border(1.dp, palette.infoBorder, RoundedCornerShape(99.dp))
+                        .clickable { showAllDesktopSessions = !showAllDesktopSessions }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        if (activeSessions.isEmpty()) {
+            item {
+                Text(
+                    text = "Không có phiên ACP nào đang chạy.",
+                    fontSize = 12.5.sp,
+                    color = palette.textMuted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.panelSurface)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                )
+            }
+        } else {
+            items(activeSessions, key = { (pc, sess) -> "${pc.profile.id}:${sess.id}" }) { (pc, sess) ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.panelSurface)
+                        .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            DesktopIdentityBadge(
+                                pcId = pc.profile.id,
+                                pcName = pc.profile.displayName,
+                                isOnline = pc.isOnline,
+                            )
+                            OriginSourceBadge(
+                                source = sess.source,
+                                appDataDir = sess.app_data_dir,
+                            )
+                        }
+                        SemanticBadge(
+                            text = if (sess.status == "running") "Đang chạy" else sess.status,
+                            tone = if (sess.status == "running") SemanticTone.WARN else SemanticTone.OK,
+                        )
+                    }
+                    Text(
+                        text = sess.title.ifBlank { sess.project_name.ifBlank { "Phiên ACP" } },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Project: ${sess.project_name.ifBlank { sess.project_id }} · ${sess.model.ifBlank { "default" }} (${sess.mode})",
+                        fontSize = 11.5.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                coordinator.closeSession(pc.profile.id, sess.id)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = null, tint = palette.danger, modifier = Modifier.padding(end = 4.dp))
+                            Text("Đóng phiên", fontSize = 11.5.sp, color = palette.danger)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                coordinator.selectSession(SessionKey(pc.profile.id, sess.id))
+                                onJumpToChat()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.primaryButtonBg,
+                                contentColor = palette.primaryButtonText,
+                            ),
+                        ) {
+                            Text("Mở Chat", fontSize = 11.5.sp)
+                        }
+                    }
+                }
             }
         }
 

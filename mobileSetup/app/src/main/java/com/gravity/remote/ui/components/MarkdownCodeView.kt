@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,75 +46,84 @@ fun MarkdownCodeView(
     markdown: String,
     codeFontSizeSp: Int = 12,
     modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
 ) {
     val palette = GravityTheme.colors
     val segments = remember(markdown) { splitMarkdownSegments(markdown) }
     val clipboard = LocalClipboardManager.current
 
-    SelectionContainer {
+    val content: @Composable () -> Unit = {
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (seg in segments) {
-                when (seg) {
-                    is MdSegment.Prose -> {
-                        val styled = remember(seg.text, palette) { formatInlineMarkdown(seg.text, palette) }
-                        Text(
-                            text = styled,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
-                            color = palette.textPrimary,
-                        )
-                    }
-                    is MdSegment.CodeBlock -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.codeBg)
-                                .border(1.dp, palette.border, RoundedCornerShape(12.dp)),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(palette.codeHeaderBg)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = seg.lang.ifBlank { "code" },
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textSecondary,
-                                )
-                                IconButton(
-                                    onClick = { clipboard.setText(AnnotatedString(seg.code)) },
-                                    modifier = Modifier.size(26.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = "Sao chép mã",
-                                        tint = palette.textMuted,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
+            segments.forEachIndexed { idx, seg ->
+                key(idx, seg is MdSegment.CodeBlock) {
+                    when (seg) {
+                        is MdSegment.Prose -> {
+                            val styled = remember(seg.text, palette) { formatInlineMarkdown(seg.text, palette) }
                             Text(
-                                text = seg.code,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = codeFontSizeSp.sp,
-                                lineHeight = (codeFontSizeSp + 6).sp,
+                                text = styled,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp,
                                 color = palette.textPrimary,
+                            )
+                        }
+                        is MdSegment.CodeBlock -> {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp),
-                            )
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.codeBg)
+                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp)),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.codeHeaderBg)
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = seg.lang.ifBlank { "code" },
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textSecondary,
+                                    )
+                                    IconButton(
+                                        onClick = { clipboard.setText(AnnotatedString(seg.code)) },
+                                        modifier = Modifier.size(26.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ContentCopy,
+                                            contentDescription = "Sao chép mã",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = seg.code,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = codeFontSizeSp.sp,
+                                    lineHeight = (codeFontSizeSp + 6).sp,
+                                    color = palette.textPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (isStreaming) {
+        content()
+    } else {
+        SelectionContainer { content() }
     }
 }
 

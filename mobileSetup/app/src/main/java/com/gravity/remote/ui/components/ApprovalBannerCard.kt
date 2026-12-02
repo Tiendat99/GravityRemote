@@ -1,5 +1,6 @@
 package com.gravity.remote.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +43,8 @@ fun ApprovalBannerCard(
     approval: WsEvent.ApprovalRequired,
     onDecision: (String) -> Unit,
     modifier: Modifier = Modifier,
+    pcName: String? = null,
+    projectName: String? = null,
 ) {
     val palette = GravityTheme.colors
     var showRaw by remember(approval.requestId) { mutableStateOf(false) }
@@ -65,7 +68,7 @@ fun ApprovalBannerCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(palette.panelSurface)
-            .border(1.5.dp, palette.warn, RoundedCornerShape(16.dp))
+            .border(1.5.dp, palette.warnBorder, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -74,12 +77,32 @@ fun ApprovalBannerCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "CẦN PHÊ DUYỆT",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.warn,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = "CẦN PHÊ DUYỆT",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onWarnContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.warnContainer)
+                        .border(1.dp, palette.warnBorder, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+                if (!pcName.isNullOrBlank() || !projectName.isNullOrBlank()) {
+                    Text(
+                        text = listOfNotNull(pcName?.takeIf { it.isNotBlank() }, projectName?.takeIf { it.isNotBlank() }).joinToString(" • "),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
             Text(
                 text = "${remainingSec}s",
                 fontSize = 12.sp,
@@ -140,7 +163,10 @@ fun ApprovalBannerCard(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF15803D),
+                    contentColor = Color.White,
+                ),
             ) {
                 Text("Cho phép", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
@@ -149,7 +175,10 @@ fun ApprovalBannerCard(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B5CE7)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1D4ED8),
+                    contentColor = Color.White,
+                ),
             ) {
                 Text("Luôn cho", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
@@ -158,8 +187,13 @@ fun ApprovalBannerCard(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
                 shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, palette.dangerBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = palette.dangerContainer,
+                    contentColor = palette.onDangerContainer,
+                ),
             ) {
-                Text("Từ chối", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.danger)
+                Text("Từ chối", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer)
             }
         }
     }

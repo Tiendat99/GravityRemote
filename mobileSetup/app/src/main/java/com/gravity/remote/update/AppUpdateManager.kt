@@ -391,12 +391,18 @@ class AppUpdateManager(
         fun isAllowedUrl(url: String, allowLocalhostHttp: Boolean): Boolean {
             val trimmed = url.trim()
             if (trimmed.startsWith("https://")) return true
-            if (allowLocalhostHttp &&
-                (trimmed.startsWith("http://127.0.0.1:") || trimmed.startsWith("http://localhost:"))
+            if (!allowLocalhostHttp || !trimmed.startsWith("http://")) return false
+            if (trimmed.startsWith("http://127.0.0.1:") ||
+                trimmed.startsWith("http://localhost:") ||
+                trimmed.startsWith("http://[::1]:")
             ) {
                 return true
             }
-            return false
+            val host = runCatching { java.net.URI(trimmed).host }.getOrNull() ?: return false
+            return host.equals("localhost", ignoreCase = true) ||
+                host == "127.0.0.1" ||
+                host == "::1" ||
+                runCatching { java.net.InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)
         }
 
         fun selectApkAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? {

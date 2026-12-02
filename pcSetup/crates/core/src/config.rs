@@ -11,6 +11,22 @@ use crate::win::clean_windows_path;
 
 pub const DEFAULT_PORT: u16 = 8765;
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ManagedProjectConfig {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BridgeConfig {
     #[serde(default = "default_host")]
@@ -23,6 +39,10 @@ pub struct BridgeConfig {
     pub token_ttl_hours: u64,
     #[serde(default = "default_allowed_roots")]
     pub allowed_roots: Vec<String>,
+    #[serde(default)]
+    pub managed_projects: Vec<ManagedProjectConfig>,
+    #[serde(default)]
+    pub hidden_project_ids: Vec<String>,
     #[serde(default = "default_mode")]
     pub default_mode: String,
     #[serde(default = "default_model")]
@@ -117,6 +137,8 @@ impl Default for BridgeConfig {
             pairing_pin: generate_pin(),
             token_ttl_hours: default_ttl(),
             allowed_roots: default_allowed_roots(),
+            managed_projects: Vec::new(),
+            hidden_project_ids: Vec::new(),
             default_mode: default_mode(),
             default_model: default_model(),
             approval_timeout_seconds: default_approval_timeout(),
@@ -216,6 +238,16 @@ pub struct ProjectInfo {
     pub name: String,
     pub path: String,
     pub is_git: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub is_managed: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_mode: Option<String>,
 }
 
 pub fn project_id_for_path(path: &Path) -> String {
@@ -240,7 +272,7 @@ pub fn discover_projects(allowed_roots: &[String]) -> Vec<ProjectInfo> {
             .map(|p| clean_windows_path(&p))
             .unwrap_or(root_path);
 
-        push_project_if_new(&canon_root, &mut seen, &mut results);
+        push_project_if_new(&canon_root, "root", false, &mut seen, &mut results);
 
         if let Ok(entries) = fs::read_dir(&canon_root) {
             for entry in entries.flatten() {
@@ -260,7 +292,7 @@ pub fn discover_projects(allowed_roots: &[String]) -> Vec<ProjectInfo> {
                         let canon_child = fs::canonicalize(&p)
                             .map(|c| clean_windows_path(&c))
                             .unwrap_or(p);
-                        push_project_if_new(&canon_child, &mut seen, &mut results);
+                        push_project_if_new(&canon_child, "discovered", false, &mut seen, &mut results);
                     }
                 }
             }
@@ -270,7 +302,90 @@ pub fn discover_projects(allowed_roots: &[String]) -> Vec<ProjectInfo> {
     results
 }
 
-fn push_project_if_new(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<ProjectInfo>) {
+pub fn discover_projects_with_config(cfg: &BridgeConfig) -> Vec<ProjectInfo> {
+    let hidden: HashSet<&str> = cfg.hidden_project_ids.iter().map(|s| s.as_str()).collect();
+    let mut by_id: std::collections::HashMap<String, ProjectInfo> = std::collections::HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for mp in &cfg.managed_projects {
+        let p = PathBuf::from(&mp.path);
+        if !p.is_dir() {
+            continue;
+        }
+        let canon = fs::canonicalize(&p)
+            .map(|c| clean_windows_path(&c))
+            .unwrap_or(p);
+        let id = project_id_for_path(&canon);
+        if hidden.contains(id.as_str()) {
+            continue;
+        }
+        let fallback_name = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&mp.path)
+            .to_string();
+        let display_name = if mp.name.trim().is_empty() {
+            fallback_name
+        } else {
+            mp.name.trim().to_string()
+        };
+        let info = ProjectInfo {
+            id: id.clone(),
+            name: display_name,
+            path: canon.to_string_lossy().to_string(),
+            is_git: canon.join(".git").exists(),
+            source: if mp.source.is_empty() {
+                "custom".to_string()
+            } else {
+                mp.source.clone()
+            },
+            is_managed: true,
+            pinned: mp.pinned,
+            default_model: mp.default_model.clone(),
+            default_mode: mp.default_mode.clone(),
+        };
+        if !by_id.contains_key(&id) {
+            order.push(id.clone());
+        }
+        by_id.insert(id, info);
+    }
+
+    for mut proj in discover_projects(&cfg.allowed_roots) {
+        if hidden.contains(proj.id.as_str()) {
+            continue;
+        }
+        if let Some(existing) = by_id.get_mut(&proj.id) {
+            existing.is_git = proj.is_git;
+        } else {
+            proj.is_managed = cfg
+                .allowed_roots
+                .iter()
+                .any(|r| normalize_windows_path_str(r).eq_ignore_ascii_case(&proj.path));
+            order.push(proj.id.clone());
+            by_id.insert(proj.id.clone(), proj);
+        }
+    }
+
+    let mut out: Vec<ProjectInfo> = order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect();
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.is_managed.cmp(&a.is_managed))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    out
+}
+
+fn push_project_if_new(
+    dir: &Path,
+    source: &str,
+    is_managed: bool,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<ProjectInfo>,
+) {
     let path_str = dir.to_string_lossy().to_string();
     if !seen.insert(path_str.to_ascii_lowercase()) {
         return;
@@ -286,7 +401,259 @@ fn push_project_if_new(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<Pro
         name,
         path: path_str,
         is_git,
+        source: source.to_string(),
+        is_managed,
+        pinned: false,
+        default_model: None,
+        default_mode: None,
     });
+}
+
+pub fn validate_and_normalize_project_dir(
+    raw_path: &str,
+    create_if_missing: bool,
+) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Đường dẫn project không được để trống".to_string());
+    }
+    if trimmed.contains("..") {
+        return Err("Path traversal ('..') is forbidden".to_string());
+    }
+    let normalized = normalize_windows_path_str(trimmed);
+    let p = PathBuf::from(&normalized);
+    if !p.is_absolute() {
+        return Err("Cần nhập đường dẫn tuyệt đối trên PC (ví dụ E:\\Projects\\MyApp)".to_string());
+    }
+    if p.parent().is_none() {
+        return Err("Không thể chọn toàn bộ ổ đĩa gốc làm một project".to_string());
+    }
+    if !p.exists() {
+        if create_if_missing {
+            fs::create_dir_all(&p)
+                .map_err(|e| format!("Không tạo được thư mục '{}': {}", p.display(), e))?;
+        } else {
+            return Err(format!("Thư mục không tồn tại trên PC: {}", p.display()));
+        }
+    }
+    if !p.is_dir() {
+        return Err(format!("Đường dẫn không phải thư mục: {}", p.display()));
+    }
+    let canon = fs::canonicalize(&p)
+        .map(|c| clean_windows_path(&c))
+        .unwrap_or(p);
+    Ok(canon)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_or_update_managed_project(
+    cfg: &mut BridgeConfig,
+    raw_path: &str,
+    custom_name: Option<&str>,
+    source: &str,
+    default_model: Option<String>,
+    default_mode: Option<String>,
+    pinned: Option<bool>,
+    create_if_missing: bool,
+) -> Result<ProjectInfo, String> {
+    let canon = validate_and_normalize_project_dir(raw_path, create_if_missing)?;
+    let path_str = canon.to_string_lossy().to_string();
+    let id = project_id_for_path(&canon);
+
+    if !cfg
+        .allowed_roots
+        .iter()
+        .any(|r| normalize_windows_path_str(r).eq_ignore_ascii_case(&path_str))
+    {
+        cfg.allowed_roots.push(path_str.clone());
+    }
+    cfg.hidden_project_ids.retain(|h| h != &id);
+
+    let fallback_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&path_str)
+        .to_string();
+    let cleaned_name = custom_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let cleaned_model = default_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let cleaned_mode = default_mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+    if let Some(existing) = cfg
+        .managed_projects
+        .iter_mut()
+        .find(|m| m.id == id || normalize_windows_path_str(&m.path).eq_ignore_ascii_case(&path_str))
+    {
+        existing.id = id.clone();
+        existing.path = path_str.clone();
+        if let Some(n) = cleaned_name {
+            existing.name = n;
+        } else if existing.name.trim().is_empty() {
+            existing.name = fallback_name;
+        }
+        if !source.trim().is_empty() {
+            existing.source = source.trim().to_string();
+        }
+        if cleaned_model.is_some() {
+            existing.default_model = cleaned_model;
+        }
+        if cleaned_mode.is_some() {
+            existing.default_mode = cleaned_mode;
+        }
+        if let Some(pin) = pinned {
+            existing.pinned = pin;
+        }
+    } else {
+        cfg.managed_projects.push(ManagedProjectConfig {
+            id: id.clone(),
+            path: path_str,
+            name: cleaned_name.unwrap_or(fallback_name),
+            source: if source.trim().is_empty() {
+                "custom".to_string()
+            } else {
+                source.trim().to_string()
+            },
+            default_model: cleaned_model,
+            default_mode: cleaned_mode,
+            pinned: pinned.unwrap_or(false),
+        });
+    }
+
+    discover_projects_with_config(cfg)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "Không thể đọc lại project vừa thêm".to_string())
+}
+
+pub fn edit_managed_project(
+    cfg: &mut BridgeConfig,
+    id_or_path: &str,
+    new_name: Option<&str>,
+    new_path: Option<&str>,
+    default_model: Option<Option<String>>,
+    default_mode: Option<Option<String>>,
+    pinned: Option<bool>,
+) -> Result<ProjectInfo, String> {
+    let cur = resolve_project_with_config(cfg, id_or_path)?;
+    let old_id = cur.id.clone();
+    let old_path = cur.path.clone();
+
+    let final_canon = if let Some(np) = new_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let canon = validate_and_normalize_project_dir(np, false)?;
+        let np_str = canon.to_string_lossy().to_string();
+        if !np_str.eq_ignore_ascii_case(&old_path) {
+            cfg.allowed_roots
+                .retain(|r| !normalize_windows_path_str(r).eq_ignore_ascii_case(&old_path));
+            if !cfg
+                .allowed_roots
+                .iter()
+                .any(|r| normalize_windows_path_str(r).eq_ignore_ascii_case(&np_str))
+            {
+                cfg.allowed_roots.push(np_str);
+            }
+        }
+        canon
+    } else {
+        PathBuf::from(&old_path)
+    };
+
+    let final_path = final_canon.to_string_lossy().to_string();
+    let final_id = project_id_for_path(&final_canon);
+    cfg.hidden_project_ids.retain(|h| h != &old_id && h != &final_id);
+
+    let fallback_name = final_canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&final_path)
+        .to_string();
+
+    if let Some(existing) = cfg
+        .managed_projects
+        .iter_mut()
+        .find(|m| m.id == old_id || normalize_windows_path_str(&m.path).eq_ignore_ascii_case(&old_path))
+    {
+        existing.id = final_id.clone();
+        existing.path = final_path;
+        if let Some(n) = new_name {
+            let trimmed = n.trim();
+            existing.name = if trimmed.is_empty() {
+                fallback_name
+            } else {
+                trimmed.to_string()
+            };
+        }
+        if let Some(m) = default_model {
+            existing.default_model = m.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(md) = default_mode {
+            existing.default_mode = md.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(pin) = pinned {
+            existing.pinned = pin;
+        }
+    } else {
+        let name = new_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| cur.name.clone());
+        cfg.managed_projects.push(ManagedProjectConfig {
+            id: final_id.clone(),
+            path: final_path,
+            name,
+            source: if cur.source.is_empty() {
+                "root".to_string()
+            } else {
+                cur.source.clone()
+            },
+            default_model: default_model
+                .unwrap_or(cur.default_model)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            default_mode: default_mode
+                .unwrap_or(cur.default_mode)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            pinned: pinned.unwrap_or(cur.pinned),
+        });
+    }
+
+    discover_projects_with_config(cfg)
+        .into_iter()
+        .find(|p| p.id == final_id)
+        .ok_or_else(|| "Không tìm thấy project sau khi cập nhật".to_string())
+}
+
+pub fn remove_managed_project(cfg: &mut BridgeConfig, id_or_path: &str) -> Result<String, String> {
+    let proj = resolve_project_with_config(cfg, id_or_path)?;
+    cfg.managed_projects
+        .retain(|m| m.id != proj.id && !normalize_windows_path_str(&m.path).eq_ignore_ascii_case(&proj.path));
+    cfg.allowed_roots
+        .retain(|r| !normalize_windows_path_str(r).eq_ignore_ascii_case(&proj.path));
+
+    // If still discovered under a parent allowed_root, hide it explicitly.
+    if discover_projects(&cfg.allowed_roots).iter().any(|p| p.id == proj.id)
+        && !cfg.hidden_project_ids.contains(&proj.id)
+    {
+        cfg.hidden_project_ids.push(proj.id.clone());
+    }
+    Ok(proj.id)
+}
+
+pub fn resolve_project_with_config(
+    cfg: &BridgeConfig,
+    id_or_path: &str,
+) -> Result<ProjectInfo, String> {
+    if id_or_path.contains("..") {
+        return Err("Path traversal ('..') is forbidden".to_string());
+    }
+    let projects = discover_projects_with_config(cfg);
+    if let Some(found) = projects.into_iter().find(|p| p.id == id_or_path) {
+        return Ok(found);
+    }
+    resolve_project_by_id_or_path(&cfg.allowed_roots, id_or_path)
 }
 
 /// Resolves a project ID or safe path strictly inside `allowed_roots`, preventing path traversal.
@@ -328,6 +695,11 @@ pub fn resolve_project_by_id_or_path(
                     .to_string(),
                 path: canon_cand.to_string_lossy().to_string(),
                 is_git: canon_cand.join(".git").exists(),
+                source: "root".to_string(),
+                is_managed: false,
+                pinned: false,
+                default_model: None,
+                default_mode: None,
             });
         }
     }
@@ -577,5 +949,51 @@ mod tests {
         let err = resolve_safe_project_file(&allowed, &proj_id, "../secret.txt");
         assert!(err.is_err());
         let _ = fs::remove_dir_all(&proj_dir);
+    }
+
+    #[test]
+    fn test_add_edit_remove_managed_project() {
+        let base = env::temp_dir().join(format!("gr_proj_mgr_{}", std::process::id()));
+        let sub = base.join("DemoApp");
+        let _ = fs::create_dir_all(&sub);
+
+        let mut cfg = BridgeConfig::default();
+        cfg.allowed_roots.clear();
+
+        let added = add_or_update_managed_project(
+            &mut cfg,
+            &sub.to_string_lossy(),
+            Some("My Demo"),
+            "desktop",
+            Some("gemini-4-hydrogen-high".to_string()),
+            Some("plan".to_string()),
+            Some(true),
+            false,
+        )
+        .unwrap();
+        assert_eq!(added.name, "My Demo");
+        assert_eq!(added.source, "desktop");
+        assert!(added.pinned);
+        assert_eq!(added.default_mode.as_deref(), Some("plan"));
+
+        let edited = edit_managed_project(
+            &mut cfg,
+            &added.id,
+            Some("Renamed Demo"),
+            None,
+            None,
+            Some(Some("auto".to_string())),
+            Some(false),
+        )
+        .unwrap();
+        assert_eq!(edited.name, "Renamed Demo");
+        assert!(!edited.pinned);
+        assert_eq!(edited.default_mode.as_deref(), Some("auto"));
+
+        let removed_id = remove_managed_project(&mut cfg, &edited.id).unwrap();
+        assert_eq!(removed_id, edited.id);
+        assert!(discover_projects_with_config(&cfg).iter().all(|p| p.id != edited.id));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

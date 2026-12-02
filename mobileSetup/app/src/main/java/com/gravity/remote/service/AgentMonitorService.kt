@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class AgentMonitorService : Service() {
@@ -51,7 +52,9 @@ class AgentMonitorService : Service() {
                     it.wsState == com.gravity.remote.data.remote.WsConnectionState.ONLINE
                 } + pcs.values.count { it.isOnline && it.profile.hasValidToken }
                 activeCount.coerceAtLeast(0) to alerts.size
-            }.collect { (activeCount, pendingCount) ->
+            }
+                .distinctUntilChanged()
+                .collect { (activeCount, pendingCount) ->
                 val notif = ApprovalNotifier.buildMonitorNotification(
                     this@AgentMonitorService,
                     activeCount,

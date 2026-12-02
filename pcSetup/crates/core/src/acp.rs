@@ -20,6 +20,8 @@ pub struct AcpConversationSummary {
     pub cwd: String,
     pub title: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub app_data_dir: String,
 }
 
 #[derive(Debug, Clone)]
@@ -299,27 +301,67 @@ pub async fn test_acp_lifecycle(agy_exe: &str, cwd: &Path) -> Result<(String, u1
     ))
 }
 
+fn percent_decode_str(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 pub fn normalize_acp_cwd(raw: &str) -> String {
     let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("file:///")
+        .map(|rest| format!("/{}", rest))
+        .unwrap_or_else(|| trimmed.to_string());
+    let decoded = percent_decode_str(&without_scheme);
     #[cfg(windows)]
     {
-        let stripped = if trimmed.starts_with('/')
-            && trimmed.as_bytes().get(2) == Some(&b':')
-            && trimmed.as_bytes().get(1).map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+        let stripped = if decoded.starts_with('/')
+            && decoded.as_bytes().get(2) == Some(&b':')
+            && decoded
+                .as_bytes()
+                .get(1)
+                .map(|c| c.is_ascii_alphabetic())
+                .unwrap_or(false)
         {
-            &trimmed[1..]
+            &decoded[1..]
         } else {
-            trimmed
+            decoded.as_str()
         };
-        stripped.replace('/', "\\")
+        let mut norm = stripped.replace('/', "\\");
+        while norm.len() > 3 && norm.ends_with('\\') {
+            norm.pop();
+        }
+        norm
     }
     #[cfg(not(windows))]
     {
-        trimmed.to_string()
+        decoded
     }
 }
 
 pub fn parse_acp_session_list(result: &Value) -> Vec<AcpConversationSummary> {
+    parse_acp_session_list_for_dir(result, "")
+}
+
+pub fn parse_acp_session_list_for_dir(
+    result: &Value,
+    app_data_dir: &str,
+) -> Vec<AcpConversationSummary> {
     let Some(arr) = result.get("sessions").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -347,6 +389,7 @@ pub fn parse_acp_session_list(result: &Value) -> Vec<AcpConversationSummary> {
                 cwd,
                 title,
                 updated_at,
+                app_data_dir: app_data_dir.to_string(),
             })
         })
         .collect()
@@ -356,11 +399,20 @@ pub async fn list_acp_conversations(
     agy_exe: &str,
     cwd: Option<&Path>,
 ) -> Result<Vec<AcpConversationSummary>, String> {
-    let work_dir = cwd
+    list_acp_conversations_for_dir(agy_exe, "antigravity-cli", cwd).await
+}
+
+pub async fn list_acp_conversations_for_dir(
+    agy_exe: &str,
+    app_data_dir: &str,
+    cwd: Option<&Path>,
+) -> Result<Vec<AcpConversationSummary>, String> {
+    let neutral_probe_dir = cwd
         .filter(|p| p.is_dir())
         .map(|p| p.to_path_buf())
         .unwrap_or_else(std::env::temp_dir);
-    let (mut proc, mut rx) = AcpProcess::spawn(agy_exe, &work_dir, &[])?;
+    let extra = ["--app-data-dir", app_data_dir];
+    let (mut proc, mut rx) = AcpProcess::spawn(agy_exe, &neutral_probe_dir, &extra)?;
 
     let init_id = proc
         .send_request(
@@ -397,14 +449,67 @@ pub async fn list_acp_conversations(
     let tail = proc.stderr_tail(8);
     proc.terminate().await;
 
+    let probe_norm = normalize_acp_cwd(&neutral_probe_dir.to_string_lossy());
     match res {
-        Ok(val) => Ok(parse_acp_session_list(&val)),
+        Ok(val) => {
+            let mut items = parse_acp_session_list_for_dir(&val, app_data_dir);
+            if cwd.is_none() {
+                for item in &mut items {
+                    if item.cwd.eq_ignore_ascii_case(&probe_norm) {
+                        item.cwd.clear();
+                    }
+                }
+            }
+            Ok(items)
+        }
         Err(e) => Err(if tail.is_empty() {
             e
         } else {
             format!("{} ({})", e, tail)
         }),
     }
+}
+
+pub async fn list_all_acp_conversations(agy_exe: &str) -> Result<Vec<AcpConversationSummary>, String> {
+    let (desktop_res, cli_res) = tokio::join!(
+        list_acp_conversations_for_dir(agy_exe, "antigravity", None),
+        list_acp_conversations_for_dir(agy_exe, "antigravity-cli", None),
+    );
+    let mut merged = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut first_err: Option<String> = None;
+    match desktop_res {
+        Ok(list) => {
+            for item in list {
+                if seen.insert(item.session_id.clone()) {
+                    merged.push(item);
+                }
+            }
+        }
+        Err(e) => first_err = Some(e),
+    }
+    match cli_res {
+        Ok(list) => {
+            for item in list {
+                if seen.insert(item.session_id.clone()) {
+                    merged.push(item);
+                }
+            }
+        }
+        Err(e) => {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+    }
+    if merged.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    merged.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(merged)
 }
 
 async fn wait_for_response(
@@ -460,17 +565,18 @@ mod tests {
             "sessions": [
                 {
                     "sessionId": "abc-123",
-                    "cwd": "/D:/remote-antigravity",
+                    "cwd": "/e%3A/Anti/gravity-remote",
                     "title": "Test Chat",
                     "updatedAt": "2026-12-01T10:00:00Z"
                 }
             ]
         });
-        let list = parse_acp_session_list(&payload);
+        let list = parse_acp_session_list_for_dir(&payload, "antigravity");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].session_id, "abc-123");
         assert_eq!(list[0].title, "Test Chat");
+        assert_eq!(list[0].app_data_dir, "antigravity");
         #[cfg(windows)]
-        assert_eq!(list[0].cwd, "D:\\remote-antigravity");
+        assert_eq!(list[0].cwd, "e:\\Anti\\gravity-remote");
     }
 }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.PcProfile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -26,19 +27,22 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyActivePcId = stringPreferencesKey("active_pc_id")
     private val keySettings = stringPreferencesKey("app_settings_json")
 
-    val profilesFlow: Flow<List<PcProfile>> = context.gravityDataStore.data.map { prefs ->
-        decodeProfiles(prefs[keyProfiles])
-    }
+    val profilesFlow: Flow<List<PcProfile>> = context.gravityDataStore.data
+        .map { it[keyProfiles] }
+        .distinctUntilChanged()
+        .map { decodeProfiles(it) }
 
-    val activePcIdFlow: Flow<String?> = context.gravityDataStore.data.map { prefs ->
-        prefs[keyActivePcId]
-    }
+    val activePcIdFlow: Flow<String?> = context.gravityDataStore.data
+        .map { it[keyActivePcId] }
+        .distinctUntilChanged()
 
-    val settingsFlow: Flow<AppSettings> = context.gravityDataStore.data.map { prefs ->
-        val raw = prefs[keySettings]
-        if (raw.isNullOrBlank()) AppSettings()
-        else runCatching { json.decodeFromString<AppSettings>(raw) }.getOrElse { AppSettings() }
-    }
+    val settingsFlow: Flow<AppSettings> = context.gravityDataStore.data
+        .map { it[keySettings] }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw.isNullOrBlank()) AppSettings()
+            else runCatching { json.decodeFromString<AppSettings>(raw) }.getOrElse { AppSettings() }
+        }
 
     suspend fun getProfilesOnce(): List<PcProfile> = profilesFlow.first()
 
