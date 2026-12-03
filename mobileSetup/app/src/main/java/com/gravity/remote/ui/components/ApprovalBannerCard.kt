@@ -2,7 +2,6 @@ package com.gravity.remote.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,9 +31,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.WsEvent
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.delay
 
@@ -47,6 +48,7 @@ fun ApprovalBannerCard(
     projectName: String? = null,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var showRaw by remember(approval.requestId) { mutableStateOf(false) }
     var remainingSec by remember(approval.requestId, approval.receivedAtMs) {
         val elapsed = ((System.currentTimeMillis() - approval.receivedAtMs) / 1000L).coerceAtLeast(0L)
@@ -66,9 +68,8 @@ fun ApprovalBannerCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(palette.panelSurface)
-            .border(1.5.dp, palette.warnBorder, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -82,24 +83,15 @@ fun ApprovalBannerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f),
             ) {
-                Text(
-                    text = "CẦN PHÊ DUYỆT",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.onWarnContainer,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(palette.warnContainer)
-                        .border(1.dp, palette.warnBorder, RoundedCornerShape(99.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
+                SemanticBadge(strings.approvalBadge, palette.onWarnContainer, palette.warnContainer)
                 if (!pcName.isNullOrBlank() || !projectName.isNullOrBlank()) {
                     Text(
-                        text = listOfNotNull(pcName?.takeIf { it.isNotBlank() }, projectName?.takeIf { it.isNotBlank() }).joinToString(" • "),
-                        fontSize = 11.sp,
+                        text = listOfNotNull(pcName?.takeIf { it.isNotBlank() }, projectName?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -120,7 +112,7 @@ fun ApprovalBannerCard(
         )
 
         Text(
-            text = approval.title,
+            text = approval.title.ifBlank { strings.approvalDefaultTitle },
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.textPrimary,
@@ -129,11 +121,10 @@ fun ApprovalBannerCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(palette.codeBg)
-                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
                 .padding(10.dp)
-                .heightIn(max = 120.dp)
+                .heightIn(max = 110.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
@@ -147,8 +138,9 @@ fun ApprovalBannerCard(
 
         if (approval.detail.isNotBlank() && approval.detail != approval.readableSummary) {
             Text(
-                text = if (showRaw) "Ẩn chi tiết ▲" else "Xem chi tiết JSON ▼",
-                fontSize = 11.sp,
+                text = if (showRaw) strings.hideDetail else strings.showDetailJson,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = palette.accent,
                 modifier = Modifier.clickable { showRaw = !showRaw },
             )
@@ -162,38 +154,38 @@ fun ApprovalBannerCard(
                 onClick = { onDecision("allow_once") },
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF15803D),
+                    containerColor = Color(0xFF146C2E),
                     contentColor = Color.White,
                 ),
             ) {
-                Text("Cho phép", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(strings.allowOnce, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = { onDecision("allow_always") },
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF1D4ED8),
+                    containerColor = Color(0xFF0B57D0),
                     contentColor = Color.White,
                 ),
             ) {
-                Text("Luôn cho", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(strings.allowAlways, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = { onDecision("deny") },
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 border = BorderStroke(1.dp, palette.dangerBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = palette.dangerContainer,
                     contentColor = palette.onDangerContainer,
                 ),
             ) {
-                Text("Từ chối", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer)
+                Text(strings.deny, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer, maxLines = 1, softWrap = false)
             }
         }
     }

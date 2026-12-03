@@ -41,21 +41,21 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 <td width="50%" valign="top">
 
 ### Windows PC Host (`pcSetup/`)
-- **One-Click Setup & Tray Agent**: `Gravity Remote Setup.exe` installs and runs `GravityRemoteAgent.exe` in the background with a system tray icon and Windows Scheduled Task.
-- **ACP Bridge (`agy acp --stdio`)**: Full JSON-RPC 2.0 session management over HTTP & WebSocket on port `8765`.
+- **One-Click Setup & Tray Agent**: Bilingual (`VI` / `EN`) 3-page WebView2 dashboard (**Start & Connect**, **Projects**, **Settings**) with a 3-step onboarding wizard, system tray controls, and Windows Scheduled Task.
+- **ACP Bridge (`agy acp --stdio`)**: Full JSON-RPC 2.0 session management over HTTP & WebSocket (configurable port, default `8765`), hot-reloaded `config.json`, and Antigravity Desktop workspace sync.
 - **Zero-Config Discovery**: Built-in mDNS broadcaster (`_gravity-remote._tcp.local.`), QR pairing code, and Private-only Windows Firewall rule.
-- **Fallback Web UI**: Lightweight browser interface served from `assets/web_ui/` when needed.
+- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface served from `assets/web_ui/` with `?pin=` quick pairing.
 - **Safe Auto-Upgrade**: Launching a newer `Gravity Remote Setup.exe` gracefully stops running listeners, preserves `config.json` & `tokens.json`, updates binaries, and restarts the agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Android Client (`mobileSetup/`)
-- **Instant Discovery**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner (no Google Play Services required), and Tailscale support.
-- **Multi-PC Fleet Control**: Manage multiple PCs, switch projects (`allowed_roots`), and run parallel ACP sessions simultaneously.
-- **Live Streaming & Approvals**: Real-time chat with collapsible thinking blocks, syntax-highlighted code blocks, slash commands, and high-priority `ForegroundService` notifications with **Allow Once / Allow Always / Deny** actions.
-- **Git Diff & Quota Monitor**: Inspect modified/added/deleted files, review colorized Git diffs, switch models/modes, and monitor model quota usage.
-- **Hardware-Backed Security**: Access tokens encrypted with Android Keystore (`AES-256-GCM`).
+- **Instant Discovery & WoL**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner (no Google Play Services required), Tailscale support, and Wake-on-LAN (`WoL`).
+- **Multi-PC Fleet & Quick Switcher**: Manage multiple PCs, switch projects via `ProjectManagerSheet` (CRUD, Desktop import, `git init`) or jump across Desktops/Projects/Conversations via `QuickSwitcherSheet` (`⚡`).
+- **Live Streaming, Files & Approvals**: Real-time bilingual (`VI` / `EN`) chat with collapsible thinking blocks, syntax-highlighted code blocks, `@file` explorer & autocomplete, photo/camera & voice prompts, and `ForegroundService` approval notifications (**Allow Once / Allow Always / Deny**).
+- **Git Actions, Diff & Quota Monitor**: Review modified/added/deleted files, inspect line-numbered files and colorized Git diffs, run **Stage / Commit / Pull / Push**, switch models/modes, and monitor quota usage.
+- **WCAG Contrast & Keystore Security**: Semantic Light/Dark theme tokens (`GravitySwitch`) and access tokens encrypted with Android Keystore (`AES-256-GCM`).
 
 </td>
 </tr>
@@ -113,7 +113,7 @@ flowchart LR
 Both **PC** and **Android** apps check for updates directly via the GitHub Releases API of [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Manual-Only Check**: No background update API calls on startup. Updates are checked only when you trigger them:
-  - **PC**: Open `Gravity Remote Setup.exe` → **Update** tab → **Check for Updates**, use the System Tray menu (**Check for Updates...**), or run `Gravity Remote Setup.exe --check-update`.
+  - **PC**: Open `Gravity Remote Setup.exe` → **Settings → App Updates → Check for Updates**, use the System Tray menu (**Check for Updates...**), or run `Gravity Remote Setup.exe --check-update`.
   - **Android**: Open **Setup → App Updates (GitHub Releases) → Check for Updates**.
 - **Integrity Verification**:
   - Enforces `HTTPS` downloads strictly from GitHub Releases.
@@ -222,10 +222,10 @@ Add these Repository Secrets under **Settings → Secrets and variables → Acti
 ### 2. Bump Version & Push Tag
 
 ```powershell
-.\scripts\bump-version.ps1 -Version 1.0.1
+.\scripts\bump-version.ps1 -Version 1.2.0
 git add -A
-git commit -m "chore(release): bump version to v1.0.1"
-git tag v1.0.1
+git commit -m "chore(release): prepare v1.2.0"
+git tag v1.2.0
 git push origin main --tags
 ```
 

@@ -2,6 +2,7 @@ pub mod acp;
 pub mod agy;
 pub mod config;
 pub mod diagnostics;
+pub mod i18n;
 pub mod network;
 pub mod startup;
 pub mod system_check;

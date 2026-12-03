@@ -13,7 +13,9 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.gravity.remote.MainActivity
 import com.gravity.remote.R
+import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.CrossPcAlert
+import com.gravity.remote.ui.i18n.AppStrings
 
 object ApprovalNotifier {
     const val CHANNEL_MONITOR = "gravity_monitor_channel"
@@ -27,32 +29,35 @@ object ApprovalNotifier {
     const val EXTRA_DECISION = "extra_decision"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
 
-    fun ensureChannels(context: Context) {
+    fun ensureChannels(
+        context: Context,
+        strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+    ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val monitor = NotificationChannel(
             CHANNEL_MONITOR,
-            "Gravity Remote Background Monitor",
+            strings.notifMonitorTitle,
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Duy trì kết nối với các PC đang mở phiên Antigravity"
+            description = strings.notifMonitorDesc
         }
 
         val approval = NotificationChannel(
             CHANNEL_APPROVAL,
-            "Yêu cầu phê duyệt lệnh (Approve)",
+            strings.notifApprovalTitle,
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Cảnh báo ngay lập tức khi Antigravity trên PC cần phê duyệt lệnh hoặc sửa file"
+            description = strings.notifApprovalDesc
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 220, 110, 220)
         }
 
         val events = NotificationChannel(
             CHANNEL_EVENTS,
-            "Hoàn tất tác vụ Antigravity",
+            strings.notifEventsTitle,
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Thông báo khi agent hoàn thành turn"
+            description = strings.notifEventsDesc
         }
 
         nm.createNotificationChannel(monitor)
@@ -64,8 +69,9 @@ object ApprovalNotifier {
         context: Context,
         connectedCount: Int,
         pendingApprovals: Int,
+        strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
     ): Notification {
-        ensureChannels(context)
+        ensureChannels(context, strings)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -76,13 +82,13 @@ object ApprovalNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = when {
-            pendingApprovals > 0 -> "$pendingApprovals yêu cầu phê duyệt đang chờ · $connectedCount phiên online"
-            connectedCount > 0 -> "Đang giám sát $connectedCount phiên Antigravity trên LAN"
-            else -> "Đang chạy nền chờ kết nối PC"
+            pendingApprovals > 0 -> strings.notifPendingAndOnline(pendingApprovals, connectedCount)
+            connectedCount > 0 -> strings.notifMonitoringSessions(connectedCount)
+            else -> strings.notifWaitingPc
         }
         return NotificationCompat.Builder(context, CHANNEL_MONITOR)
             .setSmallIcon(R.drawable.ic_stat_gravity)
-            .setContentTitle("Gravity Remote")
+            .setContentTitle(strings.appName)
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
@@ -95,8 +101,9 @@ object ApprovalNotifier {
         alert: CrossPcAlert,
         withSound: Boolean,
         withVibration: Boolean,
+        strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
     ) {
-        ensureChannels(context)
+        ensureChannels(context, strings)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notifId = alertNotificationId(alert.pcId, alert.sessionId, alert.approval.requestId)
 
@@ -118,19 +125,19 @@ object ApprovalNotifier {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
             .setSmallIcon(R.drawable.ic_stat_gravity)
-            .setContentTitle("[${alert.pcName}] ${alert.approval.title}")
+            .setContentTitle("[${alert.pcName}] ${alert.approval.title.ifBlank { strings.approvalDefaultTitle }}")
             .setContentText("${alert.projectName}: ${alert.approval.readableSummary}")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("${alert.projectName} · ${alert.approval.readableSummary}\n(Timeout ${alert.approval.timeoutSeconds}s)")
+                    .bigText("${alert.projectName} · ${alert.approval.readableSummary}\n(${alert.approval.timeoutSeconds}s)")
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setAutoCancel(true)
             .setContentIntent(openPi)
-            .addAction(0, "Allow Once", allowOncePi)
-            .addAction(0, "Always", allowAlwaysPi)
-            .addAction(0, "Deny", denyPi)
+            .addAction(0, strings.allowOnce, allowOncePi)
+            .addAction(0, strings.allowAlways, allowAlwaysPi)
+            .addAction(0, strings.deny, denyPi)
 
         if (!withSound) {
             builder.setSilent(true)
@@ -147,13 +154,19 @@ object ApprovalNotifier {
         nm.cancel(alertNotificationId(pcId, sessionId, requestId))
     }
 
-    fun notifyTurnComplete(context: Context, pcName: String, projectName: String, vibrate: Boolean) {
-        ensureChannels(context)
+    fun notifyTurnComplete(
+        context: Context,
+        pcName: String,
+        projectName: String,
+        vibrate: Boolean,
+        strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+    ) {
+        ensureChannels(context, strings)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notif = NotificationCompat.Builder(context, CHANNEL_EVENTS)
             .setSmallIcon(R.drawable.ic_stat_gravity)
-            .setContentTitle("[$pcName] Đã hoàn tất")
-            .setContentText("$projectName đã trả lời xong.")
+            .setContentTitle(strings.notifTurnCompleteTitle(pcName))
+            .setContentText(strings.notifTurnCompleteBody(projectName))
             .setAutoCancel(true)
             .setSilent(true)
             .build()

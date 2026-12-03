@@ -11,9 +11,17 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -38,19 +46,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -61,13 +69,10 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,9 +87,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -109,17 +116,77 @@ import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.data.remote.WsConnectionState
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.ApprovalBannerCard
-import com.gravity.remote.ui.components.DesktopIdentityBadge
+import com.gravity.remote.ui.components.GravityOutlinedButton
+import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.MarkdownCodeView
-import com.gravity.remote.ui.components.OriginSourceBadge
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SessionControlSheet
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+
+sealed class DisplayChatRow {
+    abstract val id: String
+
+    data class SingleItem(val item: ChatItem) : DisplayChatRow() {
+        override val id: String get() = item.id
+    }
+
+    data class ActivityGroup(
+        override val id: String,
+        val steps: List<ChatItem>,
+        val isActive: Boolean,
+        val isCurrentlyThinking: Boolean,
+        val toolCount: Int,
+        val thoughtCount: Int,
+    ) : DisplayChatRow()
+}
+
+fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
+    if (items.isEmpty()) return emptyList()
+    val out = ArrayList<DisplayChatRow>(items.size)
+    val buffer = ArrayList<ChatItem>()
+
+    fun flushBuffer() {
+        if (buffer.isEmpty()) return
+        val firstId = buffer.first().id
+        val last = buffer.last()
+        val anyStreamingThought = buffer.any { it is ChatItem.ThoughtBlock && it.isStreaming }
+        val anyRunningTool = buffer.any { it is ChatItem.ToolCallItem && it.status == "running" }
+        val isActive = anyStreamingThought || anyRunningTool
+        val isCurrentlyThinking = when {
+            anyRunningTool -> false
+            last is ChatItem.ThoughtBlock && last.isStreaming -> true
+            else -> anyStreamingThought
+        }
+        val toolCount = buffer.count { it is ChatItem.ToolCallItem }
+        val thoughtCount = buffer.count { it is ChatItem.ThoughtBlock }
+        out += DisplayChatRow.ActivityGroup(
+            id = "act_$firstId",
+            steps = buffer.toList(),
+            isActive = isActive,
+            isCurrentlyThinking = isCurrentlyThinking,
+            toolCount = toolCount,
+            thoughtCount = thoughtCount,
+        )
+        buffer.clear()
+    }
+
+    for (item in items) {
+        if (item is ChatItem.ThoughtBlock || item is ChatItem.ToolCallItem) {
+            buffer += item
+        } else {
+            flushBuffer()
+            out += DisplayChatRow.SingleItem(item)
+        }
+    }
+    flushBuffer()
+    return out
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,16 +200,15 @@ fun WorkspaceScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val activeSessionKey by coordinator.activeSessionKey.collectAsState()
-    val activeConversationId by coordinator.activeConversationId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val sessionStates by coordinator.sessionStates.collectAsState()
-    val conversations by coordinator.conversations.collectAsState()
     val settings by coordinator.settings.collectAsState()
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
     val projectFilesMap by coordinator.projectFiles.collectAsState()
@@ -152,13 +218,8 @@ fun WorkspaceScreen(
     val activeSession = activeSessionKey?.let { sessionStates[it] }
     val activeProject = pcState?.projects?.firstOrNull { it.id == activeProjectId }
         ?: pcState?.projects?.firstOrNull()
-    val activeConv = remember(conversations, activeConversationId, activeSessionKey) {
-        val lookupId = activeConversationId ?: activeSessionKey?.sessionId
-        if (lookupId.isNullOrBlank()) null
-        else conversations.firstOrNull { it.id == lookupId || it.activeSessionId == lookupId }
-    }
 
-    var selectedModel by remember(activePcId, activeProject?.id, activeProject?.default_model, activeSession?.model, pcState?.profile?.preferredModelId, pcState?.defaultModel) {
+    var selectedModel by remember(activePcId, activeProject?.id, activeSessionKey) {
         mutableStateOf(
             activeSession?.model?.ifBlank { null }
                 ?: activeProject?.default_model?.ifBlank { null }
@@ -167,24 +228,39 @@ fun WorkspaceScreen(
                 ?: "gemini-4-hydrogen-high"
         )
     }
-    var selectedMode by remember(activePcId, activeProject?.id, activeProject?.default_mode, activeSession?.mode, pcState?.profile?.preferredMode, settings.defaultMode) {
+    LaunchedEffect(activeSession?.model) {
+        val srvModel = activeSession?.model?.takeIf { it.isNotBlank() }
+        if (srvModel != null) {
+            selectedModel = srvModel
+        }
+    }
+    var selectedMode by remember(activePcId, activeProject?.id, activeSessionKey) {
         mutableStateOf(
             AgentMode.fromCli(
                 activeSession?.mode ?: activeProject?.default_mode ?: pcState?.profile?.preferredMode ?: settings.defaultMode
             )
         )
     }
+    LaunchedEffect(activeSession?.mode) {
+        val srvMode = activeSession?.mode?.takeIf { it.isNotBlank() }
+        if (srvMode != null) {
+            selectedMode = AgentMode.fromCli(srvMode)
+        }
+    }
 
     var pendingDraftText by remember { mutableStateOf<String?>(null) }
     var showControlSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var inspectedActivity by remember { mutableStateOf<DisplayChatRow.ActivityGroup?>(null) }
 
     val listState = rememberLazyListState()
     val cacheKey = if (pcState != null && activeProject != null) "${pcState.profile.id}:${activeProject.id}" else ""
     val projectFiles = projectFilesMap[cacheKey].orEmpty()
     val projectCaps = projectCapsMap[cacheKey]
 
-    val items = activeSession?.chatItems.orEmpty()
+    val rawItems = activeSession?.chatItems.orEmpty()
+    val displayRows = remember(rawItems) { collapseChatDisplayItems(rawItems) }
+
     val isAtBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -202,15 +278,15 @@ fun WorkspaceScreen(
             userPinnedBottom = isAtBottom
         }
     }
-    LaunchedEffect(items.size, activeSessionKey) {
-        val lastIsUser = items.lastOrNull() is ChatItem.UserMessage
-        if (items.isNotEmpty() && (userPinnedBottom || lastIsUser)) {
-            listState.scrollToItem(items.lastIndex)
+    LaunchedEffect(displayRows.size, activeSessionKey) {
+        val lastIsUser = (displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.item is ChatItem.UserMessage
+        if (displayRows.isNotEmpty() && (userPinnedBottom || lastIsUser)) {
+            listState.scrollToItem(displayRows.lastIndex)
         }
     }
-    LaunchedEffect(items.lastOrNull()?.let { (it as? ChatItem.AssistantMessage)?.text?.length }) {
-        if (items.isNotEmpty() && userPinnedBottom) {
-            listState.scrollToItem(items.lastIndex)
+    LaunchedEffect((displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.let { (it.item as? ChatItem.AssistantMessage)?.text?.length }) {
+        if (displayRows.isNotEmpty() && userPinnedBottom) {
+            listState.scrollToItem(displayRows.lastIndex)
         }
     }
 
@@ -224,17 +300,16 @@ fun WorkspaceScreen(
             .background(palette.bgCanvas)
             .imePadding(),
     ) {
-        // Minimal ChatGPT / Claude / Gemini style Top Bar
+        // Minimal Gemini-style Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Box {
                 IconButton(onClick = onOpenDrawer) {
-                    Icon(Icons.Outlined.Menu, contentDescription = "Mở lịch sử trò chuyện", tint = palette.textPrimary)
+                    Icon(Icons.Outlined.Menu, contentDescription = strings.openHistoryCd, tint = palette.textPrimary)
                 }
                 if (pendingAlerts.isNotEmpty()) {
                     Box(
@@ -248,29 +323,30 @@ fun WorkspaceScreen(
                 }
             }
 
-            // Center Context / Model Pill
+            // Center Context / Model Selector Pill
             Column(
                 modifier = Modifier
-                    .weight(1f, fill = false)
+                    .weight(1f)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable {
                         if (pcState != null) showControlSheet = true
                         else onJumpToPcs()
                     }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = if (pcState != null) modelDisplayName else "Antigravity Remote",
-                        fontSize = 15.sp,
+                        text = if (pcState != null) modelDisplayName else strings.viewChat,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Icon(
                         Icons.Outlined.KeyboardArrowDown,
@@ -291,9 +367,9 @@ fun WorkspaceScreen(
                     }
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                     val sub = when {
-                        pcState == null -> "Chạm để kết nối PC"
+                        pcState == null -> strings.tapToConnectPc
                         activeProject != null -> "${activeProject.name} · ${pcState.profile.displayName}"
-                        else -> pcState.profile.displayName + if (pcState.isOnline) "" else " (Offline)"
+                        else -> pcState.profile.displayName + if (pcState.isOnline) "" else " (${strings.statusOffline})"
                     }
                     Text(
                         text = sub,
@@ -305,17 +381,12 @@ fun WorkspaceScreen(
                 }
             }
 
-            // Right Actions: Quick Switch + Diff + New Chat
+            // Right Actions: Diff + New Chat
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (pcState != null && onOpenQuickSwitcher != null) {
-                    IconButton(onClick = onOpenQuickSwitcher) {
-                        Icon(Icons.Outlined.Bolt, contentDescription = "Chuyển nhanh", tint = palette.accent)
-                    }
-                }
                 if (pcState != null) {
                     Box {
                         IconButton(onClick = onOpenDiff) {
-                            Icon(Icons.Outlined.Code, contentDescription = "Git Diff & Tệp", tint = palette.textPrimary)
+                            Icon(Icons.Outlined.Code, contentDescription = strings.openDiffCd, tint = palette.textPrimary)
                         }
                         if (activeProject?.dirty == true) {
                             Box(
@@ -330,85 +401,23 @@ fun WorkspaceScreen(
                     }
                 }
                 IconButton(onClick = { coordinator.startNewChat() }) {
-                    Icon(Icons.Outlined.EditNote, contentDescription = "Cuộc trò chuyện mới", tint = palette.textPrimary)
-                }
-            }
-        }
-
-        // Clear Attribution Ribbon: Desktop · Project · Conversation
-        if (pcState != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier.clickable {
-                        if (onOpenQuickSwitcher != null) onOpenQuickSwitcher()
-                        else showControlSheet = true
-                    },
-                ) {
-                    DesktopIdentityBadge(
-                        pcName = pcState.profile.displayName,
-                        pcId = pcState.profile.id,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(palette.panelElevated)
-                        .border(1.dp, palette.border, RoundedCornerShape(99.dp))
-                        .clickable {
-                            if (onOpenProjectManager != null) onOpenProjectManager()
-                            else showControlSheet = true
-                        }
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = palette.accent, modifier = Modifier.size(12.dp))
-                    Text(
-                        text = buildString {
-                            append(activeProject?.name ?: "Chọn Project")
-                            if (!activeProject?.git_branch.isNullOrBlank()) append(" (${activeProject?.git_branch})")
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                    )
-                }
-                if (activeConv != null) {
-                    OriginSourceBadge(
-                        source = activeConv.source,
-                        appDataDir = activeConv.appDataDir,
-                    )
-                    if (activeConv.title.isNotBlank()) {
-                        Text(
-                            text = activeConv.title,
-                            fontSize = 11.sp,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 160.dp),
-                        )
-                    }
+                    Icon(Icons.Outlined.EditNote, contentDescription = strings.newChatCd, tint = palette.textPrimary)
                 }
             }
         }
 
         // Chat Stream or Hero Empty State
-        if (items.isEmpty()) {
+        if (displayRows.isEmpty()) {
             EmptyNewChatHero(
                 pcState = pcState,
                 activeProjectName = activeProject?.name,
                 activeBranch = activeProject?.git_branch,
                 onScanQr = { showQrScanner = true },
                 onOpenPcs = onJumpToPcs,
+                onOpenProjectOrControl = {
+                    if (onOpenProjectManager != null) onOpenProjectManager()
+                    else showControlSheet = true
+                },
                 onWakePc = { pcState?.let { coordinator.wakePc(it.profile.id) } },
                 onStarterPrompt = { text ->
                     if (pcState != null && activeProject != null) {
@@ -433,45 +442,50 @@ fun WorkspaceScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(items, key = { it.id }) { item ->
-                        ChatItemView(
-                            item = item,
-                            autoExpandThinking = settings.autoExpandThinking,
-                            codeFontSizeSp = settings.codeFontSizeSp,
-                            onCopy = { txt ->
-                                clipboard.setText(AnnotatedString(txt))
-                                coordinator.showToast("Đã sao chép")
-                            },
-                        )
+                    items(displayRows, key = { it.id }) { row ->
+                        when (row) {
+                            is DisplayChatRow.ActivityGroup -> ActivityLineItem(
+                                group = row,
+                                sessionRunning = activeSession?.isRunning == true,
+                                onClick = { inspectedActivity = row },
+                            )
+                            is DisplayChatRow.SingleItem -> ChatItemView(
+                                item = row.item,
+                                codeFontSizeSp = settings.codeFontSizeSp,
+                                onCopy = { txt ->
+                                    clipboard.setText(AnnotatedString(txt))
+                                    coordinator.showToast(strings.copiedToast)
+                                },
+                            )
+                        }
                     }
                 }
                 if (!isAtBottom) {
                     Row(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 10.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(palette.panelSurface)
-                            .border(1.dp, palette.accentBorder, RoundedCornerShape(99.dp))
+                            .background(palette.panelElevated)
                             .clickable {
                                 userPinnedBottom = true
-                                scope.launch { listState.animateScrollToItem(items.lastIndex) }
+                                scope.launch { listState.animateScrollToItem(displayRows.lastIndex) }
                             }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
                             Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Xuống cuối",
+                            contentDescription = strings.scrollToBottom,
                             tint = palette.accent,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Xuống cuối",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
+                            text = strings.scrollToBottom,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
                         )
                     }
                 }
@@ -494,7 +508,6 @@ fun WorkspaceScreen(
         WorkspaceComposer(
             pcState = pcState,
             activeProject = activeProject,
-            selectedModel = selectedModel,
             selectedMode = selectedMode,
             isRunning = activeSession?.isRunning == true,
             contextUsed = activeSession?.contextUsed,
@@ -519,6 +532,13 @@ fun WorkspaceScreen(
                     images = imgs,
                 )
             },
+        )
+    }
+
+    inspectedActivity?.let { group ->
+        ActivityDetailsSheet(
+            group = group,
+            onDismiss = { inspectedActivity = null },
         )
     }
 
@@ -559,6 +579,7 @@ fun WorkspaceScreen(
             },
             onDismiss = { showControlSheet = false },
             onOpenProjectManager = onOpenProjectManager,
+            onOpenQuickSwitcher = onOpenQuickSwitcher,
         )
     }
 
@@ -568,7 +589,7 @@ fun WorkspaceScreen(
                 showQrScanner = false
                 val parsed = QrPayloadParser.parse(raw)
                 if (parsed == null) {
-                    coordinator.showToast("Mã QR không đúng định dạng Gravity Remote")
+                    coordinator.showToast(strings.invalidQrToast)
                 } else if (!parsed.pin.isNullOrBlank()) {
                     scope.launch {
                         val res = coordinator.pairAndSavePc(
@@ -576,8 +597,8 @@ fun WorkspaceScreen(
                             pin = parsed.pin,
                             extraTailscaleUrl = parsed.tailscaleUrl,
                         )
-                        res.onSuccess { coordinator.showToast("Đã kết nối ${it.displayName}") }
-                            .onFailure { err -> coordinator.showToast("Ghép đôi lỗi: ${err.message}") }
+                        res.onSuccess { coordinator.showToast(strings.pairedPcToast(it.displayName)) }
+                            .onFailure { err -> coordinator.showToast(strings.qrPairFailedToast(err.message ?: strings.genericError)) }
                     }
                 } else {
                     onJumpToPcs()
@@ -588,12 +609,192 @@ fun WorkspaceScreen(
     }
 }
 
+@Composable
+private fun ActivityLineItem(
+    group: DisplayChatRow.ActivityGroup,
+    sessionRunning: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    val active = group.isActive || (sessionRunning && group.steps.any {
+        (it is ChatItem.ThoughtBlock && it.isStreaming) ||
+            (it is ChatItem.ToolCallItem && it.status == "running")
+    })
+
+    val label = when {
+        active && group.isCurrentlyThinking -> strings.activityThinkingNow
+        active -> strings.activityExecutingNow
+        group.toolCount > 0 -> strings.activityDoneSteps(group.toolCount)
+        else -> strings.activityThoughtDone
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        if (active) {
+            val pulse = rememberInfiniteTransition(label = "activity_pulse")
+            val dotAlpha by pulse.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                label = "dot_alpha",
+            )
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(palette.accent),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.textMuted.copy(alpha = 0.65f)),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) palette.textSecondary else palette.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!active) {
+            Icon(
+                Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivityDetailsSheet(
+    group: DisplayChatRow.ActivityGroup,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = strings.activitySheetTitle,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            group.steps.forEach { step ->
+                when (step) {
+                    is ChatItem.ThoughtBlock -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.panelElevated)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = strings.activityThoughtSection,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                            Text(
+                                text = step.text,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
+                    is ChatItem.ToolCallItem -> {
+                        val statusColor = when (step.status.lowercase()) {
+                            "running" -> palette.warn
+                            "error", "failed" -> palette.danger
+                            else -> palette.ok
+                        }
+                        val statusText = when (step.status.lowercase()) {
+                            "running" -> strings.activityStepRunning
+                            "error", "failed" -> strings.activityStepError
+                            else -> strings.activityStepDone
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.panelElevated)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = step.name,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Text(
+                                    text = statusText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor,
+                                )
+                            }
+                            if (step.argsPretty.isNotBlank()) {
+                                Text(
+                                    text = step.argsPretty,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = palette.textMuted,
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkspaceComposer(
     pcState: PcRuntimeState?,
     activeProject: ProjectDto?,
-    selectedModel: String,
     selectedMode: AgentMode,
     isRunning: Boolean,
     contextUsed: Long?,
@@ -609,6 +810,7 @@ private fun WorkspaceComposer(
     onSend: (String, List<PromptImageAttachment>) -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -630,7 +832,7 @@ private fun WorkspaceComposer(
             scope.launch {
                 val img = encodeUriToAttachment(context, uri)
                 if (img != null) attachedImages.add(img)
-                else onToast("Không đọc được ảnh đã chọn")
+                else onToast(strings.photoReadError)
             }
         }
     }
@@ -657,7 +859,7 @@ private fun WorkspaceComposer(
         }
     }
 
-    val slashMatches = remember(promptText, projectCaps, settings.slashTemplates) {
+    val slashMatches = remember(promptText, projectCaps, settings.slashTemplates, strings.isVietnamese) {
         if (!promptText.startsWith("/") || promptText.contains(" ") || promptText.contains("\n")) {
             emptyList()
         } else {
@@ -669,7 +871,7 @@ private fun WorkspaceComposer(
                 Triple("/${it.name}", it.description.ifBlank { "Skill (${it.source})" }, "/${it.name} ")
             }
             val templates = settings.slashTemplates.map {
-                Triple(it.command, it.description, it.templateText)
+                Triple(it.command, strings.slashDescription(it.id, it.description), it.templateText)
             }
             (dynamic + templates + skills)
                 .distinctBy { it.first.lowercase() }
@@ -699,7 +901,7 @@ private fun WorkspaceComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { promptText = tpl }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -719,7 +921,7 @@ private fun WorkspaceComposer(
                             val prefix = if (lastSpace >= 0) promptText.substring(0, lastSpace + 1) else ""
                             promptText = "$prefix@${entry.path} "
                         }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -733,15 +935,14 @@ private fun WorkspaceComposer(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(26.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(28.dp),
         color = palette.panelSurface,
         tonalElevation = 0.dp,
-        shadowElevation = if (palette.isDark) 0.dp else 2.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+        shadowElevation = if (palette.isDark) 0.dp else 1.dp,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (attachedImages.isNotEmpty()) {
@@ -752,7 +953,7 @@ private fun WorkspaceComposer(
                     attachedImages.forEach { img ->
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(palette.panelElevated)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -762,7 +963,7 @@ private fun WorkspaceComposer(
                             Text(img.name, fontSize = 11.5.sp, color = palette.textPrimary, maxLines = 1)
                             Icon(
                                 Icons.Outlined.Close,
-                                contentDescription = "Gỡ ảnh",
+                                contentDescription = strings.removeImageCd,
                                 tint = palette.textMuted,
                                 modifier = Modifier.size(14.dp).clickable { attachedImages.remove(img) },
                             )
@@ -774,19 +975,19 @@ private fun WorkspaceComposer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
                 if (promptText.isEmpty()) {
                     Text(
-                        text = if (pcState == null) "Kết nối PC để nhắn tin..." else "Nhắn với Antigravity...",
-                        fontSize = 15.sp,
+                        text = if (pcState == null) strings.composerPlaceholderNoPc else strings.composerPlaceholder,
+                        fontSize = 15.5.sp,
                         color = palette.textMuted,
                     )
                 }
                 BasicTextField(
                     value = promptText,
                     onValueChange = { promptText = it },
-                    textStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, color = palette.textPrimary),
+                    textStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, color = palette.textPrimary),
                     cursorBrush = SolidColor(palette.accent),
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
@@ -810,7 +1011,7 @@ private fun WorkspaceComposer(
                             .clickable { showToolsSheet = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "Đính kèm & Công cụ", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = strings.attachToolsCd, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                     }
 
                     Row(
@@ -820,7 +1021,7 @@ private fun WorkspaceComposer(
                             .clickable(onClick = onOpenControlSheet)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         val modeDot = when (selectedMode) {
                             AgentMode.AUTO -> palette.danger
@@ -830,76 +1031,85 @@ private fun WorkspaceComposer(
                         }
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(modeDot))
                         Text(
-                            text = selectedMode.shortLabel,
+                            text = strings.modeShortLabel(selectedMode),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
 
                     if (contextUsed != null && contextSize != null && contextSize > 0L) {
                         val pct = ((contextUsed * 100L) / contextSize).coerceIn(0L, 100L)
                         Text(
-                            text = "${pct}% ctx",
+                            text = "${pct}${strings.contextPctSuffix}",
                             fontSize = 11.sp,
                             color = palette.textMuted,
+                            maxLines = 1,
                         )
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (promptText.isBlank() && attachedImages.isEmpty() && !isRunning) {
                         IconButton(
                             onClick = {
                                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói yêu cầu cho Antigravity")
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, strings.voicePromptTitle)
                                 }
                                 runCatching { voiceLauncher.launch(intent) }
-                                    .onFailure { onToast("Thiết bị không hỗ trợ nhập giọng nói") }
+                                    .onFailure { onToast(strings.voiceNotSupported) }
                             },
                             modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(Icons.Outlined.Mic, contentDescription = "Giọng nói", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Mic, contentDescription = strings.voiceInputCd, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
                         }
                     }
 
-                    if (isRunning) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(palette.danger)
-                                .clickable(onClick = onCancelTurn),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Stop, contentDescription = "Dừng", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                    } else {
-                        val canSend = (promptText.isNotBlank() || attachedImages.isNotEmpty()) && pcState != null && activeProject != null
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
-                                .clickable(enabled = canSend) {
-                                    val msg = promptText
-                                    val imgs = attachedImages.toList()
-                                    promptText = ""
-                                    attachedImages.clear()
-                                    onSend(msg, imgs)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Outlined.ArrowUpward,
-                                contentDescription = "Gửi",
-                                tint = if (canSend) palette.primaryButtonText else palette.textMuted,
-                                modifier = Modifier.size(19.dp),
-                            )
+                    val canSend = (promptText.isNotBlank() || attachedImages.isNotEmpty()) && pcState != null && activeProject != null
+                    AnimatedContent(
+                        targetState = isRunning,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+                        label = "send_stop_transition",
+                    ) { running ->
+                        if (running) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.dangerContainer)
+                                    .clickable(onClick = onCancelTurn),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Stop, contentDescription = strings.stopCd, tint = palette.onDangerContainer, modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
+                                    .clickable(enabled = canSend) {
+                                        val msg = promptText
+                                        val imgs = attachedImages.toList()
+                                        promptText = ""
+                                        attachedImages.clear()
+                                        onSend(msg, imgs)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ArrowUpward,
+                                    contentDescription = strings.sendCd,
+                                    tint = if (canSend) palette.primaryButtonText else palette.textMuted,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -918,16 +1128,16 @@ private fun WorkspaceComposer(
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Đính kèm & Công cụ nhanh", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.toolsSheetTitle, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ToolTile(
                         icon = Icons.Outlined.Image,
-                        label = "Thư viện ảnh",
+                        label = strings.photoLibrary,
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
@@ -935,7 +1145,7 @@ private fun WorkspaceComposer(
                     }
                     ToolTile(
                         icon = Icons.Outlined.CameraAlt,
-                        label = "Chụp ảnh",
+                        label = strings.takePhoto,
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
@@ -943,7 +1153,7 @@ private fun WorkspaceComposer(
                     }
                     ToolTile(
                         icon = Icons.Outlined.AttachFile,
-                        label = "Chèn @file",
+                        label = strings.insertFileRef,
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
@@ -951,7 +1161,7 @@ private fun WorkspaceComposer(
                     }
                     ToolTile(
                         icon = Icons.Outlined.Bolt,
-                        label = "Lệnh /",
+                        label = strings.slashCommands,
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
@@ -961,7 +1171,7 @@ private fun WorkspaceComposer(
 
                 val quickCmds = projectCaps?.quick_commands.orEmpty()
                 if (quickCmds.isNotEmpty()) {
-                    Text("Tác vụ dự án", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted, modifier = Modifier.padding(top = 6.dp))
+                    Text(strings.projectTasks, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted, modifier = Modifier.padding(top = 4.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -971,7 +1181,6 @@ private fun WorkspaceComposer(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(palette.panelElevated)
-                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                                     .clickable {
                                         showToolsSheet = false
                                         onSend(qc.prompt, emptyList())
@@ -990,10 +1199,9 @@ private fun WorkspaceComposer(
                 val mcps = projectCaps?.mcp_servers.orEmpty().filter { it.enabled }
                 if (mcps.isNotEmpty()) {
                     Text(
-                        text = "MCP đang bật: ${mcps.joinToString(", ") { it.name }}",
+                        text = strings.enabledMcpsPrefix + mcps.joinToString(", ") { it.name },
                         fontSize = 11.5.sp,
                         color = palette.textMuted,
-                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
@@ -1003,16 +1211,18 @@ private fun WorkspaceComposer(
 
 @Composable
 private fun EmptyNewChatHero(
-    pcState: com.gravity.remote.data.remote.PcRuntimeState?,
+    pcState: PcRuntimeState?,
     activeProjectName: String?,
     activeBranch: String?,
     onScanQr: () -> Unit,
     onOpenPcs: () -> Unit,
+    onOpenProjectOrControl: () -> Unit,
     onWakePc: () -> Unit,
     onStarterPrompt: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     Column(
         modifier = modifier.padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
@@ -1020,80 +1230,86 @@ private fun EmptyNewChatHero(
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_brand_logo),
-            contentDescription = "Gravity Remote",
-            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)),
+            contentDescription = strings.appName,
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)),
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
         if (pcState == null) {
             Text(
-                text = "Trò chuyện với Antigravity",
-                fontSize = 21.sp,
+                text = strings.heroWelcomeNoPc,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Quét mã QR trên PC hoặc tìm máy tính trong Wi-Fi để bắt đầu.",
+                text = strings.heroSubtitleNoPc,
                 fontSize = 14.sp,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(22.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onScanQr,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryButtonBg,
-                        contentColor = palette.primaryButtonText,
-                    ),
-                ) {
+                GravityPrimaryButton(onClick = onScanQr) {
                     Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Quét QR")
+                    Text(strings.scanQr, maxLines = 1, softWrap = false)
                 }
-                OutlinedButton(onClick = onOpenPcs, shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Outlined.Wifi, null, modifier = Modifier.size(18.dp), tint = palette.textPrimary)
+                GravityOutlinedButton(onClick = onOpenPcs) {
+                    Icon(Icons.Outlined.Wifi, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Tìm PC", color = palette.textPrimary)
+                    Text(strings.findPc, maxLines = 1, softWrap = false)
                 }
             }
         } else {
             Text(
-                text = "Tôi có thể giúp gì cho bạn?",
-                fontSize = 21.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = strings.heroGreeting,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(6.dp))
-            val projBadge = buildString {
-                append(activeProjectName ?: "Chưa chọn dự án")
+            Spacer(Modifier.height(10.dp))
+
+            val projLabel = buildString {
+                append(activeProjectName ?: strings.noProjectSelected)
                 if (!activeBranch.isNullOrBlank()) append(" ($activeBranch)")
                 append(" · ${pcState.profile.displayName}")
             }
-            Text(
-                text = projBadge,
-                fontSize = 12.5.sp,
-                color = palette.textMuted,
-                textAlign = TextAlign.Center,
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(palette.panelSurface)
+                    .clickable(onClick = onOpenProjectOrControl)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Text(
+                    text = projLabel,
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             if (!pcState.isOnline && !pcState.profile.macAddress.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onWakePc, shape = RoundedCornerShape(99.dp)) {
-                    Text("Đánh thức PC (Wake-on-LAN)", fontSize = 12.sp, color = palette.accent)
+                Spacer(Modifier.height(12.dp))
+                GravityOutlinedButton(onClick = onWakePc) {
+                    Text(strings.wakePc, fontSize = 12.5.sp, color = palette.accent, maxLines = 1, softWrap = false)
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(26.dp))
             val starters = listOf(
-                "Tóm tắt git status & thay đổi hiện tại" to "/status",
-                "Kiểm tra & chạy bộ test của dự án" to "/test",
-                "Review các file đang sửa để tìm bug" to "/review",
-                "Giải thích nhanh cấu trúc codebase" to "Hãy giải thích ngắn gọn cấu trúc chính của dự án này.",
+                strings.starterStatusLabel to strings.starterStatusPrompt,
+                strings.starterTestLabel to strings.starterTestPrompt,
+                strings.starterReviewLabel to strings.starterReviewPrompt,
+                strings.starterExplainLabel to strings.starterExplainPrompt,
             )
             Column(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
@@ -1108,11 +1324,10 @@ private fun EmptyNewChatHero(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(palette.panelSurface)
-                                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                                     .clickable { onStarterPrompt(prompt) }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Text(
                                     text = label,
@@ -1134,24 +1349,24 @@ private fun EmptyNewChatHero(
 @Composable
 private fun ChatItemView(
     item: ChatItem,
-    autoExpandThinking: Boolean,
     codeFontSizeSp: Int,
     onCopy: (String) -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     when (item) {
         is ChatItem.UserMessage -> {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 305.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(palette.userBubbleBg)
                         .clickable { onCopy(item.text) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(item.text, fontSize = 14.5.sp, lineHeight = 21.sp, color = palette.userBubbleText)
+                    Text(item.text, fontSize = 15.sp, lineHeight = 22.sp, color = palette.userBubbleText)
                     if (item.isPending || item.hasImages) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1159,101 +1374,13 @@ private fun ChatItemView(
                         ) {
                             if (item.isPending) {
                                 Icon(Icons.Outlined.Schedule, null, tint = palette.textMuted, modifier = Modifier.size(12.dp))
-                                Text("Đang chờ kết nối...", fontSize = 10.5.sp, color = palette.textMuted)
+                                Text(strings.waitingConnection, fontSize = 10.5.sp, color = palette.textMuted)
                             } else if (item.hasImages) {
                                 Icon(Icons.Outlined.Image, null, tint = palette.textMuted, modifier = Modifier.size(12.dp))
-                                Text("Có ảnh đính kèm", fontSize = 10.5.sp, color = palette.textMuted)
+                                Text(strings.imageAttached, fontSize = 10.5.sp, color = palette.textMuted)
                             }
                         }
                     }
-                }
-            }
-        }
-        is ChatItem.ThoughtBlock -> {
-            var expanded by remember(item.id, autoExpandThinking) { mutableStateOf(autoExpandThinking) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.panelSurface)
-                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (item.isStreaming) "Đang suy luận..." else "Suy luận (${item.text.length} ký tự)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textSecondary,
-                    )
-                    Icon(
-                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                if (expanded) {
-                    Text(
-                        text = item.text,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                        color = palette.textMuted,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-            }
-        }
-        is ChatItem.ToolCallItem -> {
-            var expanded by remember(item.id) { mutableStateOf(false) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.panelElevated)
-                    .clickable { if (item.argsPretty.isNotBlank()) expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Outlined.Build, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = item.name,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = if (item.status == "running") "đang chạy" else item.status,
-                        fontSize = 11.sp,
-                        color = if (item.status == "running") palette.warn else palette.ok,
-                    )
-                }
-                if (expanded && item.argsPretty.isNotBlank()) {
-                    Text(
-                        text = item.argsPretty,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = palette.textMuted,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
                 }
             }
         }
@@ -1276,7 +1403,7 @@ private fun ChatItemView(
                             onClick = { onCopy(item.text) },
                             modifier = Modifier.size(28.dp),
                         ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Sao chép", tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = strings.copyCd, tint = palette.textMuted, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -1285,20 +1412,26 @@ private fun ChatItemView(
         is ChatItem.SystemNotice -> {
             val bg = if (item.isError) palette.dangerContainer else palette.okContainer
             val fg = if (item.isError) palette.onDangerContainer else palette.onOkContainer
-            val bd = if (item.isError) palette.dangerBorder else palette.okBorder
-            Text(
-                text = item.text,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = fg,
+            val icon = if (item.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircleOutline
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(bg)
-                    .border(1.dp, bd, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Text(
+                    text = item.text,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = fg,
+                )
+            }
         }
+        is ChatItem.ThoughtBlock, is ChatItem.ToolCallItem -> Unit
     }
 }
 
@@ -1310,9 +1443,8 @@ private fun AutocompleteCard(content: @Composable () -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
             .heightIn(max = 220.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(palette.panelSurface)
-            .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.panelSurface),
     ) {
         content()
     }
@@ -1320,7 +1452,7 @@ private fun AutocompleteCard(content: @Composable () -> Unit) {
 
 @Composable
 private fun ToolTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1328,7 +1460,7 @@ private fun ToolTile(
     val palette = GravityTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(palette.panelElevated)
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 6.dp),

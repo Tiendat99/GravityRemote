@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import com.gravity.remote.GravityRemoteApp
+import com.gravity.remote.ui.i18n.AppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +22,11 @@ class AgentMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val initial = ApprovalNotifier.buildMonitorNotification(this, 0, 0)
+        val app = application as? GravityRemoteApp
+        val initialStrings = AppStrings.resolve(
+            app?.coordinator?.settings?.value?.language ?: com.gravity.remote.data.model.AppLanguage.SYSTEM
+        )
+        val initial = ApprovalNotifier.buildMonitorNotification(this, 0, 0, initialStrings)
         val promoted = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
@@ -39,7 +44,7 @@ class AgentMonitorService : Service() {
             return
         }
 
-        val app = application as? GravityRemoteApp ?: return
+        if (app == null) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
 
         serviceScope.launch {
@@ -47,18 +52,20 @@ class AgentMonitorService : Service() {
                 app.coordinator.sessionStates,
                 app.coordinator.pcStates,
                 app.coordinator.pendingApprovals,
-            ) { sessions, pcs, alerts ->
+                app.coordinator.settings,
+            ) { sessions, pcs, alerts, settings ->
                 val activeCount = sessions.values.count {
                     it.wsState == com.gravity.remote.data.remote.WsConnectionState.ONLINE
                 } + pcs.values.count { it.isOnline && it.profile.hasValidToken }
-                activeCount.coerceAtLeast(0) to alerts.size
+                Triple(activeCount.coerceAtLeast(0), alerts.size, settings.language)
             }
                 .distinctUntilChanged()
-                .collect { (activeCount, pendingCount) ->
+                .collect { (activeCount, pendingCount, lang) ->
                 val notif = ApprovalNotifier.buildMonitorNotification(
                     this@AgentMonitorService,
                     activeCount,
                     pendingCount,
+                    AppStrings.resolve(lang),
                 )
                 nm?.notify(ApprovalNotifier.MONITOR_NOTIFICATION_ID, notif)
             }

@@ -7,10 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,14 +26,11 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
 
@@ -67,16 +65,23 @@ fun ProjectManagerSheet(
     onSelectProjectAndClose: (pcId: String, projectId: String) -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val pcStates by coordinator.pcStates.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val desktopProjectsMap by coordinator.desktopProjects.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var selectedPcId by remember(initialPcId, pcStates) {
+    var selectedPcId by remember(initialPcId) {
         mutableStateOf(
             initialPcId?.takeIf { pcStates.containsKey(it) }
                 ?: pcStates.keys.firstOrNull()
         )
+    }
+    LaunchedEffect(pcStates.keys.toList()) {
+        if (selectedPcId == null || !pcStates.containsKey(selectedPcId)) {
+            selectedPcId = initialPcId?.takeIf { pcStates.containsKey(it) }
+                ?: pcStates.keys.firstOrNull()
+        }
     }
     val pcState = selectedPcId?.let { pcStates[it] }
     val desktopProjects = selectedPcId?.let { desktopProjectsMap[it] }.orEmpty()
@@ -111,31 +116,29 @@ fun ProjectManagerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
-                        text = "Quản lý Project Antigravity",
-                        fontSize = 17.sp,
+                        text = strings.projectManagerTitle,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Thêm, sửa, ghim hoặc đồng bộ project từ Antigravity Desktop",
+                        text = strings.projectManagerSub,
                         fontSize = 12.sp,
                         color = palette.textMuted,
                     )
                 }
                 if (pcState != null && pcState.isOnline && pcState.profile.hasValidToken) {
-                    Button(
+                    GravityPrimaryButton(
                         onClick = { showAddDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primaryButtonBg,
-                            contentColor = palette.primaryButtonText,
-                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Thêm", fontSize = 12.5.sp)
+                        Text(strings.addAction, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -170,12 +173,12 @@ fun ProjectManagerSheet(
 
             if (pcState == null || !pcState.isOnline || !pcState.profile.hasValidToken) {
                 Text(
-                    text = "Hãy chọn một Desktop đang Online và đã ghép đôi để quản lý Project.",
+                    text = strings.needOnlinePcForProjects,
                     fontSize = 13.sp,
                     color = palette.onWarnContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(palette.warnContainer)
                         .padding(12.dp),
                 )
@@ -183,9 +186,10 @@ fun ProjectManagerSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Tìm project theo tên hoặc đường dẫn...", fontSize = 13.sp) },
+                    placeholder = { Text(strings.searchProjectPlaceholder, fontSize = 13.sp) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -198,7 +202,7 @@ fun ProjectManagerSheet(
                 }
 
                 Text(
-                    text = "Project trên ${pcState.profile.displayName} (${filteredProjects.size})",
+                    text = strings.projectsOnPc(pcState.profile.displayName, filteredProjects.size),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textSecondary,
@@ -206,7 +210,7 @@ fun ProjectManagerSheet(
 
                 if (filteredProjects.isEmpty()) {
                     Text(
-                        text = "Chưa có project khớp tìm kiếm.",
+                        text = strings.noMatchingProjects,
                         fontSize = 12.5.sp,
                         color = palette.textMuted,
                     )
@@ -217,17 +221,16 @@ fun ProjectManagerSheet(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isSelected) palette.accentSoft else palette.panelElevated)
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) palette.accent else palette.border,
-                                        RoundedCornerShape(14.dp),
-                                    )
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isSelected) palette.accentContainer.copy(alpha = 0.45f) else palette.panelElevated)
+                                    .let { m ->
+                                        if (isSelected) m.border(1.dp, palette.accentBorder, RoundedCornerShape(16.dp))
+                                        else m
+                                    }
                                     .clickable {
                                         onSelectProjectAndClose(pcState.profile.id, proj.id)
                                     }
-                                    .padding(12.dp),
+                                    .padding(13.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
@@ -238,7 +241,7 @@ fun ProjectManagerSheet(
                                     Row(
                                         modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
                                         Icon(
                                             Icons.Outlined.Folder,
@@ -248,14 +251,15 @@ fun ProjectManagerSheet(
                                         )
                                         Text(
                                             text = proj.name,
-                                            fontSize = 14.sp,
+                                            fontSize = 14.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (proj.pinned) {
-                                            SemanticBadge("Ghim", palette.onOkContainer, palette.okContainer)
+                                            SemanticBadge(strings.pinnedBadge, palette.onOkContainer, palette.okContainer)
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -273,7 +277,7 @@ fun ProjectManagerSheet(
                                         ) {
                                             Icon(
                                                 Icons.Outlined.PushPin,
-                                                contentDescription = "Ghim project",
+                                                contentDescription = strings.pinProjectCd,
                                                 tint = if (proj.pinned) palette.accent else palette.textMuted,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -284,7 +288,7 @@ fun ProjectManagerSheet(
                                         ) {
                                             Icon(
                                                 Icons.Outlined.Edit,
-                                                contentDescription = "Sửa project",
+                                                contentDescription = strings.editProjectCd,
                                                 tint = palette.textSecondary,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -295,7 +299,7 @@ fun ProjectManagerSheet(
                                         ) {
                                             Icon(
                                                 Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Xóa project",
+                                                contentDescription = strings.removeProjectCd,
                                                 tint = palette.danger,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -324,11 +328,11 @@ fun ProjectManagerSheet(
                                         )
                                     }
                                     if (proj.source == "desktop") {
-                                        SemanticBadge("Desktop", palette.onInfoContainer, palette.infoContainer)
+                                        SemanticBadge(strings.originDesktop, palette.onInfoContainer, palette.infoContainer)
                                     }
                                     if (proj.active_session_count > 0) {
                                         SemanticBadge(
-                                            "${proj.active_session_count} phiên mở",
+                                            strings.openSessionsCount(proj.active_session_count),
                                             palette.onOkContainer,
                                             palette.okContainer,
                                         )
@@ -339,9 +343,8 @@ fun ProjectManagerSheet(
                     }
                 }
 
-                HorizontalDivider(color = palette.border)
+                HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
 
-                // Discovered Antigravity Desktop Workspaces
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -353,7 +356,7 @@ fun ProjectManagerSheet(
                     ) {
                         Icon(Icons.Outlined.DesktopWindows, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Workspace từ Antigravity Desktop",
+                            text = strings.desktopWorkspacesTitle,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary,
@@ -363,18 +366,15 @@ fun ProjectManagerSheet(
                         onClick = { coordinator.refreshDesktopProjects(pcState.profile.id) },
                         modifier = Modifier.size(30.dp),
                     ) {
-                        Icon(Icons.Outlined.Refresh, "Quét lại Desktop", tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Outlined.Refresh, strings.rescanDesktopCd, tint = palette.accent, modifier = Modifier.size(17.dp))
                     }
                 }
 
                 val notYetManaged = desktopProjects.filter { !it.is_managed }
                 if (notYetManaged.isEmpty()) {
                     Text(
-                        text = if (desktopProjects.isEmpty()) {
-                            "Không có thêm workspace nào chưa đồng bộ từ Antigravity Desktop."
-                        } else {
-                            "Tất cả ${desktopProjects.size} workspace của Antigravity Desktop đã được đồng bộ."
-                        },
+                        text = if (desktopProjects.isEmpty()) strings.noExtraDesktopWorkspaces
+                        else strings.allDesktopWorkspacesSynced(desktopProjects.size),
                         fontSize = 12.sp,
                         color = palette.textMuted,
                     )
@@ -384,19 +384,20 @@ fun ProjectManagerSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(palette.panelElevated)
-                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        text = "${d.name} (${d.conversation_count} hội thoại)",
+                                        text = "${d.name} (${strings.convCountSuffix(d.conversation_count)})",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = d.path,
@@ -407,7 +408,7 @@ fun ProjectManagerSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                OutlinedButton(
+                                GravityTonalButton(
                                     onClick = {
                                         scope.launch {
                                             coordinator.addProject(
@@ -416,15 +417,15 @@ fun ProjectManagerSheet(
                                                 name = d.name,
                                                 source = "desktop",
                                             ).onSuccess {
-                                                coordinator.showToast("Đã nhập project ${it.name}")
+                                                coordinator.showToast(strings.importedProjectToast(it.name))
                                             }.onFailure {
-                                                coordinator.showToast(it.message ?: "Lỗi nhập project")
+                                                coordinator.showToast(it.message ?: strings.importProjectError)
                                             }
                                         }
                                     },
-                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text("+ Nhập", fontSize = 12.sp, color = palette.accent)
+                                    Text("+ ${strings.importAction}", fontSize = 12.sp, color = palette.accent, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -449,7 +450,7 @@ fun ProjectManagerSheet(
                 )
                 if (res.isSuccess) {
                     showAddDialog = false
-                    coordinator.showToast("Đã thêm project ${res.getOrNull()?.name}")
+                    coordinator.showToast(strings.addedProjectToast(res.getOrNull()?.name.orEmpty()))
                 }
                 res.exceptionOrNull()?.message
             },
@@ -473,7 +474,7 @@ fun ProjectManagerSheet(
                     )
                     if (res.isSuccess) {
                         editingProject = null
-                        coordinator.showToast("Đã cập nhật ${res.getOrNull()?.name}")
+                        coordinator.showToast(strings.updatedProjectToast(res.getOrNull()?.name.orEmpty()))
                     }
                     res.exceptionOrNull()?.message
                 },
@@ -486,36 +487,32 @@ fun ProjectManagerSheet(
             AlertDialog(
                 onDismissRequest = { deletingProject = null },
                 containerColor = palette.panelSurface,
-                title = { Text("Gỡ project '${proj.name}'?", color = palette.textPrimary, fontSize = 16.sp) },
+                title = { Text(strings.removeProjectConfirmTitle(proj.name), color = palette.textPrimary, fontSize = 16.sp) },
                 text = {
                     Text(
-                        "Thao tác này chỉ gỡ project khỏi danh sách quản lý của Gravity Remote trên ${pcState.profile.displayName}, không xóa tệp trên ổ đĩa PC.",
+                        strings.removeProjectConfirmBody(pcState.profile.displayName),
                         fontSize = 13.sp,
                         color = palette.textSecondary,
                     )
                 },
                 confirmButton = {
-                    Button(
+                    GravityDangerButton(
                         onClick = {
                             val target = proj
                             deletingProject = null
                             scope.launch {
                                 coordinator.deleteProject(pcState.profile.id, target.id)
-                                    .onSuccess { coordinator.showToast("Đã gỡ ${target.name}") }
-                                    .onFailure { coordinator.showToast(it.message ?: "Lỗi gỡ project") }
+                                    .onSuccess { coordinator.showToast(strings.removedProjectToast(target.name)) }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.removeProjectError) }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.danger,
-                            contentColor = androidx.compose.ui.graphics.Color.White,
-                        ),
                     ) {
-                        Text("Gỡ")
+                        Text(strings.removeAction, maxLines = 1, softWrap = false)
                     }
                 },
                 dismissButton = {
-                    OutlinedButton(onClick = { deletingProject = null }) {
-                        Text("Hủy", color = palette.textPrimary)
+                    GravityOutlinedButton(onClick = { deletingProject = null }) {
+                        Text(strings.cancelAction, maxLines = 1, softWrap = false)
                     }
                 },
             )
@@ -530,6 +527,7 @@ private fun AddProjectDialog(
     onAdd: suspend (path: String, name: String?, createDir: Boolean, initGit: Boolean) -> String?,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var path by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var createDir by remember { mutableStateOf(false) }
@@ -541,22 +539,24 @@ private fun AddProjectDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = palette.panelSurface,
-        title = { Text("Thêm Project trên $pcName", fontSize = 16.sp, color = palette.textPrimary) },
+        title = { Text(strings.addProjectDialogTitle(pcName), fontSize = 16.sp, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = path,
                     onValueChange = { path = it },
-                    label = { Text("Đường dẫn thư mục trên PC") },
+                    label = { Text(strings.folderPathLabel) },
                     placeholder = { Text("E:\\Projects\\MyApp") },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Tên hiển thị (tùy chọn)") },
+                    label = { Text(strings.aliasOptionalLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -564,7 +564,7 @@ private fun AddProjectDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Tạo thư mục nếu chưa có", fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                    Text(strings.createFolderIfMissing, fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
                     GravitySwitch(checked = createDir, onCheckedChange = { createDir = it })
                 }
                 Row(
@@ -572,7 +572,7 @@ private fun AddProjectDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Khởi tạo Git (git init)", fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                    Text(strings.initGitRepo, fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
                     GravitySwitch(checked = initGit, onCheckedChange = { initGit = it })
                 }
                 err?.let {
@@ -590,7 +590,7 @@ private fun AddProjectDialog(
             }
         },
         confirmButton = {
-            Button(
+            GravityPrimaryButton(
                 enabled = !busy && path.isNotBlank(),
                 onClick = {
                     busy = true
@@ -601,17 +601,13 @@ private fun AddProjectDialog(
                         if (msg != null) err = msg
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryButtonBg,
-                    contentColor = palette.primaryButtonText,
-                ),
             ) {
-                Text(if (busy) "Đang lưu..." else "Thêm Project")
+                Text(if (busy) strings.savingLabel else strings.addProjectAction, maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            OutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text("Hủy", color = palette.textPrimary)
+            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
+                Text(strings.cancelAction, maxLines = 1, softWrap = false)
             }
         },
     )
@@ -625,6 +621,7 @@ private fun EditProjectDialog(
     onSave: suspend (name: String, path: String, defaultModel: String, defaultMode: String) -> String?,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var name by remember { mutableStateOf(project.name) }
     var path by remember { mutableStateOf(project.path) }
     var defaultModel by remember { mutableStateOf(project.default_model.orEmpty()) }
@@ -636,7 +633,7 @@ private fun EditProjectDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = palette.panelSurface,
-        title = { Text("Sửa Project", fontSize = 16.sp, color = palette.textPrimary) },
+        title = { Text(strings.editProjectDialogTitle, fontSize = 16.sp, color = palette.textPrimary) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -645,57 +642,57 @@ private fun EditProjectDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Tên hiển thị") },
+                    label = { Text(strings.displayNameLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = path,
                     onValueChange = { path = it },
-                    label = { Text("Đường dẫn trên PC") },
+                    label = { Text(strings.pcPathLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("Mode mặc định cho Project", fontSize = 12.sp, color = palette.textMuted)
+                Text(strings.defaultModeForProject, fontSize = 12.sp, color = palette.textMuted)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val modes = listOf("" to "Theo chung") + AgentMode.entries.map { it.cliValue to it.shortLabel }
+                    val modes = listOf("" to strings.followGlobalDefault) + AgentMode.entries.map { it.cliValue to strings.modeShortLabel(it) }
                     modes.forEach { (cliVal, label) ->
                         val sel = defaultMode == cliVal
                         Text(
                             text = label,
                             fontSize = 12.sp,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (sel) palette.onInfoContainer else palette.textPrimary,
+                            color = if (sel) palette.onAccentContainer else palette.textPrimary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(if (sel) palette.infoContainer else palette.panelElevated)
-                                .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(99.dp))
+                                .background(if (sel) palette.accentContainer else palette.panelElevated)
                                 .clickable { defaultMode = cliVal }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
                 }
                 if (models.isNotEmpty()) {
-                    Text("Model mặc định cho Project", fontSize = 12.sp, color = palette.textMuted)
+                    Text(strings.defaultModelForProject, fontSize = 12.sp, color = palette.textMuted)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val list = listOf("" to "Theo chung") + models
+                        val list = listOf("" to strings.followGlobalDefault) + models
                         list.forEach { (id, label) ->
                             val sel = defaultModel == id
                             Text(
                                 text = label,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (sel) palette.onInfoContainer else palette.textPrimary,
+                                color = if (sel) palette.onAccentContainer else palette.textPrimary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(99.dp))
-                                    .background(if (sel) palette.infoContainer else palette.panelElevated)
-                                    .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(99.dp))
+                                    .background(if (sel) palette.accentContainer else palette.panelElevated)
                                     .clickable { defaultModel = id }
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
@@ -717,7 +714,7 @@ private fun EditProjectDialog(
             }
         },
         confirmButton = {
-            Button(
+            GravityPrimaryButton(
                 enabled = !busy && name.isNotBlank() && path.isNotBlank(),
                 onClick = {
                     busy = true
@@ -728,17 +725,13 @@ private fun EditProjectDialog(
                         if (msg != null) err = msg
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryButtonBg,
-                    contentColor = palette.primaryButtonText,
-                ),
             ) {
-                Text(if (busy) "Đang lưu..." else "Lưu")
+                Text(if (busy) strings.savingLabel else strings.saveAction, maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            OutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text("Hủy", color = palette.textPrimary)
+            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
+                Text(strings.cancelAction, maxLines = 1, softWrap = false)
             }
         },
     )

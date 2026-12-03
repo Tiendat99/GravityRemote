@@ -22,9 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,6 +48,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,6 +59,7 @@ fun QrScannerDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val context = LocalContext.current
     var hasPermission by remember {
         mutableStateOf(
@@ -82,20 +81,19 @@ fun QrScannerDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(palette.panelSurface)
-                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
-                .padding(18.dp),
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Quét mã QR từ PC",
-                fontSize = 17.sp,
+                text = strings.qrTitle,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
             )
             Text(
-                text = "Hướng camera vào mã QR trong cửa sổ Gravity Remote Setup trên PC.",
+                text = strings.qrSubtitle,
                 fontSize = 13.sp,
                 color = palette.textSecondary,
             )
@@ -105,7 +103,7 @@ fun QrScannerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(260.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -113,38 +111,32 @@ fun QrScannerDialog(
                     Box(
                         modifier = Modifier
                             .size(185.dp)
-                            .border(2.dp, palette.accent, RoundedCornerShape(16.dp)),
+                            .border(2.dp, palette.accent, RoundedCornerShape(18.dp)),
                     )
                 }
             } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.panelElevated)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Cần quyền Camera để quét mã QR ghép đôi nhanh.",
+                        text = strings.qrNeedCamera,
                         fontSize = 13.sp,
                         color = palette.textPrimary,
                     )
-                    Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primaryButtonBg,
-                            contentColor = palette.primaryButtonText,
-                        ),
-                    ) {
-                        Text("Cấp quyền Camera")
+                    GravityPrimaryButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                        Text(strings.qrGrantCamera, maxLines = 1, softWrap = false)
                     }
                 }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OutlinedButton(onClick = onDismiss) {
-                    Text("Đóng", color = palette.textPrimary)
+                GravityOutlinedButton(onClick = onDismiss) {
+                    Text(strings.closeAction, maxLines = 1, softWrap = false)
                 }
             }
         }

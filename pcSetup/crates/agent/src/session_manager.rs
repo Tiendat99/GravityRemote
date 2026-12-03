@@ -445,11 +445,19 @@ impl SessionManager {
 
     pub fn cached_conversation_counts(&self) -> HashMap<String, usize> {
         let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
         for s in self.list_sessions() {
+            if let Some(ref acp_id) = s.acp_session_id {
+                seen_ids.insert(acp_id.clone());
+            }
+            seen_ids.insert(s.id.clone());
             *counts.entry(s.project_id).or_insert(0) += 1;
         }
         if let Some((_, ref cached)) = *self.conversations_cache.lock().unwrap() {
             for c in cached {
+                if seen_ids.contains(&c.session_id) {
+                    continue;
+                }
                 if !c.cwd.trim().is_empty() {
                     let norm = normalize_windows_path_str(&c.cwd);
                     let pid = project_id_for_path(Path::new(&norm));
@@ -1267,6 +1275,12 @@ struct PendingPrompt {
     client_msg_id: Option<String>,
 }
 
+struct PendingConfigBatch {
+    remaining: usize,
+    first_err: Option<String>,
+    reply: Option<oneshot::Sender<Result<(), String>>>,
+}
+
 #[derive(Default)]
 struct HistoryAccumulator {
     events: Vec<Value>,
@@ -1427,7 +1441,7 @@ async fn run_acp_session_loop(
     let mut new_or_load_req_id: Option<u64> = None;
     let mut active_prompt_req_id: Option<u64> = None;
     let mut pending_prompt_queue: VecDeque<PendingPrompt> = VecDeque::new();
-    let mut pending_config_reqs: HashMap<u64, oneshot::Sender<Result<(), String>>> = HashMap::new();
+    let mut pending_config_reqs: HashMap<u64, Arc<Mutex<PendingConfigBatch>>> = HashMap::new();
     let mut replaying_history = false;
     let mut history_acc = HistoryAccumulator::default();
     let mut req_seq: u64 = 1;
@@ -1468,14 +1482,14 @@ async fn run_acp_session_loop(
                         inner.persist_meta();
 
                         if let Some(ref sid) = acp_session_id {
-                            let mut last_req_id: Option<u64> = None;
+                            let mut sent_rids: Vec<u64> = Vec::new();
                             let mut err_msg: Option<String> = None;
                             if let Some(ref m) = desired_model {
                                 match proc.send_request("session/set_model", json!({
                                     "sessionId": sid,
                                     "modelId": m,
                                 })).await {
-                                    Ok(rid) => last_req_id = Some(rid),
+                                    Ok(rid) => sent_rids.push(rid),
                                     Err(e) => err_msg = Some(e),
                                 }
                             }
@@ -1485,15 +1499,22 @@ async fn run_acp_session_loop(
                                         "sessionId": sid,
                                         "modeId": md,
                                     })).await {
-                                        Ok(rid) => last_req_id = Some(rid),
+                                        Ok(rid) => sent_rids.push(rid),
                                         Err(e) => err_msg = Some(e),
                                     }
                                 }
                             }
                             if let Some(e) = err_msg {
                                 let _ = reply.send(Err(e));
-                            } else if let Some(rid) = last_req_id {
-                                pending_config_reqs.insert(rid, reply);
+                            } else if !sent_rids.is_empty() {
+                                let batch = Arc::new(Mutex::new(PendingConfigBatch {
+                                    remaining: sent_rids.len(),
+                                    first_err: None,
+                                    reply: Some(reply),
+                                }));
+                                for rid in sent_rids {
+                                    pending_config_reqs.insert(rid, Arc::clone(&batch));
+                                }
                             } else {
                                 let _ = reply.send(Ok(()));
                             }
@@ -1633,19 +1654,30 @@ async fn run_acp_session_loop(
                                 inner.set_status("idle");
                             }
                         } else if let Some(rid) = id_num {
-                            if let Some(tx) = pending_config_reqs.remove(&rid) {
+                            if let Some(batch) = pending_config_reqs.remove(&rid) {
+                                let mut guard = batch.lock().unwrap();
+                                guard.remaining = guard.remaining.saturating_sub(1);
                                 if let Some(err) = error {
-                                    let _ = tx.send(Err(err.to_string()));
-                                } else {
-                                    let model_now = inner.model.lock().unwrap().clone();
-                                    let mode_now = inner.mode.lock().unwrap().clone();
-                                    inner.emit(json!({
-                                        "type": "session_config_updated",
-                                        "model": model_now,
-                                        "mode": mode_now,
-                                    }));
-                                    inner.set_status(if active_prompt_req_id.is_some() { "running" } else { "idle" });
-                                    let _ = tx.send(Ok(()));
+                                    if guard.first_err.is_none() {
+                                        guard.first_err = Some(err.to_string());
+                                    }
+                                }
+                                if guard.remaining == 0 {
+                                    if let Some(tx) = guard.reply.take() {
+                                        if let Some(err_msg) = guard.first_err.take() {
+                                            let _ = tx.send(Err(err_msg));
+                                        } else {
+                                            let model_now = inner.model.lock().unwrap().clone();
+                                            let mode_now = inner.mode.lock().unwrap().clone();
+                                            inner.emit(json!({
+                                                "type": "session_config_updated",
+                                                "model": model_now,
+                                                "mode": mode_now,
+                                            }));
+                                            inner.set_status(if active_prompt_req_id.is_some() { "running" } else { "idle" });
+                                            let _ = tx.send(Ok(()));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1672,7 +1704,7 @@ async fn run_acp_session_loop(
                             let detail = serde_json::to_string_pretty(&params).unwrap_or_default();
                             let options = params.get("options").cloned().unwrap_or_else(|| json!([]));
 
-                            let (tx, rx) = oneshot::channel::<String>();
+                            let (tx, mut rx) = oneshot::channel::<String>();
                             let snap = inner.emit(json!({
                                 "type": "approval_required",
                                 "request_id": req_id,
@@ -1687,15 +1719,45 @@ async fn run_acp_session_loop(
                                 tx,
                             });
 
-                            let decision = match tokio::time::timeout(
-                                Duration::from_secs(approval_timeout_secs),
-                                rx,
-                            )
-                            .await
-                            {
-                                Ok(Ok(d)) => d,
-                                _ => "deny".to_string(),
-                            };
+                            let deadline = tokio::time::Instant::now() + Duration::from_secs(approval_timeout_secs);
+                            let mut decision = "deny".to_string();
+                            loop {
+                                tokio::select! {
+                                    res = &mut rx => {
+                                        if let Ok(d) = res {
+                                            decision = d;
+                                        }
+                                        break;
+                                    }
+                                    _ = tokio::time::sleep_until(deadline) => {
+                                        decision = "deny".to_string();
+                                        break;
+                                    }
+                                    Some(cmd) = cmd_rx.recv() => {
+                                        match cmd {
+                                            SessionCommand::Prompt { text, images, client_msg_id } => {
+                                                pending_prompt_queue.push_back(PendingPrompt { text, images, client_msg_id });
+                                            }
+                                            SessionCommand::SetConfig { reply, .. } => {
+                                                let _ = reply.send(Err("Cannot change config while waiting for approval".to_string()));
+                                            }
+                                            SessionCommand::Cancel => {
+                                                if let Some(ref sid) = acp_session_id {
+                                                    let _ = proc.send_notification("session/cancel", json!({ "sessionId": sid })).await;
+                                                }
+                                                inner.set_status("cancelling");
+                                                decision = "deny".to_string();
+                                                break;
+                                            }
+                                            SessionCommand::Close => {
+                                                closed_explicitly = true;
+                                                decision = "deny".to_string();
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             *inner.pending_approval.lock().unwrap() = None;
 
                             let outcome = map_decision_to_acp_outcome(&decision, &options);
@@ -1705,6 +1767,10 @@ async fn run_acp_session_loop(
                                 "request_id": req_id,
                                 "decision": decision,
                             }));
+                            if closed_explicitly {
+                                proc.terminate().await;
+                                break;
+                            }
                         }
                     }
                     AcpIncoming::Exited(code) => {
@@ -1722,8 +1788,12 @@ async fn run_acp_session_loop(
         }
     }
 
-    for (_, tx) in pending_config_reqs.drain() {
-        let _ = tx.send(Err("ACP session ended".to_string()));
+    for (_, batch) in pending_config_reqs.drain() {
+        if let Ok(mut guard) = batch.lock() {
+            if let Some(tx) = guard.reply.take() {
+                let _ = tx.send(Err("ACP session ended".to_string()));
+            }
+        }
     }
     proc.terminate().await;
     inner.live_loop_running.store(false, Ordering::SeqCst);

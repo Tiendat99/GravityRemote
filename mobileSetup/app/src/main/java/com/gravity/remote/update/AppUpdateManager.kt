@@ -36,7 +36,10 @@ class AppUpdateManager(
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val allowLocalhostHttp: Boolean = false,
     private val minApkSizeBytes: Long = 100 * 1024L,
+    private val isVietnameseProvider: () -> Boolean = { java.util.Locale.getDefault().language.equals("vi", ignoreCase = true) },
 ) {
+    private fun vi(): Boolean = isVietnameseProvider()
+    private fun tr(viText: String, enText: String): String = if (vi()) viText else enText
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json {
         ignoreUnknownKeys = true
@@ -59,7 +62,7 @@ class AppUpdateManager(
     suspend fun runCheckForUpdates(): AppUpdateState = withContext(Dispatchers.IO) {
         val latestUrl = "${apiBaseUrl.trimEnd('/')}/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         if (!isAllowedUrl(latestUrl, allowLocalhostHttp)) {
-            return@withContext AppUpdateState.Error("URL kiểm tra cập nhật phải dùng HTTPS.")
+            return@withContext AppUpdateState.Error(tr("URL kiểm tra cập nhật phải dùng HTTPS.", "Update URL must use HTTPS."))
         }
 
         val req = Request.Builder()
@@ -88,25 +91,31 @@ class AppUpdateManager(
                             apkDownloadUrl = null,
                             apkSizeBytes = 0L,
                             expectedSha256 = null,
-                            message = "Chưa có bản Release nào được phát hành trên GitHub.",
+                            message = tr("Chưa có bản Release nào được phát hành trên GitHub.", "No GitHub releases published yet."),
                         )
                     )
                 }
                 if (resp.code == 403 || resp.code == 429) {
                     return@withContext AppUpdateState.Error(
-                        "GitHub API tạm giới hạn tốc độ truy vấn (HTTP ${resp.code}). Vui lòng thử lại sau."
+                        tr(
+                            "GitHub API tạm giới hạn tốc độ truy vấn (HTTP ${resp.code}). Vui lòng thử lại sau.",
+                            "GitHub API rate limit reached (HTTP ${resp.code}). Please try again later.",
+                        )
                     )
                 }
                 if (!resp.isSuccessful) {
-                    return@withContext AppUpdateState.Error("Lỗi GitHub API HTTP ${resp.code}")
+                    return@withContext AppUpdateState.Error(tr("Lỗi GitHub API HTTP ${resp.code}", "GitHub API error HTTP ${resp.code}"))
                 }
                 runCatching { json.decodeFromString<GitHubReleaseDto>(raw) }.getOrElse {
-                    return@withContext AppUpdateState.Error("Dữ liệu Release từ GitHub không hợp lệ.")
+                    return@withContext AppUpdateState.Error(tr("Dữ liệu Release từ GitHub không hợp lệ.", "Invalid GitHub release payload."))
                 }
             }
         } catch (e: Exception) {
             return@withContext AppUpdateState.Error(
-                "Không thể kết nối GitHub: ${e.message ?: "Lỗi mạng"}"
+                tr(
+                    "Không thể kết nối GitHub: ${e.message ?: "Lỗi mạng"}",
+                    "Cannot reach GitHub: ${e.message ?: "Network error"}",
+                )
             )
         }
 
@@ -133,11 +142,11 @@ class AppUpdateManager(
         val releaseUrl = release.html_url?.takeIf { it.isNotBlank() } ?: GITHUB_RELEASES_PAGE
         val msg = when {
             isNewer && apkAsset != null ->
-                "Đã có phiên bản mới v$latestNorm (hiện tại v$curNorm)."
+                tr("Đã có phiên bản mới v$latestNorm (hiện tại v$curNorm).", "New version v$latestNorm available (current v$curNorm).")
             isNewer ->
-                "Có bản phát hành mới v$latestNorm, nhưng chưa có tệp .apk đính kèm."
+                tr("Có bản phát hành mới v$latestNorm, nhưng chưa có tệp .apk đính kèm.", "New release v$latestNorm found, but no .apk asset is attached.")
             else ->
-                "Bạn đang sử dụng phiên bản mới nhất (v$curNorm)."
+                tr("Bạn đang sử dụng phiên bản mới nhất (v$curNorm).", "You are on the latest version (v$curNorm).")
         }
 
         val info = AppUpdateInfo(
@@ -171,9 +180,9 @@ class AppUpdateManager(
 
     suspend fun downloadApkUpdate(info: AppUpdateInfo): AppUpdateState = withContext(Dispatchers.IO) {
         val url = info.apkDownloadUrl
-            ?: return@withContext AppUpdateState.Error("Bản phát hành không có tệp APK để tải.", info)
+            ?: return@withContext AppUpdateState.Error(tr("Bản phát hành không có tệp APK để tải.", "Release has no APK file."), info)
         if (!isAllowedUrl(url, allowLocalhostHttp)) {
-            return@withContext AppUpdateState.Error("URL tải APK phải sử dụng HTTPS.", info)
+            return@withContext AppUpdateState.Error(tr("URL tải APK phải sử dụng HTTPS.", "APK download URL must use HTTPS."), info)
         }
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -194,10 +203,10 @@ class AppUpdateManager(
             _state.value = AppUpdateState.Downloading(info, 0L, info.apkSizeBytes)
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext AppUpdateState.Error("Tải APK thất bại (HTTP ${resp.code}).", info)
+                    return@withContext AppUpdateState.Error(tr("Tải APK thất bại (HTTP ${resp.code}).", "APK download failed (HTTP ${resp.code})."), info)
                 }
                 val body = resp.body
-                    ?: return@withContext AppUpdateState.Error("Nội dung APK trả về rỗng.", info)
+                    ?: return@withContext AppUpdateState.Error(tr("Nội dung APK trả về rỗng.", "Empty APK response body."), info)
                 val total = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 val buf = ByteArray(32 * 1024)
@@ -224,7 +233,7 @@ class AppUpdateManager(
                 if (partFile.length() < minApkSizeBytes) {
                     partFile.delete()
                     return@withContext AppUpdateState.Error(
-                        "Tệp APK tải về quá nhỏ (${partFile.length()} bytes).",
+                        tr("Tệp APK tải về quá nhỏ (${partFile.length()} bytes).", "Downloaded APK is too small (${partFile.length()} bytes)."),
                         info,
                     )
                 }
@@ -232,7 +241,7 @@ class AppUpdateManager(
                 if (!hasZipMagicHeader(partFile)) {
                     partFile.delete()
                     return@withContext AppUpdateState.Error(
-                        "Tệp tải về không phải gói APK/ZIP hợp lệ.",
+                        tr("Tệp tải về không phải gói APK/ZIP hợp lệ.", "Downloaded file is not a valid APK/ZIP archive."),
                         info,
                     )
                 }
@@ -243,7 +252,7 @@ class AppUpdateManager(
                 ) {
                     partFile.delete()
                     return@withContext AppUpdateState.Error(
-                        "Sai mã kiểm tra SHA-256! Tệp tải về đã bị xóa để đảm bảo an toàn.",
+                        tr("Sai mã kiểm tra SHA-256! Tệp tải về đã bị xóa để đảm bảo an toàn.", "SHA-256 mismatch! Downloaded file was removed for safety."),
                         info,
                     )
                 }
@@ -263,7 +272,7 @@ class AppUpdateManager(
         } catch (e: Exception) {
             partFile.delete()
             return@withContext AppUpdateState.Error(
-                "Lỗi tải APK: ${e.message ?: "Không xác định"}",
+                tr("Lỗi tải APK: ${e.message ?: "Không xác định"}", "APK download error: ${e.message ?: "Unknown"}"),
                 info,
             )
         }
@@ -303,7 +312,7 @@ class AppUpdateManager(
         }
         val file = File(path)
         if (!file.isFile) {
-            _state.value = AppUpdateState.Error("Tệp APK đã bị xóa khỏi cache. Hãy tải lại.", info)
+            _state.value = AppUpdateState.Error(tr("Tệp APK đã bị xóa khỏi cache. Hãy tải lại.", "Cached APK file was removed. Please download again."), info)
             return
         }
         if (canRequestPackageInstalls()) {
@@ -324,7 +333,7 @@ class AppUpdateManager(
                 else -> null
             }
             _state.value = AppUpdateState.Error(
-                "Không mở được trình cài đặt APK: ${err.message ?: "Unknown"}",
+                tr("Không mở được trình cài đặt APK: ${err.message ?: "Không rõ"}", "Cannot open APK installer: ${err.message ?: "Unknown"}"),
                 prevInfo,
             )
             false
@@ -345,7 +354,10 @@ class AppUpdateManager(
         }.getOrNull() ?: return null
 
         if (info.packageName != context.packageName) {
-            return "APK tải về có package '${info.packageName}', không khớp '${context.packageName}'."
+            return tr(
+                "APK tải về có mã gói '${info.packageName}', không khớp '${context.packageName}'.",
+                "Downloaded APK package '${info.packageName}' does not match '${context.packageName}'.",
+            )
         }
         return null
     }

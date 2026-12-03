@@ -19,6 +19,7 @@ use gravity_remote_core::config::{
     remove_managed_project, save_config, BridgeConfig,
 };
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
+use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater::{self, UpdateCheckResult};
@@ -45,6 +46,7 @@ enum UiEvent {
 #[derive(Default)]
 struct GuiSessionState {
     tests: Mutex<Vec<gravity_remote_core::CheckItem>>,
+    checks: Mutex<Vec<gravity_remote_core::CheckItem>>,
     latest_update: Mutex<Option<UpdateCheckResult>>,
     launch_opts: LaunchOptions,
     auto_upgrade_notice: Mutex<Option<String>>,
@@ -57,9 +59,9 @@ pub fn run_gui(launch_opts: LaunchOptions) -> Result<(), String> {
 
     let win_icon = Icon::from_rgba(WINDOW_ICON_RGBA.to_vec(), 32, 32).ok();
     let window = WindowBuilder::new()
-        .with_title(format!("Gravity Remote Setup v{}", APP_VERSION))
-        .with_inner_size(LogicalSize::new(1020.0, 680.0))
-        .with_min_inner_size(LogicalSize::new(820.0, 560.0))
+        .with_title(format!("Gravity Remote v{}", APP_VERSION))
+        .with_inner_size(LogicalSize::new(980.0, 680.0))
+        .with_min_inner_size(LogicalSize::new(800.0, 560.0))
         .with_window_icon(win_icon)
         .build(&event_loop)
         .map_err(|e| format!("Failed creating window: {}", e))?;
@@ -117,18 +119,25 @@ fn push_full_state(
     proxy: &EventLoopProxy<UiEvent>,
     cfg: &BridgeConfig,
     session_state: &Arc<GuiSessionState>,
+    include_full_checks: bool,
 ) {
-    let pre = diagnostics::run_preflight_checks(cfg);
-    let primary_url = pre
+    let readiness = diagnostics::compute_setup_readiness(cfg);
+    if include_full_checks {
+        let pre = diagnostics::run_preflight_checks(cfg);
+        *session_state.checks.lock().unwrap() = pre.checks;
+    }
+
+    let primary_url = readiness
         .lan_urls
         .first()
-        .or_else(|| pre.tailscale_urls.first())
+        .or_else(|| readiness.tailscale_urls.first())
         .cloned()
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
-    let ts_url = pre.tailscale_urls.first().map(String::as_str);
+    let ts_url = readiness.tailscale_urls.first().map(String::as_str);
     let qr_svg = network::generate_pairing_qr_svg_with_ts(&primary_url, &cfg.pairing_pin, ts_url).ok();
     let qr_ts_svg = ts_url.and_then(|u| network::generate_pairing_qr_svg(u, &cfg.pairing_pin).ok());
     let tests = session_state.tests.lock().unwrap().clone();
+    let checks = session_state.checks.lock().unwrap().clone();
     let auto_upgrade_notice = session_state.auto_upgrade_notice.lock().unwrap().clone();
     let projects = discover_projects_with_config(cfg);
 
@@ -141,15 +150,16 @@ fn push_full_state(
             "open_updates": session_state.launch_opts.open_updates,
             "auto_upgrade_notice": auto_upgrade_notice,
             "config": cfg,
+            "readiness": readiness,
             "projects": projects,
-            "checks": pre.checks,
+            "checks": checks,
             "tests": tests,
             "qr_svg": qr_svg,
             "qr_ts_svg": qr_ts_svg,
-            "lan_urls": pre.lan_urls,
-            "tailscale_urls": pre.tailscale_urls,
-            "agent_running": pre.agent_running,
-            "install_dir": pre.install_dir,
+            "lan_urls": readiness.lan_urls,
+            "tailscale_urls": readiness.tailscale_urls,
+            "agent_running": readiness.agent_running,
+            "install_dir": readiness.install_dir,
         }),
     );
 }
@@ -184,6 +194,9 @@ fn merge_config_from_ipc(val: &Value) -> BridgeConfig {
     if let Some(keep_awake) = val.get("keep_awake").and_then(|v| v.as_bool()) {
         cfg.keep_awake = keep_awake;
     }
+    if let Some(lang) = val.get("language").and_then(|v| v.as_str()) {
+        cfg.language = Lang::from_code(lang).as_code().to_string();
+    }
     cfg
 }
 
@@ -210,82 +223,134 @@ fn handle_ipc_message(
             };
 
             if should_check_startup_upgrade {
+                let cfg_cur = load_or_default_config();
+                let lang = Lang::from_code(&cfg_cur.language);
                 if let Some(ref prev) = session_state.launch_opts.upgraded_from {
                     updater::cleanup_old_updates(None);
                     let note = if prev.is_empty() || prev == "unknown" {
-                        format!(
-                            "Đã tự động cập nhật toàn bộ Listener, dịch vụ và Setup lên v{}!",
-                            APP_VERSION
-                        )
+                        match lang {
+                            Lang::Vi => format!("Đã tự động cập nhật dịch vụ lên v{}!", APP_VERSION),
+                            Lang::En => format!("Automatically updated background service to v{}!", APP_VERSION),
+                        }
                     } else {
-                        format!(
-                            "Đã tự động cập nhật toàn bộ Listener, dịch vụ và Setup từ v{} lên v{}!",
-                            prev, APP_VERSION
-                        )
+                        match lang {
+                            Lang::Vi => format!("Đã tự động cập nhật từ v{} lên v{}!", prev, APP_VERSION),
+                            Lang::En => format!("Automatically updated from v{} to v{}!", prev, APP_VERSION),
+                        }
                     };
                     *session_state.auto_upgrade_notice.lock().unwrap() = Some(note.clone());
                     push_log(proxy, &note);
                 } else if let Some(prev_ver) = installer::should_auto_upgrade_on_launch() {
                     push_log(
                         proxy,
-                        &format!(
-                            "--- Phát hiện bản Gravity Remote cũ (v{}). Đang tự động nâng cấp toàn bộ Listener & Dịch vụ lên v{} ---",
-                            prev_ver, APP_VERSION
-                        ),
+                        &match lang {
+                            Lang::Vi => format!("Phát hiện bản cũ (v{}) — đang tự nâng cấp lên v{}...", prev_ver, APP_VERSION),
+                            Lang::En => format!("Detected older version (v{}) — upgrading to v{}...", prev_ver, APP_VERSION),
+                        },
                     );
                     match installer::perform_auto_upgrade(None, |line| push_log(proxy, line)) {
                         Ok(_) => {
-                            let note = format!(
-                                "Phát hiện bản cài đặt cũ v{} — đã tự động cập nhật toàn bộ Listener, Task Scheduler và dịch vụ đang chạy lên v{}!",
-                                prev_ver, APP_VERSION
-                            );
+                            let note = match lang {
+                                Lang::Vi => format!("Đã nâng cấp tự động từ v{} lên v{}!", prev_ver, APP_VERSION),
+                                Lang::En => format!("Upgraded automatically from v{} to v{}!", prev_ver, APP_VERSION),
+                            };
                             *session_state.auto_upgrade_notice.lock().unwrap() = Some(note);
-                            push_log(proxy, "=== Tự động nâng cấp hoàn tất! ===");
                         }
                         Err(e) => {
-                            push_log(proxy, &format!("[LỖI TỰ ĐỘNG NÂNG CẤP] {}", e));
+                            push_log(proxy, &format!("[ERROR] {}", e));
                         }
                     }
                 }
             }
 
             let cfg = load_or_default_config();
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
+        }
+        "set_language" => {
+            let mut cfg = load_or_default_config();
+            let raw_lang = val.get("language").and_then(|v| v.as_str()).unwrap_or("vi");
+            cfg.language = Lang::from_code(raw_lang).as_code().to_string();
+            let _ = save_config(&cfg);
+            let had_checks = !session_state.checks.lock().unwrap().is_empty();
+            push_full_state(proxy, &cfg, session_state, had_checks);
         }
         "run_checks" => {
             let cfg = load_or_default_config();
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, true);
+        }
+        "one_click_setup" => {
+            let cfg = merge_config_from_ipc(&val);
+            let lang = Lang::from_code(&cfg.language);
+            push_log(
+                proxy,
+                lang.tr("--- Bắt đầu thiết lập tự động ---", "--- Starting One-Click Setup ---"),
+            );
+            match installer::perform_one_click_setup(
+                cfg.clone(),
+                lang,
+                |line| push_log(proxy, line),
+                |step| {
+                    push_event(proxy, json!({ "type": "setup_step", "step": step }));
+                },
+            ) {
+                Ok(updated_cfg) => {
+                    push_log(
+                        proxy,
+                        lang.tr("=== Thiết lập hoàn tất! ===", "=== Setup completed! ==="),
+                    );
+                    push_event(proxy, json!({ "type": "setup_finished", "ok": true }));
+                    push_full_state(proxy, &updated_cfg, session_state, false);
+                }
+                Err(e) => {
+                    push_log(proxy, &format!("[ERROR] {}", e));
+                    push_event(proxy, json!({ "type": "setup_finished", "ok": false, "error": e }));
+                    push_full_state(proxy, &cfg, session_state, false);
+                }
+            }
         }
         "install_all" => {
             let cfg = merge_config_from_ipc(&val);
-            push_log(proxy, "--- Bắt đầu cài đặt Gravity Remote ---");
+            let lang = Lang::from_code(&cfg.language);
+            push_log(proxy, lang.tr("--- Lưu cấu hình & cài đặt ---", "--- Saving config & installing ---"));
             match installer::perform_install(cfg.clone(), |line| push_log(proxy, line)) {
-                Ok(()) => push_log(proxy, "=== Cài đặt thành công! ==="),
-                Err(e) => push_log(proxy, &format!("[LỖI] {}", e)),
+                Ok(()) => push_log(proxy, lang.tr("=== Cài đặt thành công! ===", "=== Installation succeeded! ===")),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "install_agy" => {
-            push_log(proxy, "Đang cài / cập nhật Antigravity CLI (`agy`)...");
-            match agy::install_agy_cli() {
-                Ok(path) => push_log(proxy, &format!("Đã cài `agy` thành công tại: {}", path)),
-                Err(e) => push_log(proxy, &format!("[LỖI] {}", e)),
-            }
             let cfg = load_or_default_config();
-            push_full_state(proxy, &cfg, session_state);
+            let lang = Lang::from_code(&cfg.language);
+            push_log(proxy, lang.tr("Đang cài đặt Antigravity CLI (agy)...", "Installing Antigravity CLI (agy)..."));
+            match agy::install_agy_cli() {
+                Ok(path) => push_log(proxy, &format!("agy CLI: {}", path)),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "agy_login" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             if let Some(exe) = agy::discover_agy_executable() {
-                push_log(proxy, "Đang mở xác thực Google (`agy acp --login`)...");
+                push_log(proxy, lang.tr("Đang mở cửa sổ đăng nhập Google...", "Opening Google sign-in..."));
                 match agy::run_agy_login(&exe) {
-                    Ok(()) => push_log(proxy, "Đăng nhập Google hoàn tất."),
-                    Err(e) => push_log(proxy, &format!("[Cảnh báo] {}", e)),
+                    Ok(()) => {
+                        push_log(proxy, lang.tr("Đăng nhập Google hoàn tất.", "Google sign-in completed."));
+                        push_event(proxy, json!({ "type": "login_finished", "ok": true }));
+                    }
+                    Err(e) => {
+                        push_log(proxy, &format!("[WARN] {}", e));
+                        push_event(proxy, json!({ "type": "login_finished", "ok": false, "error": e }));
+                    }
                 }
             } else {
-                push_log(proxy, "[LỖI] Chưa cài `agy` CLI.");
+                let err = lang
+                    .tr("Chưa cài agy CLI. Hãy chạy Thiết lập tự động trước.", "agy CLI is not installed yet.")
+                    .to_string();
+                push_log(proxy, &format!("[ERROR] {}", err));
+                push_event(proxy, json!({ "type": "login_finished", "ok": false, "error": err }));
             }
-            let cfg = load_or_default_config();
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "run_tests" => {
             let cfg = merge_config_from_ipc(&val);
@@ -296,10 +361,11 @@ fn handle_ipc_message(
                 .expect("tokio");
             let items = rt.block_on(self_tests::run_edge_case_suite(&cfg));
             *session_state.tests.lock().unwrap() = items;
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "export_report" => {
             let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let preflight = diagnostics::run_preflight_checks(&cfg);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -319,36 +385,39 @@ fn handle_ipc_message(
                 .unwrap_or_else(|_| app_data_dir().join("diagnostic_report.json"));
             if let Ok(json_text) = serde_json::to_string_pretty(&report) {
                 match fs::write(&out_path, json_text) {
-                    Ok(()) => push_log(proxy, &format!("Đã xuất báo cáo tại {}", out_path.display())),
-                    Err(e) => push_log(proxy, &format!("[LỖI] Không xuất được report: {}", e)),
+                    Ok(()) => push_log(proxy, &format!("{} {}", lang.tr("Đã xuất báo cáo tại", "Exported report to"), out_path.display())),
+                    Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
                 }
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, true);
         }
         "restart_agent" => {
-            match startup::start_agent_detached(None) {
-                Ok(()) => push_log(proxy, "Đã khởi động lại GravityRemoteAgent ngầm."),
-                Err(e) => push_log(proxy, &format!("[LỖI] {}", e)),
-            }
             let cfg = load_or_default_config();
-            push_full_state(proxy, &cfg, session_state);
+            let lang = Lang::from_code(&cfg.language);
+            match startup::start_agent_detached(None) {
+                Ok(()) => push_log(proxy, lang.tr("Đã khởi động lại dịch vụ nền.", "Background agent restarted.")),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "minimize_to_tray" => {
             if !startup::is_agent_process_running() {
                 if let Err(e) = startup::start_agent_detached(None) {
-                    push_log(proxy, &format!("[LỖI] Không bật được Agent trước khi thu nhỏ: {}", e));
+                    push_log(proxy, &format!("[ERROR] {}", e));
                     return;
                 }
             }
             let _ = proxy.send_event(UiEvent::CloseToTray);
         }
         "check_update" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             push_event(
                 proxy,
                 json!({
                     "type": "update_status",
                     "status": "checking",
-                    "message": "Đang kiểm tra bản phát hành mới từ GitHub..."
+                    "message": lang.tr("Đang kiểm tra bản phát hành mới từ GitHub...", "Checking GitHub for updates...")
                 }),
             );
             match updater::check_for_pc_update() {
@@ -376,6 +445,8 @@ fn handle_ipc_message(
             }
         }
         "apply_update" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let info_opt = session_state.latest_update.lock().unwrap().clone();
             let Some(info) = info_opt else {
                 push_event(
@@ -383,7 +454,7 @@ fn handle_ipc_message(
                     json!({
                         "type": "update_status",
                         "status": "error",
-                        "error": "Vui lòng bấm 'Kiểm tra cập nhật' trước."
+                        "error": lang.tr("Vui lòng kiểm tra cập nhật trước.", "Please check for updates first.")
                     }),
                 );
                 return;
@@ -404,7 +475,10 @@ fn handle_ipc_message(
                 json!({
                     "type": "update_status",
                     "status": "downloading",
-                    "message": format!("Đang tải Gravity Remote v{} và xác thực SHA-256...", info.latest_version)
+                    "message": match lang {
+                        Lang::Vi => format!("Đang tải v{} và xác thực SHA-256...", info.latest_version),
+                        Lang::En => format!("Downloading v{} and verifying SHA-256...", info.latest_version),
+                    }
                 }),
             );
             match updater::download_pc_update_installer(&info, false, 100 * 1024) {
@@ -414,7 +488,7 @@ fn handle_ipc_message(
                         json!({
                             "type": "update_status",
                             "status": "installing",
-                            "message": "Đang khởi chạy trình cập nhật tự động (cập nhật toàn bộ Listener & Dịch vụ)..."
+                            "message": lang.tr("Đang cài đặt bản cập nhật...", "Installing update...")
                         }),
                     );
                     let pid_str = std::process::id().to_string();
@@ -435,7 +509,7 @@ fn handle_ipc_message(
                                 json!({
                                     "type": "update_status",
                                     "status": "error",
-                                    "error": format!("Không chạy được file cập nhật mới: {}", e)
+                                    "error": format!("Failed launching updater: {}", e)
                                 }),
                             );
                         }
@@ -463,19 +537,28 @@ fn handle_ipc_message(
         }
         "uninstall" => {
             let cfg = load_or_default_config();
-            push_log(proxy, "--- Bắt đầu gỡ cài đặt ---");
+            let lang = Lang::from_code(&cfg.language);
+            push_log(proxy, lang.tr("--- Bắt đầu gỡ cài đặt ---", "--- Starting uninstall ---"));
             match installer::perform_uninstall(cfg.port, |line| push_log(proxy, line)) {
-                Ok(()) => push_log(proxy, "=== Gỡ cài đặt hoàn tất ==="),
-                Err(e) => push_log(proxy, &format!("[LỖI] {}", e)),
+                Ok(()) => push_log(proxy, lang.tr("=== Gỡ cài đặt hoàn tất ===", "=== Uninstall completed ===")),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "browse_folder" => {
-            let ps = "Add-Type -AssemblyName System.Windows.Forms; \
-                      $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-                      $d.Description = 'Chọn thư mục Project cho Antigravity'; \
-                      if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }";
-            if let Ok(res) = run_hidden_powershell(ps, Duration::from_secs(120)) {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let desc = lang
+                .tr("Chọn thư mục dự án cho Antigravity", "Select project folder for Antigravity")
+                .replace('\'', "''");
+            let ps = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                 $d.Description = '{}'; \
+                 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}",
+                desc
+            );
+            if let Ok(res) = run_hidden_powershell(&ps, Duration::from_secs(120)) {
                 let picked = res.stdout.trim();
                 if !picked.is_empty() {
                     push_event(proxy, json!({ "type": "folder_picked", "path": picked }));
@@ -491,11 +574,11 @@ fn handle_ipc_message(
             match add_or_update_managed_project(&mut cfg, path, name, source, None, None, None, create_if_missing) {
                 Ok(proj) => {
                     let _ = save_config(&cfg);
-                    push_log(proxy, &format!("Đã thêm project '{}' ({})", proj.name, proj.path));
+                    push_log(proxy, &format!("+ {} ({})", proj.name, proj.path));
                 }
-                Err(e) => push_log(proxy, &format!("[LỖI thêm project] {}", e)),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "edit_project" => {
             let mut cfg = load_or_default_config();
@@ -506,11 +589,11 @@ fn handle_ipc_message(
             match edit_managed_project(&mut cfg, id, name, path, None, None, pinned) {
                 Ok(proj) => {
                     let _ = save_config(&cfg);
-                    push_log(proxy, &format!("Đã cập nhật project '{}'", proj.name));
+                    push_log(proxy, &format!("Updated '{}'", proj.name));
                 }
-                Err(e) => push_log(proxy, &format!("[LỖI sửa project] {}", e)),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "remove_project" => {
             let mut cfg = load_or_default_config();
@@ -518,11 +601,10 @@ fn handle_ipc_message(
             match remove_managed_project(&mut cfg, id) {
                 Ok(_) => {
                     let _ = save_config(&cfg);
-                    push_log(proxy, "Đã gỡ project khỏi danh sách quản lý.");
                 }
-                Err(e) => push_log(proxy, &format!("[LỖI xóa project] {}", e)),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
-            push_full_state(proxy, &cfg, session_state);
+            push_full_state(proxy, &cfg, session_state, false);
         }
         "discover_desktop_projects" => {
             let cfg = load_or_default_config();

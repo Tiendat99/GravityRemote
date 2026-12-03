@@ -1,6 +1,8 @@
 package com.gravity.remote
 
+import androidx.compose.ui.graphics.Color
 import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ConversationRecord
 import com.gravity.remote.data.model.WsEvent
@@ -11,13 +13,21 @@ import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.ui.components.groupConversationsByDate
 import com.gravity.remote.ui.components.groupConversationsByDesktopAndProject
+import com.gravity.remote.ui.i18n.AppStrings
+import com.gravity.remote.ui.screens.DisplayChatRow
+import com.gravity.remote.ui.screens.collapseChatDisplayItems
+import com.gravity.remote.ui.theme.DarkGravityPalette
+import com.gravity.remote.ui.theme.GravityTypography
+import com.gravity.remote.ui.theme.LightGravityPalette
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.util.Locale
 
 class ProtocolAndParserTest {
     @Test
@@ -178,5 +188,48 @@ class ProtocolAndParserTest {
             grouped.map { it.first },
         )
         assertEquals("antigravity", grouped[0].second.first().appDataDir)
+    }
+
+    @Test
+    fun collapseChatDisplayItems_mergesThoughtsAndToolsIntoSingleActivityLine() {
+        val raw = listOf(
+            ChatItem.UserMessage(id = "u1", text = "Run checks"),
+            ChatItem.ThoughtBlock(id = "t1", text = "Checking files...", isStreaming = false),
+            ChatItem.ToolCallItem(id = "tc1", callId = "c1", name = "Read file", argsPretty = "", status = "completed"),
+            ChatItem.ThoughtBlock(id = "t2", text = "Running test...", isStreaming = false),
+            ChatItem.ToolCallItem(id = "tc2", callId = "c2", name = "Run ps", argsPretty = "", status = "running"),
+            ChatItem.AssistantMessage(id = "a1", text = "All done.", isStreaming = false),
+        )
+        val collapsed = collapseChatDisplayItems(raw)
+        assertEquals(3, collapsed.size)
+        assertTrue(collapsed[0] is DisplayChatRow.SingleItem)
+        val act = collapsed[1] as DisplayChatRow.ActivityGroup
+        assertEquals(4, act.steps.size)
+        assertEquals(2, act.toolCount)
+        assertEquals(2, act.thoughtCount)
+        assertTrue(act.isActive)
+        assertFalse(act.isCurrentlyThinking)
+        assertTrue(collapsed[2] is DisplayChatRow.SingleItem)
+    }
+
+    @Test
+    fun themeTypography_hasNoHardcodedColors_andPalettesHaveDistinctButtonContrast() {
+        assertEquals(Color.Unspecified, GravityTypography.bodyLarge.color)
+        assertEquals(Color.Unspecified, GravityTypography.bodyMedium.color)
+        assertEquals(Color.Unspecified, GravityTypography.titleLarge.color)
+        assertNotEquals(DarkGravityPalette.primaryButtonBg, DarkGravityPalette.primaryButtonText)
+        assertNotEquals(LightGravityPalette.primaryButtonBg, LightGravityPalette.primaryButtonText)
+        assertNotEquals(DarkGravityPalette.snackbarBg, DarkGravityPalette.snackbarText)
+        assertNotEquals(LightGravityPalette.snackbarBg, LightGravityPalette.snackbarText)
+    }
+
+    @Test
+    fun appStrings_resolvesVietnameseAndEnglishCleanly() {
+        val vi = AppStrings.resolve(AppLanguage.VI, Locale.ENGLISH)
+        val en = AppStrings.resolve(AppLanguage.EN, Locale("vi"))
+        assertTrue(vi.isVietnamese)
+        assertFalse(en.isVietnamese)
+        assertEquals("Đang thực thi...", vi.activityExecutingNow)
+        assertEquals("Executing...", en.activityExecutingNow)
     }
 }

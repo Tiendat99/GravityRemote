@@ -3,23 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Antigravity Remote</title>
+  <title>Gravity Remote</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div id="app">
-    <!-- Pairing Screen -->
     <section id="pair-screen" class="screen active">
       <div class="pair-card">
-        <div class="brand-badge">ANTIGRAVITY REMOTE</div>
-        <h1>Kết nối với PC</h1>
-        <p class="muted">Nhập địa chỉ PC và mã PIN 6 chữ số để bắt đầu trò chuyện.</p>
+        <div class="brand-badge">GRAVITY REMOTE</div>
+        <h1 id="pair-title">Kết nối với máy tính</h1>
+        <p class="muted" id="pair-sub">Nhập địa chỉ máy tính và mã PIN 6 chữ số để bắt đầu.</p>
         <label class="field">
-          <span>Địa chỉ Server</span>
+          <span id="lbl-server">Địa chỉ máy chủ</span>
           <input id="pair-url" type="url" placeholder="http://192.168.1.25:8765" autocomplete="off" />
         </label>
         <label class="field">
-          <span>PIN ghép đôi (6 số)</span>
+          <span id="lbl-pin">Mã PIN ghép đôi (6 số)</span>
           <input id="pair-pin" type="tel" maxlength="6" inputmode="numeric" placeholder="482910" autocomplete="off" />
         </label>
         <div id="pair-error" class="error-box hidden"></div>
@@ -27,38 +26,40 @@
       </div>
     </section>
 
-    <!-- Main Chat Shell -->
     <section id="main-screen" class="screen">
       <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
       <aside id="history-drawer" class="drawer">
         <div class="drawer-top">
           <span class="drawer-brand">Antigravity</span>
-          <button id="btn-theme" class="btn-icon" title="Đổi giao diện Sáng/Tối">◐</button>
+          <div style="display:flex;gap:4px;">
+            <button id="btn-lang" class="btn-icon" title="VI / EN" style="font-size:12px;font-weight:700;">VI</button>
+            <button id="btn-theme" class="btn-icon" title="Theme">◐</button>
+          </div>
         </div>
         <button id="btn-new-chat" class="btn btn-primary full">+ Cuộc trò chuyện mới</button>
-        <input id="history-search" class="drawer-search" type="search" placeholder="Tìm lịch sử trò chuyện..." />
+        <input id="history-search" class="drawer-search" type="search" placeholder="Tìm cuộc trò chuyện..." />
         <div id="conversations-list" class="conversations-list"></div>
         <div class="drawer-footer">
           <div class="drawer-selectors">
             <select id="sel-project" aria-label="Project"></select>
             <select id="sel-model" aria-label="Model"></select>
             <select id="sel-mode" aria-label="Mode">
-              <option value="default">Default</option>
-              <option value="plan">Plan</option>
-              <option value="accept-edits">Accept Edits</option>
-              <option value="auto">Auto</option>
+              <option value="default">An toàn</option>
+              <option value="plan">Lập kế hoạch</option>
+              <option value="accept-edits">Tự sửa tệp</option>
+              <option value="auto">Tự động</option>
             </select>
           </div>
           <div class="drawer-actions">
-            <button id="btn-open-diff" class="btn btn-secondary" style="flex:1;">Git Diff</button>
-            <button id="btn-open-usage" class="btn btn-secondary" style="flex:1;">Quota</button>
-            <button id="btn-unpair" class="btn btn-secondary" title="Ngắt kết nối">Ngắt</button>
+            <button id="btn-open-diff" class="btn btn-secondary" style="flex:1;">Thay đổi</button>
+            <button id="btn-open-usage" class="btn btn-secondary" style="flex:1;">Hạn mức</button>
+            <button id="btn-unpair" class="btn btn-secondary">Ngắt</button>
           </div>
         </div>
       </aside>
 
       <header class="topbar">
-        <button id="btn-drawer" class="btn-icon" title="Lịch sử">☰</button>
+        <button id="btn-drawer" class="btn-icon" title="Menu">☰</button>
         <div class="topbar-center">
           <div class="topbar-title" id="chat-title">Cuộc trò chuyện mới</div>
           <div class="topbar-sub">
@@ -66,7 +67,7 @@
             <span id="ws-label">Đang kết nối</span>
           </div>
         </div>
-        <button id="btn-top-new" class="btn-icon" title="Chat mới">✎</button>
+        <button id="btn-top-new" class="btn-icon" title="New">✎</button>
       </header>
 
       <main id="tab-chat" class="tab-panel active">
@@ -74,43 +75,41 @@
 
         <div id="approval-card" class="approval-card hidden">
           <div class="approval-head">
-            <span class="badge-warn">CẦN PHÊ DUYỆT</span>
+            <span class="badge-warn" id="lbl-approval-badge">CẦN PHÊ DUYỆT</span>
             <span id="approval-timer" class="timer">300s</span>
           </div>
           <div id="approval-title" class="approval-title"></div>
           <pre id="approval-detail" class="approval-detail"></pre>
           <div class="approval-actions">
-            <button class="btn btn-allow" data-decision="allow_once">Allow Once</button>
-            <button class="btn btn-always" data-decision="allow_always">Always</button>
-            <button class="btn btn-deny" data-decision="deny">Deny</button>
+            <button class="btn btn-allow" data-decision="allow_once" id="btn-allow-once">Cho phép</button>
+            <button class="btn btn-always" data-decision="allow_always" id="btn-allow-always">Luôn cho</button>
+            <button class="btn btn-deny" data-decision="deny" id="btn-deny">Từ chối</button>
           </div>
         </div>
 
         <form id="composer" class="composer">
           <div class="composer-box">
-            <textarea id="prompt-input" rows="1" placeholder="Nhắn với Antigravity..."></textarea>
-            <button id="send-btn" type="submit" class="send-circle" title="Gửi">↑</button>
-            <button id="stop-btn" type="button" class="send-circle stop hidden" title="Dừng">■</button>
+            <textarea id="prompt-input" rows="1" placeholder="Hỏi Antigravity..."></textarea>
+            <button id="send-btn" type="submit" class="send-circle">↑</button>
+            <button id="stop-btn" type="button" class="send-circle stop hidden">■</button>
           </div>
         </form>
       </main>
 
-      <!-- Diff Overlay -->
       <main id="tab-diff" class="tab-panel">
         <div class="panel-bar">
-          <button id="btn-back-chat-diff" class="btn btn-secondary">← Chat</button>
-          <span id="diff-branch" class="muted">Branch: -</span>
+          <button id="btn-back-chat-diff" class="btn btn-secondary">←</button>
+          <span id="diff-branch" class="muted">Nhánh: -</span>
           <button id="btn-refresh-diff" class="btn btn-secondary">Làm mới</button>
         </div>
         <div id="diff-files" class="diff-files"></div>
         <pre id="diff-view" class="diff-view">Không có thay đổi.</pre>
       </main>
 
-      <!-- Usage Overlay -->
       <main id="tab-usage" class="tab-panel">
         <div class="panel-bar">
-          <button id="btn-back-chat-usage" class="btn btn-secondary">← Chat</button>
-          <span>Hạn mức Quota</span>
+          <button id="btn-back-chat-usage" class="btn btn-secondary">←</button>
+          <span id="lbl-usage-title">Hạn mức sử dụng</span>
           <button id="btn-refresh-usage" class="btn btn-secondary">Cập nhật</button>
         </div>
         <div id="usage-cards" class="usage-cards"></div>

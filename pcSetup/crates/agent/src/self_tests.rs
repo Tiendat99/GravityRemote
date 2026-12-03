@@ -11,12 +11,14 @@ use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 use gravity_remote_core::config::BridgeConfig;
 use gravity_remote_core::diagnostics::run_acp_smoke_check;
+use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
 use gravity_remote_core::{CheckItem, CheckStatus};
 
 use crate::server::{build_router, AppState};
 
 pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
+    let lang = Lang::from_code(&cfg.language);
     let mut results = Vec::new();
 
     // Spin up an isolated ephemeral test server on 0.0.0.0:0
@@ -73,16 +75,24 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     }
     results.push(CheckItem {
         id: "test_lan_bind".to_string(),
-        name: "Test Loopback & LAN HTTP Bind (/api/health)".to_string(),
+        name: lang
+            .tr(
+                "Kiểm tra kết nối HTTP nội bộ & LAN (/api/health)",
+                "Loopback & LAN HTTP Bind (/api/health)",
+            )
+            .to_string(),
         status: if reach_err.is_empty() {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if reach_err.is_empty() {
-            format!("OK trên {}", reach_ok.join(", "))
+            match lang {
+                Lang::Vi => format!("Sẵn sàng trên {}", reach_ok.join(", ")),
+                Lang::En => format!("OK on {}", reach_ok.join(", ")),
+            }
         } else {
-            format!("OK: [{}] | Lỗi: [{}]", reach_ok.join(", "), reach_err.join("; "))
+            format!("OK: [{}] | Error: [{}]", reach_ok.join(", "), reach_err.join("; "))
         },
         duration_ms: t1.elapsed().as_millis(),
     });
@@ -126,7 +136,12 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
 
     results.push(CheckItem {
         id: "test_auth_bruteforce".to_string(),
-        name: "Test Bảo mật Token (401) & Chống dò PIN (429)".to_string(),
+        name: lang
+            .tr(
+                "Bảo mật Token (401) & Chống dò mã PIN (429)",
+                "Token Security (401) & PIN Brute-Force Lockout (429)",
+            )
+            .to_string(),
         status: if unauth_ok && got_lockout && authed_projects_ok {
             CheckStatus::Pass
         } else {
@@ -158,16 +173,29 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     };
     results.push(CheckItem {
         id: "test_path_traversal".to_string(),
-        name: "Test Chặn Path Traversal (`..` -> 403 Forbidden)".to_string(),
+        name: lang
+            .tr(
+                "Chặn vượt thư mục cho phép (403 Forbidden)",
+                "Path Traversal Guard (.. -> 403 Forbidden)",
+            )
+            .to_string(),
         status: if traversal_blocked {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if traversal_blocked {
-            "Chặn chính xác đường dẫn vượt ra ngoài allowed_roots".to_string()
+            lang.tr(
+                "Chặn chính xác đường dẫn vượt ra ngoài thư mục cho phép",
+                "Blocked paths escaping allowed workspace roots",
+            )
+            .to_string()
         } else {
-            "Không trả 403 khi truyền path traversal".to_string()
+            lang.tr(
+                "Không trả về mã 403 khi truy cập ngoài thư mục",
+                "Did not return 403 for path traversal attempt",
+            )
+            .to_string()
         },
         duration_ms: t3.elapsed().as_millis(),
     });
@@ -181,16 +209,29 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     };
     results.push(CheckItem {
         id: "test_approval_timeout".to_string(),
-        name: "Test Approval Timeout Tự Động Deny".to_string(),
+        name: lang
+            .tr(
+                "Tự động từ chối khi quá thời gian phê duyệt",
+                "Approval Timeout Auto-Deny",
+            )
+            .to_string(),
         status: if approval_timeout_ok {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if approval_timeout_ok {
-            "Hết timeout tự động trả Deny an toàn, không treo agent".to_string()
+            lang.tr(
+                "Hết thời gian chờ tự động từ chối an toàn, không treo dịch vụ",
+                "Timed out approvals safely resolved to deny without hanging",
+            )
+            .to_string()
         } else {
-            "Không nhận được approval_resolved=deny khi timeout".to_string()
+            lang.tr(
+                "Không nhận được trạng thái từ chối khi quá thời gian",
+                "Did not receive approval_resolved=deny on timeout",
+            )
+            .to_string()
         },
         duration_ms: t4.elapsed().as_millis(),
     });
@@ -204,16 +245,29 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     };
     results.push(CheckItem {
         id: "test_ws_replay".to_string(),
-        name: "Test Rớt mạng WebSocket & Khôi phục ReplayBuffer".to_string(),
+        name: lang
+            .tr(
+                "Khôi phục sự kiện WebSocket khi rớt mạng",
+                "WebSocket Disconnect & ReplayBuffer Recovery",
+            )
+            .to_string(),
         status: if replay_ok {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if replay_ok {
-            "Reconnect với ?last_event_id= khôi phục đủ 100% event bị lỡ".to_string()
+            lang.tr(
+                "Kết nối lại khôi phục đầy đủ 100% sự kiện bị lỡ",
+                "Reconnecting with last_event_id replayed 100% of missed events",
+            )
+            .to_string()
         } else {
-            "Mất event hoặc không kết nối lại được WebSocket".to_string()
+            lang.tr(
+                "Mất sự kiện hoặc không kết nối lại được WebSocket",
+                "Missed events or failed reconnecting WebSocket",
+            )
+            .to_string()
         },
         duration_ms: t5.elapsed().as_millis(),
     });
@@ -223,16 +277,29 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     let contract_ok = test_patch_ws_auth_and_device_revoke(&state, port).await;
     results.push(CheckItem {
         id: "test_patch_and_revoke".to_string(),
-        name: "Test PATCH Session, WS First-Frame Auth & Thu hồi Thiết bị".to_string(),
+        name: lang
+            .tr(
+                "Đổi cấu hình phiên, xác thực WS & thu hồi thiết bị",
+                "PATCH Session, WS First-Frame Auth & Device Revocation",
+            )
+            .to_string(),
         status: if contract_ok {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if contract_ok {
-            "PATCH model/mode, WS first-frame auth + /ws/events và revoke token hoạt động chính xác".to_string()
+            lang.tr(
+                "Đổi mô hình/chế độ, xác thực WS và thu hồi thiết bị hoạt động chính xác",
+                "PATCH model/mode, WS first-frame auth, and token revocation succeeded",
+            )
+            .to_string()
         } else {
-            "Lỗi PATCH session, WS first-frame auth hoặc revoke token".to_string()
+            lang.tr(
+                "Lỗi đổi cấu hình phiên, xác thực WS hoặc thu hồi thiết bị",
+                "Failed PATCH session, WS first-frame auth, or token revocation",
+            )
+            .to_string()
         },
         duration_ms: t6.elapsed().as_millis(),
     });
@@ -242,21 +309,34 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
     let proj_crud_ok = test_project_management_crud(&state, port).await;
     results.push(CheckItem {
         id: "test_project_management".to_string(),
-        name: "Test Quản lý Project (Add / Edit / Delete + Chặn Traversal)".to_string(),
+        name: lang
+            .tr(
+                "Quản lý dự án (Thêm / Sửa / Xóa + Chặn vượt thư mục)",
+                "Project Management (Add / Edit / Delete + Traversal Guard)",
+            )
+            .to_string(),
         status: if proj_crud_ok {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: if proj_crud_ok {
-            "Thêm, đổi tên, ghim và xóa project qua API hoạt động chính xác".to_string()
+            lang.tr(
+                "Thêm, đổi tên, ghim và xóa dự án qua API hoạt động chính xác",
+                "Adding, renaming, pinning, and deleting projects via API succeeded",
+            )
+            .to_string()
         } else {
-            "Lỗi thêm/sửa/xóa project qua REST API".to_string()
+            lang.tr(
+                "Lỗi thêm/sửa/xóa dự án qua REST API",
+                "Failed project CRUD via REST API",
+            )
+            .to_string()
         },
         duration_ms: t7.elapsed().as_millis(),
     });
 
-    // Case 6: Live `agy acp` initialize + session/new + session/cancel + clean exit
+    // Case 8: Live `agy acp` initialize + session/new + session/cancel + clean exit
     if let Some(agy_exe) = gravity_remote_core::agy::discover_agy_executable() {
         let cwd = cfg
             .allowed_roots
@@ -270,7 +350,9 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
             id: "acp_lifecycle".to_string(),
             name: "ACP JSON-RPC (initialize + session/new + cancel)".to_string(),
             status: CheckStatus::Skip,
-            detail: "Bỏ qua vì chưa cài `agy` CLI".to_string(),
+            detail: lang
+                .tr("Bỏ qua vì chưa cài agy CLI", "Skipped because agy CLI is not installed")
+                .to_string(),
             duration_ms: 0,
         });
     }

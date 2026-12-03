@@ -4,6 +4,7 @@ import android.content.Context
 import com.gravity.remote.data.local.AppPreferencesRepository
 import com.gravity.remote.data.local.ConversationCacheRepository
 import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ConversationDto
@@ -36,6 +37,7 @@ import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.service.AgentMonitorService
 import com.gravity.remote.service.ApprovalNotifier
+import com.gravity.remote.ui.i18n.AppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +51,8 @@ import kotlinx.coroutines.launch
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class SessionKey(
     val pcId: String,
@@ -153,6 +157,7 @@ class MultiPcCoordinator(
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    private val pendingSettingsWrites = AtomicInteger(0)
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -170,6 +175,7 @@ class MultiPcCoordinator(
     private var scanJob: Job? = null
     private var nsdJob: Job? = null
     private var networkJob: Job? = null
+    private val monitorServiceRequested = AtomicBoolean(false)
 
     init {
         scope.launch {
@@ -180,7 +186,9 @@ class MultiPcCoordinator(
         }
         scope.launch {
             prefs.settingsFlow.collect { s ->
-                _settings.value = s
+                if (pendingSettingsWrites.get() == 0) {
+                    _settings.value = s
+                }
                 syncForegroundServiceState()
             }
         }
@@ -216,10 +224,26 @@ class MultiPcCoordinator(
         _toastMessage.value = msg
     }
 
-    fun setThemePreference(pref: ThemePreference) {
+    private fun strings(): AppStrings = AppStrings.resolve(_settings.value.language)
+
+    private fun mutateSettings(transform: (AppSettings) -> AppSettings) {
+        pendingSettingsWrites.incrementAndGet()
+        _settings.update(transform)
         scope.launch {
-            prefs.updateSettings { it.copy(themePreference = pref) }
+            try {
+                prefs.updateSettings(transform)
+            } finally {
+                pendingSettingsWrites.decrementAndGet()
+            }
         }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        mutateSettings { it.copy(language = language) }
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        mutateSettings { it.copy(themePreference = pref) }
     }
 
     fun cycleThemePreference() {
@@ -414,7 +438,7 @@ class MultiPcCoordinator(
     }
 
     suspend fun probeSinglePc(rawUrl: String): Result<DiscoveredPc> {
-        val normalized = normalizeBaseUrl(rawUrl) ?: return Result.failure(IllegalArgumentException("URL không hợp lệ"))
+        val normalized = normalizeBaseUrl(rawUrl) ?: return Result.failure(IllegalArgumentException(strings().errInvalidUrl))
         return runCatching {
             val (health, latency) = apiClient.health(normalized, 1800L)
             val uri = URI(normalized)
@@ -446,10 +470,10 @@ class MultiPcCoordinator(
         extraTailscaleUrl: String? = null,
     ): Result<PcProfile> {
         val normalized = normalizeBaseUrl(rawUrl)
-            ?: return Result.failure(IllegalArgumentException("Địa chỉ PC không hợp lệ"))
+            ?: return Result.failure(IllegalArgumentException(strings().errInvalidPcAddress))
         val cleanPin = pin.trim()
         if (cleanPin.length != 6 || !cleanPin.all { it.isDigit() }) {
-            return Result.failure(IllegalArgumentException("PIN phải gồm đúng 6 chữ số"))
+            return Result.failure(IllegalArgumentException(strings().errInvalidPin))
         }
 
         return runCatching {
@@ -527,24 +551,25 @@ class MultiPcCoordinator(
 
     fun wakePc(pcId: String) {
         scope.launch {
+            val s = strings()
             val profile = _pcStates.value[pcId]?.profile ?: return@launch
             val mac = profile.macAddress
             if (mac.isNullOrBlank()) {
-                _toastMessage.value = "Chưa có địa chỉ MAC của ${profile.displayName}. Hãy kết nối 1 lần khi PC bật để tự lưu."
+                _toastMessage.value = s.errNoMacAddress(profile.displayName)
                 return@launch
             }
             val sent = WolSender.sendWakeOnLan(mac)
             if (sent.isFailure) {
-                _toastMessage.value = "Gửi Wake-on-LAN thất bại: ${sent.exceptionOrNull()?.message}"
+                _toastMessage.value = s.errWolFailed(sent.exceptionOrNull()?.message ?: s.genericError)
                 return@launch
             }
-            _toastMessage.value = "Đã gửi tín hiệu đánh thức ${profile.displayName}, đang chờ PC phản hồi..."
+            _toastMessage.value = s.toastWolSent(profile.displayName)
             repeat(8) {
                 delay(2000L)
                 val probe = runCatching { apiClient.health(resolveReachableBaseUrl(profile), 1200L) }.getOrNull()
                 if (probe != null) {
                     refreshPcWorkspace(pcId, autoConnectSessions = false)
-                    _toastMessage.value = "${profile.displayName} đã thức dậy!"
+                    _toastMessage.value = "${profile.displayName} · ${s.statusOnline}"
                     return@launch
                 }
             }
@@ -714,7 +739,7 @@ class MultiPcCoordinator(
                 }
                 .onFailure { err ->
                     if (err is ApiException.Unauthorized) markTokenExpired(conv.pcId, err.message)
-                    else _toastMessage.value = err.message ?: "Không mở được cuộc trò chuyện từ PC"
+                    else _toastMessage.value = err.message ?: strings().errOpenConversation
                 }
         }
     }
@@ -747,7 +772,7 @@ class MultiPcCoordinator(
                 pcId = profile.id,
                 pcName = profile.displayName,
                 acpSessionId = dto.acp_session_id,
-                title = dto.title.ifBlank { dto.project_name.ifBlank { "Cuộc trò chuyện" } },
+                title = dto.title.ifBlank { dto.project_name.ifBlank { strings().defaultConvTitle } },
                 projectId = dto.project_id,
                 projectName = dto.project_name.ifBlank { dto.project_id },
                 cwd = dto.cwd,
@@ -893,7 +918,7 @@ class MultiPcCoordinator(
                 }
                 .onFailure { e ->
                     if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
-                    else _toastMessage.value = "Không quét được project từ Desktop: ${e.message}"
+                    else _toastMessage.value = strings().errScanDesktopProjects(e.message ?: strings().genericError)
                 }
         }
     }
@@ -910,7 +935,7 @@ class MultiPcCoordinator(
         initGit: Boolean = false,
     ): Result<ProjectDto> {
         val profile = _pcStates.value[pcId]?.profile
-            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching {
             val res = apiClient.createProject(
@@ -947,7 +972,7 @@ class MultiPcCoordinator(
         pinned: Boolean? = null,
     ): Result<ProjectDto> {
         val profile = _pcStates.value[pcId]?.profile
-            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching {
             val res = apiClient.patchProject(
@@ -972,7 +997,7 @@ class MultiPcCoordinator(
 
     suspend fun deleteProject(pcId: String, projectId: String): Result<Unit> {
         val profile = _pcStates.value[pcId]?.profile
-            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching {
             apiClient.deleteProject(base, profile.accessToken, projectId)
@@ -1010,14 +1035,14 @@ class MultiPcCoordinator(
             added.onSuccess { proj ->
                 openConversation(conv.copy(projectId = proj.id, projectName = proj.name, inAllowedRoots = true))
             }.onFailure { err ->
-                _toastMessage.value = err.message ?: "Không mở được project trên PC"
+                _toastMessage.value = err.message ?: strings().errOpenProject
             }
         }
     }
 
     suspend fun fetchProjectFile(pcId: String, projectId: String, path: String): Result<ProjectFileResponse> {
         val profile = _pcStates.value[pcId]?.profile
-            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.getProjectFile(base, profile.accessToken, projectId, path) }
             .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
@@ -1037,7 +1062,7 @@ class MultiPcCoordinator(
                 }
                 .onFailure { e ->
                     if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
-                    else _toastMessage.value = "Lỗi kiểm tra quota: ${e.message}"
+                    else _toastMessage.value = strings().errFetchUsage(e.message ?: strings().genericError)
                 }
         }
     }
@@ -1056,7 +1081,7 @@ class MultiPcCoordinator(
                 }
                 .onFailure { e ->
                     if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
-                    else _toastMessage.value = "Lỗi tải model: ${e.message}"
+                    else _toastMessage.value = strings().errFetchModels(e.message ?: strings().genericError)
                 }
         }
     }
@@ -1083,7 +1108,7 @@ class MultiPcCoordinator(
             runCatching { apiClient.revokeDevice(base, profile.accessToken, tokenId) }
                 .onSuccess {
                     refreshDevices(pcId)
-                    _toastMessage.value = "Đã thu hồi quyền truy cập thiết bị"
+                    _toastMessage.value = strings().toastDeviceRevoked
                 }
                 .onFailure { _toastMessage.value = it.message }
         }
@@ -1091,32 +1116,32 @@ class MultiPcCoordinator(
 
     suspend fun fetchDiff(pcId: String, projectId: String, file: String? = null): Result<ProjectDiffResponse> {
         val profile = _pcStates.value[pcId]?.profile
-            ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.getProjectDiff(base, profile.accessToken, projectId, file) }
             .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
     }
 
     suspend fun gitStage(pcId: String, projectId: String, paths: List<String> = emptyList()): Result<String> {
-        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.gitStage(base, profile.accessToken, projectId, paths).message }
     }
 
     suspend fun gitCommit(pcId: String, projectId: String, message: String): Result<String> {
-        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.gitCommit(base, profile.accessToken, projectId, message).message }
     }
 
     suspend fun gitPull(pcId: String, projectId: String): Result<String> {
-        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.gitPull(base, profile.accessToken, projectId).message }
     }
 
     suspend fun gitPush(pcId: String, projectId: String): Result<String> {
-        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException("Chưa chọn PC"))
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.gitPush(base, profile.accessToken, projectId).message }
     }
@@ -1146,7 +1171,7 @@ class MultiPcCoordinator(
                 ))
             }
         }.onFailure { err ->
-            _toastMessage.value = "Không đổi được cấu hình phiên: ${err.message}"
+            _toastMessage.value = strings().errPatchSession(err.message ?: strings().genericError)
         }
     }
 
@@ -1157,7 +1182,7 @@ class MultiPcCoordinator(
         mode: String?,
     ): Result<SessionKey> {
         val pcState = _pcStates.value[pcId]
-            ?: return Result.failure(IllegalStateException("Không tìm thấy PC"))
+            ?: return Result.failure(IllegalStateException(strings().errPcNotFound))
         val profile = pcState.profile
         val base = resolveReachableBaseUrl(profile)
         return runCatching {
@@ -1170,7 +1195,7 @@ class MultiPcCoordinator(
                 model = created.model,
                 mode = created.mode,
                 status = created.status.ifBlank { "idle" },
-                title = created.title.ifBlank { "Cuộc trò chuyện mới" },
+                title = created.title.ifBlank { strings().defaultConvTitle },
             )
             prefs.upsertProfile(
                 profile.copy(
@@ -1241,7 +1266,7 @@ class MultiPcCoordinator(
             if (key == null || currentSession == null || currentSession.projectId != projectId) {
                 val created = createSession(pcId, projectId, selectedModel, selectedMode.cliValue)
                 if (created.isFailure) {
-                    _toastMessage.value = "Không tạo được cuộc trò chuyện: ${created.exceptionOrNull()?.message}"
+                    _toastMessage.value = strings().errCreateSession(created.exceptionOrNull()?.message ?: strings().genericError)
                     return@launch
                 }
                 key = created.getOrThrow()
@@ -1261,7 +1286,7 @@ class MultiPcCoordinator(
             val sent = client?.connectionState?.value == WsConnectionState.ONLINE &&
                 client.sendPrompt(finalPrompt, images, clientMsgId)
 
-            val displayText = if (images.isNotEmpty() && text.isBlank()) "[${images.size} ảnh đính kèm]" else text
+            val displayText = if (images.isNotEmpty() && text.isBlank()) strings().attachedImagesLabel(images.size) else text
             appendUserItem(key, displayText, clientMsgId, isPending = !sent, hasImages = images.isNotEmpty())
 
             if (!sent) {
@@ -1284,13 +1309,14 @@ class MultiPcCoordinator(
         val key = SessionKey(pcId, sessionId)
         val sent = wsClients[key]?.sendApproval(requestId, decision) == true
         if (sent) {
+            val s = strings()
             _sessionStates.update { map ->
                 val st = map[key] ?: return@update map
                 if (st.pendingApproval?.requestId != requestId) return@update map
                 val label = when (decision) {
-                    "allow_once" -> "Đã duyệt (Allow Once)"
-                    "allow_always" -> "Đã duyệt luôn trong phiên (Always)"
-                    else -> "Đã từ chối (Deny)"
+                    "allow_once" -> s.noticeAllowedOnce
+                    "allow_always" -> s.noticeAllowedAlways
+                    else -> s.noticeDenied
                 }
                 map + (key to st.copy(
                     pendingApproval = null,
@@ -1304,7 +1330,7 @@ class MultiPcCoordinator(
             ApprovalNotifier.cancelApprovalNotification(appContext, pcId, sessionId, requestId)
             rebuildPendingAlerts()
         } else {
-            _toastMessage.value = "Chưa gửi được phản hồi phê duyệt (mất kết nối WS)"
+            _toastMessage.value = strings().errSendApprovalWs
         }
     }
 
@@ -1322,6 +1348,7 @@ class MultiPcCoordinator(
             pathOverride = "/ws/events",
         )
         pcEventClients[pcId] = client
+        syncForegroundServiceState()
         pcEventJobs[pcId] = scope.launch {
             client.events.collect { ev ->
                 if (ev is WsEvent.PcEventEnvelope) {
@@ -1356,6 +1383,7 @@ class MultiPcCoordinator(
                         CrossPcAlert(pcId, pcName, env.sessionId, env.projectName, inner),
                         withSound = _settings.value.soundOnApproval,
                         withVibration = _settings.value.vibrateOnApproval,
+                        strings = strings(),
                     )
                     // Ensure session WS is connected so user can approve from notification/banner right away
                     val summary = _pcStates.value[pcId]?.sessions?.firstOrNull { it.id == env.sessionId }
@@ -1385,6 +1413,7 @@ class MultiPcCoordinator(
                         pcName,
                         env.projectName.ifBlank { "Workspace" },
                         vibrate = _settings.value.vibrateOnComplete,
+                        strings = strings(),
                     )
                 }
             }
@@ -1443,7 +1472,7 @@ class MultiPcCoordinator(
                         flushPendingOutgoing(key, client)
                     }
                     if (st == WsConnectionState.UNAUTHORIZED) {
-                        markTokenExpired(pcId, "Token hết hạn hoặc không hợp lệ")
+                        markTokenExpired(pcId, strings().errTokenExpired)
                     }
                     syncForegroundServiceState()
                 }
@@ -1499,7 +1528,13 @@ class MultiPcCoordinator(
         _sessionStates.update { map ->
             val cur = map[key] ?: return@update map
             val finalized = finalizeStreamingItems(cur.chatItems)
-            val newTitle = if (cur.title.isBlank() || cur.title == "Cuộc trò chuyện mới") {
+            val newTitle = if (
+                cur.title.isBlank() ||
+                cur.title == "Cuộc trò chuyện mới" ||
+                cur.title == "Cuộc trò chuyện" ||
+                cur.title == "New chat" ||
+                cur.title == "Conversation"
+            ) {
                 displayText.lines().firstOrNull()?.trim()?.take(60).orEmpty()
             } else cur.title
             map + (key to cur.copy(
@@ -1574,7 +1609,7 @@ class MultiPcCoordinator(
                     }
                 }
                 scope.launch(Dispatchers.Default) {
-                    val rebuilt = buildChatItemsFromEvents(ev.events)
+                    val rebuilt = buildChatItemsFromEvents(ev.events, imageAttachedLabel = strings().imageAttached)
                     _sessionStates.update { map ->
                         val cur = map[key] ?: return@update map
                         map + (key to cur.copy(chatItems = rebuilt))
@@ -1597,7 +1632,7 @@ class MultiPcCoordinator(
                     } else {
                         finalizeStreamingItems(cur.chatItems) + ChatItem.UserMessage(
                             id = "usr_${ev.eventId}_${UUID.randomUUID()}",
-                            text = ev.text.ifBlank { if (ev.hasImages) "[Ảnh đính kèm]" else "" },
+                            text = ev.text.ifBlank { if (ev.hasImages) strings().imageAttached else "" },
                             clientMsgId = ev.clientMsgId,
                             isPending = false,
                             hasImages = ev.hasImages,
@@ -1646,7 +1681,7 @@ class MultiPcCoordinator(
                 flushDeltaBuffer(key)
                 _sessionStates.update { map ->
                     val cur = map[key] ?: return@update map
-                    val items = cur.chatItems.toMutableList()
+                    val items = finalizeStreamingItems(cur.chatItems).toMutableList()
                     val idx = if (ev.callId.isNotBlank()) {
                         items.indexOfLast { it is ChatItem.ToolCallItem && it.callId == ev.callId }
                     } else -1
@@ -1681,6 +1716,7 @@ class MultiPcCoordinator(
                     alert,
                     withSound = _settings.value.soundOnApproval,
                     withVibration = _settings.value.vibrateOnApproval,
+                    strings = strings(),
                 )
             }
             is WsEvent.ApprovalResolved -> {
@@ -1710,6 +1746,7 @@ class MultiPcCoordinator(
                     pcName,
                     curSession?.projectName ?: "Workspace",
                     vibrate = _settings.value.vibrateOnComplete,
+                    strings = strings(),
                 )
             }
             is WsEvent.ErrorEvent -> {
@@ -1780,7 +1817,13 @@ class MultiPcCoordinator(
     private fun syncForegroundServiceState() {
         val enabled = _settings.value.backgroundServiceEnabled
         val hasOnlineWs = wsClients.isNotEmpty() || pcEventClients.isNotEmpty()
-        AgentMonitorService.syncRunningState(appContext, enabled && hasOnlineWs)
+        val shouldRun = enabled && hasOnlineWs
+        if (shouldRun) {
+            monitorServiceRequested.set(true)
+            AgentMonitorService.syncRunningState(appContext, true)
+        } else if (monitorServiceRequested.getAndSet(false)) {
+            AgentMonitorService.syncRunningState(appContext, false)
+        }
     }
 
     private fun resolveReachableBaseUrl(profile: PcProfile): String {
@@ -1854,14 +1897,17 @@ class MultiPcCoordinator(
             return items
         }
 
-        fun buildChatItemsFromEvents(events: List<WsEvent>): List<ChatItem> {
+        fun buildChatItemsFromEvents(
+            events: List<WsEvent>,
+            imageAttachedLabel: String = "[Image]",
+        ): List<ChatItem> {
             var items = emptyList<ChatItem>()
             for (ev in events) {
                 when (ev) {
                     is WsEvent.UserMessageEvent -> {
                         items = finalizeStreamingItems(items) + ChatItem.UserMessage(
                             id = "hist_usr_${ev.eventId}_${items.size}",
-                            text = ev.text.ifBlank { if (ev.hasImages) "[Ảnh đính kèm]" else "" },
+                            text = ev.text.ifBlank { if (ev.hasImages) imageAttachedLabel else "" },
                             clientMsgId = ev.clientMsgId,
                             isPending = false,
                             hasImages = ev.hasImages,

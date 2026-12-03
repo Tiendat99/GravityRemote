@@ -11,14 +11,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,17 +63,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import com.gravity.remote.ui.components.ProjectManagerSheet
-import com.gravity.remote.ui.components.QuickSwitcherSheet
+import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.service.ApprovalNotifier
 import com.gravity.remote.ui.components.HistoryDrawerContent
+import com.gravity.remote.ui.components.ProjectManagerSheet
+import com.gravity.remote.ui.components.QuickSwitcherSheet
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.screens.DiffScreen
 import com.gravity.remote.ui.screens.PcFleetScreen
 import com.gravity.remote.ui.screens.QuotaSessionsScreen
@@ -82,12 +86,12 @@ import com.gravity.remote.ui.theme.GravityRemoteTheme
 import com.gravity.remote.ui.theme.GravityTheme
 import com.gravity.remote.update.AppUpdateManager
 
-private enum class SecondaryView(val title: String) {
-    CHAT("Antigravity"),
-    PCS("Máy tính & Kết nối"),
-    DIFF("Git Diff & Tệp"),
-    USAGE("Hạn mức & Models"),
-    SETTINGS("Cài đặt"),
+private enum class SecondaryView {
+    CHAT,
+    PCS,
+    DIFF,
+    USAGE,
+    SETTINGS,
 }
 
 class MainActivity : ComponentActivity() {
@@ -106,7 +110,10 @@ class MainActivity : ComponentActivity() {
             val sessions by app.coordinator.sessionStates.collectAsState()
             val anyRunning = sessions.values.any { it.isRunning }
 
-            GravityRemoteTheme(themePreference = settings.themePreference) {
+            GravityRemoteTheme(
+                themePreference = settings.themePreference,
+                language = settings.language,
+            ) {
                 val palette = GravityTheme.colors
                 val view = LocalView.current
                 val systemDark = isSystemInDarkTheme()
@@ -175,6 +182,7 @@ private fun GravityMainShell(
     updateManager: AppUpdateManager,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var currentView by remember { mutableStateOf(SecondaryView.CHAT) }
     var drawerOpen by remember { mutableStateOf(false) }
     var showQuickSwitcher by remember { mutableStateOf(false) }
@@ -214,6 +222,14 @@ private fun GravityMainShell(
             activeSessionKey?.sessionId != alert.sessionId
     }
 
+    val currentViewTitle = when (currentView) {
+        SecondaryView.CHAT -> strings.viewChat
+        SecondaryView.PCS -> strings.viewPcs
+        SecondaryView.DIFF -> strings.viewDiff
+        SecondaryView.USAGE -> strings.viewUsage
+        SecondaryView.SETTINGS -> strings.viewSettings
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -244,34 +260,35 @@ private fun GravityMainShell(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(palette.warnContainer)
-                            .border(1.dp, palette.warnBorder, RoundedCornerShape(12.dp))
                             .clickable {
                                 coordinator.selectSession(SessionKey(backgroundAlert.pcId, backgroundAlert.sessionId))
                                 currentView = SecondaryView.CHAT
                             }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "[${backgroundAlert.pcName}] ${backgroundAlert.projectName}: ${backgroundAlert.approval.title}",
+                            text = "${backgroundAlert.pcName} · ${backgroundAlert.projectName}: ${backgroundAlert.approval.title.ifBlank { strings.approvalDefaultTitle }}",
                             color = palette.onWarnContainer,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
                         )
                         Text(
-                            text = "DUYỆT →",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = strings.approveBannerAction,
+                            color = palette.primaryButtonText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(palette.warn)
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                .background(palette.primaryButtonBg)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -287,13 +304,13 @@ private fun GravityMainShell(
                         IconButton(onClick = { currentView = SecondaryView.CHAT }) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Quay lại Chat",
+                                contentDescription = strings.backToChat,
                                 tint = palette.textPrimary,
                             )
                         }
                         Text(
-                            text = currentView.title,
-                            fontSize = 17.sp,
+                            text = currentViewTitle,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary,
                             modifier = Modifier.testTag("secondary_screen_title"),
@@ -301,59 +318,66 @@ private fun GravityMainShell(
                     }
                 }
 
-                when (currentView) {
-                    SecondaryView.CHAT -> WorkspaceScreen(
-                        coordinator = coordinator,
-                        onOpenDrawer = {
-                            coordinator.refreshConversations(force = false)
-                            drawerOpen = true
-                        },
-                        onOpenDiff = { currentView = SecondaryView.DIFF },
-                        onJumpToPcs = { currentView = SecondaryView.PCS },
-                        onOpenQuickSwitcher = { showQuickSwitcher = true },
-                        onOpenProjectManager = {
-                            val targetPc = activePcId ?: pcStates.keys.firstOrNull()
-                            if (targetPc != null) projectManagerPcId = targetPc
-                            else currentView = SecondaryView.PCS
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    SecondaryView.PCS -> PcFleetScreen(
-                        coordinator = coordinator,
-                        onOpenWorkspace = { currentView = SecondaryView.CHAT },
-                        onManageProjects = { pcId -> projectManagerPcId = pcId },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    SecondaryView.DIFF -> DiffScreen(
-                        coordinator = coordinator,
-                        onAskAboutFile = { filePath ->
-                            val pc = activePc
-                            val proj = activeProject
-                            if (pc != null && proj != null) {
-                                coordinator.sendPrompt(
-                                    pcId = pc.profile.id,
-                                    projectId = proj.id,
-                                    rawText = "Hãy xem xét và giải thích file @$filePath giúp tôi.",
-                                    selectedModel = pc.profile.preferredModelId ?: pc.defaultModel.ifBlank { null },
-                                    selectedMode = com.gravity.remote.data.model.AgentMode.fromCli(pc.profile.preferredMode),
-                                )
-                                currentView = SecondaryView.CHAT
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    SecondaryView.USAGE -> QuotaSessionsScreen(
-                        coordinator = coordinator,
-                        onJumpToChat = { currentView = SecondaryView.CHAT },
-                        onJumpToPcs = { currentView = SecondaryView.PCS },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    SecondaryView.SETTINGS -> SetupScreen(
-                        coordinator = coordinator,
-                        updateManager = updateManager,
-                        onManageProjects = { pcId -> projectManagerPcId = pcId },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                Crossfade(
+                    targetState = currentView,
+                    animationSpec = tween(180),
+                    label = "screen_crossfade",
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { view ->
+                    when (view) {
+                        SecondaryView.CHAT -> WorkspaceScreen(
+                            coordinator = coordinator,
+                            onOpenDrawer = {
+                                coordinator.refreshConversations(force = false)
+                                drawerOpen = true
+                            },
+                            onOpenDiff = { currentView = SecondaryView.DIFF },
+                            onJumpToPcs = { currentView = SecondaryView.PCS },
+                            onOpenQuickSwitcher = { showQuickSwitcher = true },
+                            onOpenProjectManager = {
+                                val targetPc = activePcId ?: pcStates.keys.firstOrNull()
+                                if (targetPc != null) projectManagerPcId = targetPc
+                                else currentView = SecondaryView.PCS
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        SecondaryView.PCS -> PcFleetScreen(
+                            coordinator = coordinator,
+                            onOpenWorkspace = { currentView = SecondaryView.CHAT },
+                            onManageProjects = { pcId -> projectManagerPcId = pcId },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        SecondaryView.DIFF -> DiffScreen(
+                            coordinator = coordinator,
+                            onAskAboutFile = { filePath ->
+                                val pc = activePc
+                                val proj = activeProject
+                                if (pc != null && proj != null) {
+                                    coordinator.sendPrompt(
+                                        pcId = pc.profile.id,
+                                        projectId = proj.id,
+                                        rawText = strings.askAiPromptForFile(filePath),
+                                        selectedModel = pc.profile.preferredModelId ?: pc.defaultModel.ifBlank { null },
+                                        selectedMode = AgentMode.fromCli(pc.profile.preferredMode),
+                                    )
+                                    currentView = SecondaryView.CHAT
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        SecondaryView.USAGE -> QuotaSessionsScreen(
+                            coordinator = coordinator,
+                            onJumpToChat = { currentView = SecondaryView.CHAT },
+                            onJumpToPcs = { currentView = SecondaryView.PCS },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        SecondaryView.SETTINGS -> SetupScreen(
+                            coordinator = coordinator,
+                            updateManager = updateManager,
+                            onManageProjects = { pcId -> projectManagerPcId = pcId },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -400,14 +424,14 @@ private fun GravityMainShell(
 
         AnimatedVisibility(
             visible = drawerOpen,
-            enter = slideInHorizontally(tween(220)) { -it },
-            exit = slideOutHorizontally(tween(170)) { -it },
+            enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it },
+            exit = slideOutHorizontally(tween(180)) { -it },
             modifier = Modifier.align(Alignment.CenterStart),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .semantics { paneTitle = "Navigation menu" }
+                    .semantics { paneTitle = strings.navigationMenuPane }
                     .pointerInput(Unit) {
                         var dragTotal = 0f
                         detectHorizontalDragGestures(
@@ -442,7 +466,7 @@ private fun GravityMainShell(
                     },
                     onRefreshSync = {
                         coordinator.refreshConversations(force = true)
-                        coordinator.showToast("Đang đồng bộ lịch sử từ PC...")
+                        coordinator.showToast(strings.syncingHistoryToast)
                     },
                     onCycleTheme = {
                         coordinator.cycleThemePreference()

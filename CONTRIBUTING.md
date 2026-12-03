@@ -39,7 +39,7 @@ Thank you for your interest in contributing to **Gravity Remote**!
    - **Never commit** `*.jks`, `*.keystore`, `keystore.properties`, `local.properties`, or `tokens.json`.
 4. **Sync versions before a release:**
    ```powershell
-   .\scripts\bump-version.ps1 -Version 1.0.1
+   .\scripts\bump-version.ps1 -Version 1.2.0
    ```
 
 ## Pull Request Guidelines
@@ -89,7 +89,7 @@ Cảm ơn bạn đã quan tâm đóng góp cho **Gravity Remote**!
    - **Tuyệt đối không commit** `*.jks`, `*.keystore`, `keystore.properties`, `local.properties`, hoặc `tokens.json`.
 4. **Đồng bộ version khi chuẩn bị release:**
    ```powershell
-   .\scripts\bump-version.ps1 -Version 1.0.1
+   .\scripts\bump-version.ps1 -Version 1.2.0
    ```
 
 ## Quy tắc Pull Request

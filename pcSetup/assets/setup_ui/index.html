@@ -3,20 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gravity Remote Setup</title>
+  <title>Gravity Remote</title>
   <style>
     :root {
-      --bg: #080d1a;
-      --panel: #10182b;
-      --panel-2: #16213a;
-      --border: #253456;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #0284c7;
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --err: #ef4444;
+      --bg: #131314;
+      --surface: #1e1f20;
+      --elevated: #282a2c;
+      --border: #34363a;
+      --text: #e3e3e3;
+      --muted: #9aa0a6;
+      --accent: #a8c7fa;
+      --accent-bg: #004a77;
+      --accent-fg: #c2e7ff;
+      --btn-fg: #062e6f;
+      --ok: #6dd58c;
+      --ok-bg: #123221;
+      --ok-fg: #a6f4c5;
+      --warn: #fbc02d;
+      --warn-bg: #34270f;
+      --warn-fg: #fde68a;
+      --err: #f2b8b5;
+      --err-bg: #411819;
+      --err-fg: #f9dedc;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -25,112 +33,169 @@
       font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
       user-select: none;
     }
-    .shell { display: grid; grid-template-columns: 240px 1fr; height: 100vh; }
+    .shell { display: grid; grid-template-columns: 224px 1fr; height: 100vh; }
     .sidebar {
-      background: var(--panel); border-right: 1px solid var(--border);
-      padding: 20px 14px; display: flex; flex-direction: column; gap: 8px;
+      background: var(--surface); border-right: 1px solid var(--border);
+      padding: 18px 12px; display: flex; flex-direction: column; gap: 6px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; margin-bottom: 4px; }
     .logo {
       width: 34px; height: 34px; border-radius: 10px;
-      background: linear-gradient(135deg, #0ea5e9, #3b82f6);
-      display: grid; place-items: center; font-weight: 800; color: #fff;
+      background: var(--accent-bg); color: var(--accent-fg);
+      display: grid; place-items: center; font-weight: 800; font-size: 16px;
     }
-    .brand-title { font-weight: 700; font-size: 14px; }
+    .brand-title { font-weight: 600; font-size: 14.5px; }
     .brand-sub { font-size: 11px; color: var(--muted); }
     .nav-btn {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 12px; border-radius: 999px; border: none;
       background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
-      cursor: pointer; text-align: left;
+      cursor: pointer; text-align: left; transition: background .15s ease, color .15s ease;
     }
-    .nav-btn:hover { background: var(--panel-2); color: var(--text); }
-    .nav-btn.active { background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.35); color: var(--accent); }
-    .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+    .nav-btn:hover { background: var(--elevated); color: var(--text); }
+    .nav-btn.active { background: var(--accent-bg); color: var(--accent-fg); }
+
+    .sidebar-foot {
+      margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--muted);
+    }
+    .lang-pill {
+      display: inline-flex; background: var(--elevated); border-radius: 999px; padding: 3px; gap: 2px;
+      align-self: flex-start;
+    }
+    .lang-pill button {
+      border: none; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    }
+    .lang-pill button.active { background: var(--accent); color: var(--btn-fg); }
 
     .main { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
     .topbar {
-      padding: 16px 24px; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: center; background: rgba(16,24,43,.7);
+      padding: 16px 24px; display: flex; justify-content: space-between; align-items: center;
+      border-bottom: 1px solid var(--border);
     }
-    .topbar h1 { margin: 0; font-size: 18px; }
-    .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-    .pill.pass { background: rgba(34,197,94,.14); color: #86efac; }
-    .pill.warn { background: rgba(245,158,11,.14); color: #fde68a; }
-    .pill.fail { background: rgba(239,68,68,.14); color: #fca5a5; }
-    .pill.idle { background: var(--panel-2); color: var(--muted); }
+    .topbar h1 { margin: 0; font-size: 18px; font-weight: 600; }
+
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    }
+    .pill.pass { background: var(--ok-bg); color: var(--ok-fg); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .pill.fail { background: var(--err-bg); color: var(--err-fg); }
+    .pill.idle { background: var(--elevated); color: var(--muted); }
 
     .content { flex: 1; overflow-y: auto; padding: 20px 24px; }
-    .page { display: none; flex-direction: column; gap: 14px; }
+    .page { display: none; flex-direction: column; gap: 16px; max-width: 780px; }
     .page.active { display: flex; }
 
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .card {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 12px; padding: 14px 16px;
+      background: var(--surface); border-radius: 18px; padding: 18px 20px;
+      display: flex; flex-direction: column; gap: 12px;
     }
-    .card h3 { margin: 0 0 8px; font-size: 14px; }
-    .muted { color: var(--muted); font-size: 12.5px; }
+    .card h2 { margin: 0; font-size: 16px; font-weight: 600; }
+    .card h3 { margin: 0; font-size: 14px; font-weight: 600; }
+    .muted { color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .mono { font-family: Consolas, monospace; user-select: text; }
 
-    .check-row {
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
-      padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border);
+    /* Stepper */
+    .stepper {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
     }
-    .check-name { font-weight: 600; font-size: 13px; }
-    .check-detail { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+    .step-chip {
+      display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+      border-radius: 14px; background: var(--surface); font-size: 12.5px; font-weight: 600;
+      color: var(--muted); cursor: pointer; border: 1px solid transparent;
+    }
+    .step-chip .num {
+      width: 22px; height: 22px; border-radius: 50%; background: var(--elevated);
+      display: grid; place-items: center; font-size: 11.5px; flex-shrink: 0;
+    }
+    .step-chip.active { border-color: var(--accent); color: var(--text); background: var(--elevated); }
+    .step-chip.active .num { background: var(--accent); color: var(--btn-fg); }
+    .step-chip.done { color: var(--ok-fg); }
+    .step-chip.done .num { background: var(--ok-bg); color: var(--ok-fg); }
 
     .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     button.btn {
-      border: none; border-radius: 9px; padding: 9px 15px; font-weight: 600;
-      font-size: 13px; cursor: pointer; color: #fff;
+      border: none; border-radius: 999px; padding: 10px 18px; font-weight: 600;
+      font-size: 13.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      transition: opacity .15s ease, transform .1s ease;
     }
-    button.btn-primary { background: var(--accent-2); }
-    button.btn-primary:hover { background: #0369a1; }
-    button.btn-secondary { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
-    button.btn-danger { background: #b91c1c; }
-    button.btn:disabled { opacity: .55; cursor: not-allowed; }
+    button.btn:active { transform: scale(0.98); }
+    button.btn-primary { background: var(--accent); color: var(--btn-fg); }
+    button.btn-tonal { background: var(--elevated); color: var(--text); }
+    button.btn-danger { background: var(--err-bg); color: var(--err-fg); }
+    button.btn:disabled { opacity: .5; cursor: not-allowed; }
+    button.btn-lg { padding: 13px 24px; font-size: 14.5px; }
 
-    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
+    .setup-steps { display: flex; flex-direction: column; gap: 8px; }
+    .setup-step {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px; border-radius: 12px; background: var(--elevated);
+    }
+    .setup-step-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .dot.running { background: var(--accent); box-shadow: 0 0 0 4px rgba(168,199,250,.22); }
+    .dot.done { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.error { background: var(--err); }
+    .setup-step-title { font-size: 13px; font-weight: 600; }
+    .setup-step-detail { font-size: 11.5px; color: var(--muted); word-break: break-word; }
+
+    .qr-layout { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+    .qr-box {
+      background: #fff; padding: 12px; border-radius: 16px; width: 204px; height: 204px;
+      display: grid; place-items: center; flex-shrink: 0;
+    }
+    .qr-box svg { width: 180px; height: 180px; }
+    .info-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 12px; background: var(--elevated); font-size: 13px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
     input[type=text], input[type=number], textarea {
       background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+      border-radius: 12px; padding: 9px 12px; font-size: 13px; font-family: inherit; outline: none;
     }
-    .toggle { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
+    input:focus, textarea:focus { border-color: var(--accent); }
+    .toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; cursor: pointer; }
     .toggle input[type=checkbox] {
       appearance: none; -webkit-appearance: none;
-      width: 38px; height: 22px; border-radius: 999px; position: relative;
-      background: #2b303d; border: 1px solid #646e85; cursor: pointer; flex-shrink: 0;
-      transition: background .16s ease, border-color .16s ease;
+      width: 40px; height: 22px; border-radius: 999px; position: relative;
+      background: var(--elevated); border: 1px solid var(--border); cursor: pointer; flex-shrink: 0;
     }
     .toggle input[type=checkbox]::after {
       content: ""; position: absolute; top: 2px; left: 2px;
-      width: 16px; height: 16px; border-radius: 50%; background: #d5dbe7;
+      width: 16px; height: 16px; border-radius: 50%; background: var(--muted);
       transition: transform .16s ease, background .16s ease;
     }
-    .toggle input[type=checkbox]:checked { background: #0284c7; border-color: #38bdf8; }
-    .toggle input[type=checkbox]:checked::after { transform: translateX(16px); background: #ffffff; }
+    .toggle input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+    .toggle input[type=checkbox]:checked::after { transform: translateX(18px); background: var(--btn-fg); }
+
     .proj-list { display: flex; flex-direction: column; gap: 8px; }
     .proj-item {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border);
+      padding: 11px 14px; border-radius: 14px; background: var(--elevated);
     }
-    .proj-meta { min-width: 0; flex: 1; }
-    .proj-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .proj-title { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
     .proj-path { font-family: Consolas, monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; margin-top: 2px; }
+
+    .check-row {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; background: var(--elevated);
+    }
+    .check-name { font-weight: 600; font-size: 12.5px; }
+    .check-detail { font-size: 11.5px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+
     .log-box {
-      background: #050811; border: 1px solid var(--border); border-radius: 10px;
-      padding: 12px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.5;
-      max-height: 260px; overflow-y: auto; white-space: pre-wrap; user-select: text;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; font-family: Consolas, monospace; font-size: 11.5px; line-height: 1.5;
+      max-height: 200px; overflow-y: auto; white-space: pre-wrap; user-select: text; color: var(--muted);
     }
-    .qr-wrap {
-      display: flex; gap: 20px; align-items: center; flex-wrap: wrap;
-    }
-    .qr-box {
-      background: #fff; padding: 10px; border-radius: 12px; width: 196px; height: 196px;
-      display: grid; place-items: center;
-    }
-    .qr-box svg { width: 176px; height: 176px; }
-    .mono { font-family: Consolas, monospace; user-select: text; }
+    details > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent); }
   </style>
 </head>
 <body>
@@ -140,188 +205,197 @@
       <div class="logo">G</div>
       <div>
         <div class="brand-title">Gravity Remote</div>
-        <div class="brand-sub">PC Setup &amp; Diagnostics</div>
+        <div class="brand-sub" id="app-version-text">v...</div>
       </div>
     </div>
-    <button class="nav-btn active" data-page="checks">1. Kiểm tra PC</button>
-    <button class="nav-btn" data-page="config">2. Cài đặt &amp; Startup</button>
-    <button class="nav-btn" data-page="tests">3. Testing Edge Cases</button>
-    <button class="nav-btn" data-page="pair">4. Ghép đôi Mobile</button>
-    <button class="nav-btn" data-page="updates">5. Cập nhật</button>
+
+    <button class="nav-btn active" data-page="home" id="nav-home">Bắt đầu &amp; Kết nối</button>
+    <button class="nav-btn" data-page="projects" id="nav-projects">Dự án</button>
+    <button class="nav-btn" data-page="settings" id="nav-settings">Cài đặt</button>
+
     <div class="sidebar-foot">
-      <div id="app-version-text" style="font-weight:600;color:var(--text);margin-bottom:4px;">Phiên bản: v...</div>
-      <div id="agent-status-text">Agent: đang kiểm tra...</div>
-      <div id="install-path-text" class="muted" style="margin-top:4px;word-break:break-all;"></div>
+      <div id="agent-status-text">Đang kiểm tra...</div>
+      <div class="lang-pill">
+        <button type="button" id="lang-vi" class="active">VI</button>
+        <button type="button" id="lang-en">EN</button>
+      </div>
     </div>
   </aside>
 
   <section class="main">
     <header class="topbar">
-      <h1 id="page-title">Kiểm tra điều kiện hệ thống PC</h1>
-      <span id="overall-badge" class="pill idle">Chưa kiểm tra</span>
+      <h1 id="page-title">Bắt đầu &amp; Kết nối</h1>
+      <span id="overall-badge" class="pill idle">Đang kiểm tra...</span>
     </header>
 
     <div class="content">
-      <div id="auto-upgrade-banner" class="card" style="display:none;margin-bottom:14px;border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.10);">
+      <div id="auto-upgrade-banner" class="card" style="display:none;background:var(--ok-bg);margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <div>
-            <strong style="color:#86efac;">Tự động nâng cấp Listener &amp; Dịch vụ hoàn tất</strong>
-            <div id="auto-upgrade-banner-text" class="muted" style="color:var(--text);margin-top:3px;"></div>
-          </div>
-          <button class="btn btn-secondary" id="btn-dismiss-upgrade-banner" type="button" style="padding:5px 10px;font-size:12px;">Ẩn</button>
+          <div id="auto-upgrade-banner-text" style="color:var(--ok-fg);font-size:13px;font-weight:600;"></div>
+          <button class="btn btn-tonal" id="btn-dismiss-upgrade-banner" type="button" style="padding:6px 12px;font-size:12px;">Ẩn</button>
         </div>
-      </div>
-      <!-- Page 1: Checks -->
-      <div id="page-checks" class="page active">
-        <div class="card">
-          <div class="btn-row" style="justify-content:space-between;">
-            <div>
-              <h3>Trạng thái sẵn sàng kết nối Mobile</h3>
-              <div class="muted">Kiểm tra Windows, dung lượng, `agy` CLI/Auth, mạng LAN/Tailscale, Firewall Private và chế độ Sleep.</div>
-            </div>
-            <div class="btn-row">
-              <button class="btn btn-secondary" id="btn-run-checks">Quét lại hệ thống</button>
-              <button class="btn btn-primary" id="btn-quick-install">Cài đặt &amp; Sửa tự động</button>
-            </div>
-          </div>
-        </div>
-        <div id="checks-list" class="grid-2"></div>
       </div>
 
-      <!-- Page 2: Config & Install -->
-      <div id="page-config" class="page">
-        <div class="card grid-2">
-          <label class="field">
-            <span>Cổng kết nối (TCP Port)</span>
-            <input id="cfg-port" type="number" min="1" max="65535" value="8765" />
-          </label>
-          <label class="field">
-            <span>Mã ghép đôi Pairing PIN (6 số)</span>
-            <div class="btn-row">
-              <input id="cfg-pin" type="text" maxlength="6" style="flex:1;" />
-              <button class="btn btn-secondary" id="btn-gen-pin" type="button">Random</button>
-            </div>
-          </label>
-          <label class="field" style="grid-column: span 2;">
-            <span>Thư mục Workspace cho phép (`allowed_roots`, mỗi dòng 1 đường dẫn)</span>
-            <textarea id="cfg-roots" rows="2"></textarea>
-          </label>
-          <div style="grid-column: span 2; display:flex; flex-direction:column; gap:8px;">
-            <label class="toggle">
-              <input id="cfg-autostart" type="checkbox" checked />
-              <span>Tự động chạy ngầm phần CLI Listener (`GravityRemoteAgent`) khi bật / khởi động lại PC (không mở cửa sổ)</span>
-            </label>
-            <label class="toggle">
-              <input id="cfg-keepawake" type="checkbox" />
-              <span>Tắt tự động Sleep khi cắm nguồn AC (`powercfg /change standby-timeout-ac 0`)</span>
-            </label>
+      <!-- PAGE 1: HOME (3-Step Wizard) -->
+      <div id="page-home" class="page active">
+        <div class="stepper">
+          <div class="step-chip active" id="chip-step-1"><span class="num">1</span><span id="lbl-chip-1">Thiết lập môi trường</span></div>
+          <div class="step-chip" id="chip-step-2"><span class="num">2</span><span id="lbl-chip-2">Đăng nhập Google</span></div>
+          <div class="step-chip" id="chip-step-3"><span class="num">3</span><span id="lbl-chip-3">Kết nối điện thoại</span></div>
+        </div>
+
+        <!-- Step 1 Card -->
+        <div class="card" id="card-step-1">
+          <h2 id="s1-title">Thiết lập hoàn chỉnh chỉ với 1 nút</h2>
+          <div class="muted" id="s1-desc">Tự động kiểm tra Windows, cài đặt Antigravity CLI, cài Git, mở tường lửa riêng tư, bật chạy nền và khởi động dịch vụ.</div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-lg" id="btn-one-click-setup" type="button">Thiết lập tự động</button>
+          </div>
+          <div class="setup-steps" id="setup-steps-list"></div>
+          <details id="setup-log-details" style="display:none;">
+            <summary id="lbl-view-details">Xem nhật ký chi tiết</summary>
+            <div id="install-log" class="log-box" style="margin-top:8px;"></div>
+          </details>
+        </div>
+
+        <!-- Step 2 Card -->
+        <div class="card" id="card-step-2" style="display:none;">
+          <h2 id="s2-title">Đăng nhập tài khoản Google</h2>
+          <div class="muted" id="s2-desc">Môi trường đã sẵn sàng. Hãy đăng nhập tài khoản Google để kích hoạt các mô hình AI Antigravity trên máy tính này.</div>
+          <div id="s2-auth-status" class="muted"></div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-lg" id="btn-agy-login" type="button">Đăng nhập tài khoản Google</button>
+            <button class="btn btn-tonal" id="btn-recheck-login" type="button">Kiểm tra lại</button>
           </div>
         </div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <div class="btn-row" style="justify-content:space-between;">
-            <div>
-              <h3>Quản lý Project (Antigravity Desktop &amp; Workspace)</h3>
-              <div class="muted">Thêm, đổi tên hoặc đồng bộ các Project từ Antigravity Desktop để điều khiển từ điện thoại.</div>
+
+        <!-- Step 3 Card -->
+        <div class="card" id="card-step-3" style="display:none;">
+          <h2 id="s3-title">Quét mã QR từ điện thoại</h2>
+          <div class="muted" id="s3-desc">Mở ứng dụng Gravity Remote trên Android và chọn Quét mã QR để ghép đôi ngay.</div>
+          <div class="qr-layout">
+            <div style="display:flex;flex-direction:column;gap:8px;align-items:center;">
+              <div class="btn-row" id="qr-mode-tabs" style="gap:6px;">
+                <button class="btn btn-primary" id="qr-tab-lan" type="button" style="padding:5px 12px;font-size:12px;">LAN + Tailscale</button>
+                <button class="btn btn-tonal" id="qr-tab-ts" type="button" style="padding:5px 12px;font-size:12px;display:none;">Tailscale</button>
+              </div>
+              <div id="qr-container" class="qr-box"><span class="muted">...</span></div>
             </div>
-            <button class="btn btn-secondary" id="btn-discover-desktop" type="button">Quét từ Antigravity Desktop</button>
+            <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px;">
+              <div class="info-row">
+                <span class="muted" id="lbl-pin">Mã PIN ghép đôi</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong id="pair-pin-val" class="mono" style="font-size:16px;color:var(--accent);">-</strong>
+                  <button class="btn btn-tonal" id="btn-copy-pin" type="button" style="padding:4px 10px;font-size:11.5px;">Sao chép</button>
+                </div>
+              </div>
+              <div class="info-row">
+                <span class="muted">LAN</span>
+                <span id="pair-lan-url" class="mono" style="font-size:12px;">-</span>
+              </div>
+              <div class="info-row" id="row-ts-url" style="display:none;">
+                <span class="muted">Tailscale</span>
+                <span id="pair-ts-url" class="mono" style="font-size:12px;">-</span>
+              </div>
+              <div class="btn-row" style="margin-top:6px;">
+                <button class="btn btn-primary" id="btn-min-tray" type="button">Thu nhỏ xuống khay hệ thống</button>
+                <button class="btn btn-tonal" id="btn-start-agent" type="button">Khởi động lại dịch vụ</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 2: PROJECTS -->
+      <div id="page-projects" class="page">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2 id="proj-title">Quản lý dự án</h2>
+              <div class="muted" id="proj-desc">Thêm thư mục dự án hoặc đồng bộ từ Antigravity trên máy tính để điều khiển từ điện thoại.</div>
+            </div>
+            <button class="btn btn-tonal" id="btn-discover-desktop" type="button">Đồng bộ từ Antigravity</button>
           </div>
           <div class="btn-row">
-            <input id="new-proj-path" type="text" placeholder="Đường dẫn thư mục (VD: E:\Projects\MyApp)" style="flex:2;min-width:200px;" />
+            <input id="new-proj-path" type="text" placeholder="E:\Projects\MyApp" style="flex:2;min-width:200px;" />
             <input id="new-proj-name" type="text" placeholder="Tên hiển thị (tùy chọn)" style="flex:1;min-width:130px;" />
-            <button class="btn btn-secondary" id="btn-browse-proj" type="button">Chọn thư mục...</button>
-            <button class="btn btn-primary" id="btn-add-proj" type="button">Thêm Project</button>
+            <button class="btn btn-tonal" id="btn-browse-proj" type="button">Chọn thư mục</button>
+            <button class="btn btn-primary" id="btn-add-proj" type="button">Thêm</button>
           </div>
           <div id="desktop-discovered-box" class="proj-list" style="display:none;"></div>
           <div id="managed-projects-list" class="proj-list"></div>
         </div>
-        <div class="card btn-row">
-          <button class="btn btn-primary" id="btn-save-install">Lưu cấu hình &amp; Cài đặt vào Windows</button>
-          <button class="btn btn-secondary" id="btn-install-agy">Cài / Cập nhật `agy` CLI</button>
-          <button class="btn btn-secondary" id="btn-agy-login">Đăng nhập Google (`agy acp --login`)</button>
-          <button class="btn btn-danger" id="btn-uninstall">Gỡ cài đặt</button>
-        </div>
-        <div class="card">
-          <h3>Nhật ký cài đặt</h3>
-          <div id="install-log" class="log-box">Sẵn sàng.</div>
-        </div>
       </div>
 
-      <!-- Page 3: Comprehensive Edge-Case Tests -->
-      <div id="page-tests" class="page">
-        <div class="card btn-row" style="justify-content:space-between;">
-          <div>
-            <h3>Bộ kiểm thử mọi tình huống (Edge-Case Diagnostics)</h3>
-            <div class="muted">Test thật: ACP initialize/cancel, bind LAN &amp; 127.0.0.1, Auth 401/429 brute-force, Path Traversal 403, Approval Timeout Deny, WS ReplayBuffer.</div>
+      <!-- PAGE 3: SETTINGS & DIAGNOSTICS -->
+      <div id="page-settings" class="page">
+        <div class="card">
+          <h2 id="set-conn-title">Cấu hình kết nối</h2>
+          <div class="grid-2">
+            <label class="field">
+              <span id="lbl-cfg-port">Cổng kết nối (TCP)</span>
+              <input id="cfg-port" type="number" min="1" max="65535" value="8765" />
+            </label>
+            <label class="field">
+              <span id="lbl-cfg-pin">Mã PIN ghép đôi (6 số)</span>
+              <div class="btn-row">
+                <input id="cfg-pin" type="text" maxlength="6" style="flex:1;" />
+                <button class="btn btn-tonal" id="btn-gen-pin" type="button">Tạo mới</button>
+              </div>
+            </label>
           </div>
+          <label class="toggle">
+            <span id="lbl-autostart">Tự chạy nền khi khởi động Windows</span>
+            <input id="cfg-autostart" type="checkbox" checked />
+          </label>
+          <label class="toggle">
+            <span id="lbl-keepawake">Không tự ngủ khi cắm nguồn điện</span>
+            <input id="cfg-keepawake" type="checkbox" />
+          </label>
           <div class="btn-row">
-            <button class="btn btn-primary" id="btn-run-tests">Chạy toàn bộ Test Suite</button>
-            <button class="btn btn-secondary" id="btn-export-report">Xuất Diagnostic JSON</button>
+            <button class="btn btn-primary" id="btn-save-install" type="button">Lưu &amp; Áp dụng</button>
+            <button class="btn btn-tonal" id="btn-rerun-setup" type="button">Chạy lại thiết lập tự động</button>
           </div>
         </div>
-        <div id="tests-list" class="grid-2"></div>
+
         <div class="card">
-          <h3>Chi tiết kết quả</h3>
-          <div id="tests-log" class="log-box">Bấm "Chạy toàn bộ Test Suite" để kiểm tra toàn diện.</div>
-        </div>
-      </div>
-
-      <!-- Page 4: Pair -->
-      <div id="page-pair" class="page">
-        <div class="card qr-wrap">
-          <div style="display:flex;flex-direction:column;gap:8px;align-items:center;">
-            <div class="btn-row" id="qr-mode-tabs" style="gap:6px;">
-              <button class="btn btn-primary" id="qr-tab-lan" type="button" style="padding:5px 10px;font-size:12px;">LAN + Tailscale</button>
-              <button class="btn btn-secondary" id="qr-tab-ts" type="button" style="padding:5px 10px;font-size:12px;display:none;">Tailscale Riêng</button>
-            </div>
-            <div id="qr-container" class="qr-box"><span class="muted">Chưa có QR</span></div>
-          </div>
-          <div style="flex:1; min-width:240px; display:flex; flex-direction:column; gap:8px;">
-            <h3>Thông tin kết nối trên điện thoại</h3>
-            <div><span class="muted">LAN URL:</span> <span id="pair-lan-url" class="mono">-</span></div>
-            <div><span class="muted">Tailscale URL:</span> <span id="pair-ts-url" class="mono">-</span></div>
-            <div><span class="muted">Pairing PIN:</span> <strong id="pair-pin-val" class="mono">-</strong></div>
-            <div class="muted" style="font-size:12px;">Quét QR 1 lần để tự động lưu cả LAN Wi-Fi và Tailscale 4G/5G.</div>
-            <div class="btn-row" style="margin-top:8px;">
-              <button class="btn btn-primary" id="btn-start-agent">Khởi động / Restart Listener ngầm</button>
-              <button class="btn btn-secondary" id="btn-min-tray">Thu nhỏ xuống System Tray</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Page 5: Updates -->
-      <div id="page-updates" class="page">
-        <div class="card">
-          <div class="btn-row" style="justify-content:space-between;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div>
-              <h3>Cập nhật từ GitHub Releases (<span class="mono">Tiendat99/GravityRemote</span>)</h3>
-              <div class="muted">Chỉ kiểm tra khi bạn chủ động bấm nút. Khi chạy bản Setup mới hơn, hệ thống tự động cập nhật toàn bộ Listener &amp; dịch vụ đang chạy.</div>
+              <h2 id="set-upd-title">Cập nhật ứng dụng</h2>
+              <div class="muted" id="upd-message">Kiểm tra phiên bản mới nhất trên GitHub.</div>
             </div>
-            <div class="btn-row">
-              <button class="btn btn-primary" id="btn-check-update" type="button">Kiểm tra cập nhật</button>
-              <button class="btn btn-secondary" id="btn-open-releases" type="button">Mở GitHub Releases</button>
-            </div>
+            <span id="upd-status-pill" class="pill idle">-</span>
           </div>
-        </div>
-
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div>
-              <div class="muted">Phiên bản hiện tại: <strong id="upd-cur-ver" class="mono" style="color:var(--text);">v-</strong></div>
-              <div class="muted" style="margin-top:4px;">Phiên bản mới nhất trên GitHub: <strong id="upd-latest-ver" class="mono" style="color:var(--accent);">-</strong></div>
-            </div>
-            <span id="upd-status-pill" class="pill idle">Chưa kiểm tra</span>
-          </div>
-          <div id="upd-message" class="muted">Bấm "Kiểm tra cập nhật" để kiểm tra phiên bản mới nhất trên GitHub.</div>
+          <div class="muted"><span id="lbl-cur-ver">Hiện tại:</span> <strong id="upd-cur-ver" class="mono">v-</strong> · <span id="lbl-latest-ver">Mới nhất:</span> <strong id="upd-latest-ver" class="mono">-</strong></div>
           <div id="upd-asset-info" class="muted mono" style="display:none;font-size:12px;"></div>
-          <div class="btn-row" id="upd-action-row" style="display:none;">
-            <button class="btn btn-primary" id="btn-apply-update" type="button">Tải &amp; Cập nhật tự động ngay</button>
+          <div class="btn-row">
+            <button class="btn btn-tonal" id="btn-check-update" type="button">Kiểm tra cập nhật</button>
+            <button class="btn btn-primary" id="btn-apply-update" type="button" style="display:none;">Tải &amp; Cài đặt</button>
+            <button class="btn btn-tonal" id="btn-open-releases" type="button">GitHub Releases</button>
           </div>
+          <div id="upd-notes" class="log-box" style="display:none;"></div>
         </div>
 
         <div class="card">
-          <h3>Ghi chú phát hành (Release Notes)</h3>
-          <div id="upd-notes" class="log-box">Chưa có dữ liệu.</div>
+          <details>
+            <summary id="lbl-adv-diag">Chẩn đoán &amp; Nâng cao</summary>
+            <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
+              <label class="field">
+                <span id="lbl-roots">Thư mục làm việc cho phép (mỗi dòng 1 đường dẫn)</span>
+                <textarea id="cfg-roots" rows="2"></textarea>
+              </label>
+              <div class="btn-row">
+                <button class="btn btn-tonal" id="btn-run-checks" type="button">Quét chẩn đoán hệ thống</button>
+                <button class="btn btn-tonal" id="btn-run-tests" type="button">Chạy bộ kiểm thử</button>
+                <button class="btn btn-tonal" id="btn-export-report" type="button">Xuất báo cáo JSON</button>
+                <button class="btn btn-danger" id="btn-uninstall" type="button">Gỡ cài đặt</button>
+              </div>
+              <div id="checks-list" class="grid-2"></div>
+              <div id="tests-list" class="grid-2"></div>
+              <div id="tests-log" class="log-box" style="display:none;"></div>
+              <div id="install-path-text" class="muted mono" style="font-size:11.5px;"></div>
+            </div>
+          </details>
         </div>
       </div>
     </div>
@@ -330,18 +404,268 @@
 
 <script>
 (() => {
-  const titles = {
-    checks: "Kiểm tra điều kiện hệ thống PC",
-    config: "Cấu hình & Tự động khởi động cùng Windows",
-    tests: "Testing toàn diện mọi Case",
-    pair: "Ghép đôi với điện thoại",
-    updates: "Kiểm tra & Cập nhật Gravity Remote"
+  const I18N = {
+    vi: {
+      navHome: "Bắt đầu & Kết nối",
+      navProjects: "Dự án",
+      navSettings: "Cài đặt",
+      badgeReady: "Sẵn sàng kết nối",
+      badgeLogin: "Cần đăng nhập",
+      badgeSetup: "Chưa thiết lập",
+      badgeChecking: "Đang kiểm tra...",
+      agentRunning: "Dịch vụ nền: Đang chạy",
+      agentStopped: "Dịch vụ nền: Chưa chạy",
+      dismiss: "Ẩn",
+      chip1: "Thiết lập môi trường",
+      chip2: "Đăng nhập Google",
+      chip3: "Kết nối điện thoại",
+      s1Title: "Thiết lập hoàn chỉnh chỉ với 1 nút",
+      s1Desc: "Tự động kiểm tra Windows, cài Antigravity CLI, cài Git, mở tường lửa riêng tư và khởi chạy dịch vụ nền.",
+      btnOneClick: "Thiết lập tự động",
+      btnSettingUp: "Đang thiết lập...",
+      viewDetails: "Xem nhật ký chi tiết",
+      s2Title: "Đăng nhập tài khoản Google",
+      s2Desc: "Môi trường đã sẵn sàng. Hãy đăng nhập Google để kích hoạt các mô hình AI Antigravity.",
+      btnLogin: "Đăng nhập tài khoản Google",
+      btnRecheck: "Kiểm tra lại",
+      s3Title: "Quét mã QR từ điện thoại",
+      s3Desc: "Mở ứng dụng Gravity Remote trên điện thoại và chọn Quét mã QR để kết nối ngay.",
+      lblPin: "Mã PIN ghép đôi",
+      copy: "Sao chép",
+      copied: "Đã chép",
+      btnTray: "Thu nhỏ xuống khay hệ thống",
+      btnRestart: "Khởi động lại dịch vụ",
+      projTitle: "Quản lý dự án",
+      projDesc: "Thêm thư mục dự án hoặc đồng bộ từ Antigravity trên máy tính để điều khiển từ điện thoại.",
+      btnSyncDesktop: "Đồng bộ từ Antigravity",
+      phProjPath: "Đường dẫn thư mục (VD: E:\\Projects\\MyApp)",
+      phProjName: "Tên hiển thị (tùy chọn)",
+      btnBrowse: "Chọn thư mục",
+      btnAdd: "Thêm",
+      noProjects: "Chưa có dự án nào. Hãy thêm thư mục hoặc bấm Đồng bộ từ Antigravity.",
+      noDesktopExtra: "Không tìm thấy thêm thư mục nào từ Antigravity.",
+      rename: "Đổi tên",
+      remove: "Gỡ",
+      saveBtn: "Lưu",
+      cancelBtn: "Hủy",
+      renamePrompt: "Nhập tên hiển thị mới cho dự án:",
+      added: "Đã thêm",
+      importBtn: "+ Nhập",
+      setConnTitle: "Cấu hình kết nối",
+      lblPort: "Cổng kết nối (TCP)",
+      lblPinCfg: "Mã PIN ghép đôi (6 số)",
+      btnGenPin: "Tạo mới",
+      lblAutostart: "Tự chạy nền khi khởi động Windows",
+      lblKeepAwake: "Không tự ngủ khi cắm nguồn điện",
+      btnSave: "Lưu & Áp dụng",
+      btnRerun: "Chạy lại thiết lập tự động",
+      setUpdTitle: "Cập nhật ứng dụng",
+      updIdle: "Kiểm tra phiên bản mới nhất trên GitHub.",
+      lblCurVer: "Hiện tại:",
+      lblLatestVer: "Mới nhất:",
+      btnCheckUpd: "Kiểm tra cập nhật",
+      btnApplyUpd: "Tải & Cài đặt",
+      advDiag: "Chẩn đoán & Nâng cao",
+      lblRoots: "Thư mục làm việc cho phép (mỗi dòng 1 đường dẫn)",
+      btnRunChecks: "Quét chẩn đoán hệ thống",
+      btnRunTests: "Chạy bộ kiểm thử",
+      btnExport: "Xuất báo cáo JSON",
+      btnUninstall: "Gỡ cài đặt",
+      checking: "Đang kiểm tra...",
+      downloading: "Đang tải...",
+      installing: "Đang cài đặt...",
+      updErr: "Lỗi kiểm tra",
+      hasUpdate: "Có bản mới",
+      upToDate: "Mới nhất",
+      stepSystem: "Kiểm tra Windows & ổ đĩa",
+      stepAgy: "Cài đặt Antigravity CLI (agy)",
+      stepGit: "Kiểm tra & cài đặt Git",
+      stepAgent: "Cài đặt dịch vụ Gravity Remote",
+      stepNet: "Cấu hình mạng & Tường lửa",
+      stepVerify: "Khởi chạy & xác thực kết nối",
+      waiting: "Chờ chạy",
+      done: "Hoàn tất",
+      warn: "Lưu ý",
+      err: "Lỗi"
+    },
+    en: {
+      navHome: "Start & Connect",
+      navProjects: "Projects",
+      navSettings: "Settings",
+      badgeReady: "Ready to connect",
+      badgeLogin: "Sign-in needed",
+      badgeSetup: "Setup needed",
+      badgeChecking: "Checking...",
+      agentRunning: "Background service: Running",
+      agentStopped: "Background service: Stopped",
+      dismiss: "Dismiss",
+      chip1: "Environment setup",
+      chip2: "Google sign-in",
+      chip3: "Connect phone",
+      s1Title: "Complete setup in one click",
+      s1Desc: "Automatically verifies Windows, installs Antigravity CLI & Git, configures Private firewall, and starts the background service.",
+      btnOneClick: "One-Click Setup",
+      btnSettingUp: "Setting up...",
+      viewDetails: "View detailed logs",
+      s2Title: "Sign in with Google",
+      s2Desc: "Environment is ready. Sign in with Google to enable Antigravity AI models on this PC.",
+      btnLogin: "Sign in with Google",
+      btnRecheck: "Re-check",
+      s3Title: "Scan QR code from your phone",
+      s3Desc: "Open Gravity Remote on Android and tap Scan QR to pair right away.",
+      lblPin: "Pairing PIN",
+      copy: "Copy",
+      copied: "Copied",
+      btnTray: "Minimize to system tray",
+      btnRestart: "Restart service",
+      projTitle: "Manage Projects",
+      projDesc: "Add workspace folders or sync from Antigravity on this PC for mobile control.",
+      btnSyncDesktop: "Sync from Antigravity",
+      phProjPath: "Folder path (e.g. E:\\Projects\\MyApp)",
+      phProjName: "Display name (optional)",
+      btnBrowse: "Browse",
+      btnAdd: "Add",
+      noProjects: "No projects yet. Add a folder or sync from Antigravity.",
+      noDesktopExtra: "No additional workspaces found from Antigravity.",
+      rename: "Rename",
+      remove: "Remove",
+      saveBtn: "Save",
+      cancelBtn: "Cancel",
+      renamePrompt: "Enter new display name:",
+      added: "Added",
+      importBtn: "+ Import",
+      setConnTitle: "Connection settings",
+      lblPort: "Port (TCP)",
+      lblPinCfg: "Pairing PIN (6 digits)",
+      btnGenPin: "Random",
+      lblAutostart: "Start automatically with Windows",
+      lblKeepAwake: "Keep PC awake on AC power",
+      btnSave: "Save & Apply",
+      btnRerun: "Re-run One-Click Setup",
+      setUpdTitle: "App updates",
+      updIdle: "Check GitHub for the latest release.",
+      lblCurVer: "Current:",
+      lblLatestVer: "Latest:",
+      btnCheckUpd: "Check for updates",
+      btnApplyUpd: "Download & Install",
+      advDiag: "Diagnostics & Advanced",
+      lblRoots: "Allowed workspace roots (one per line)",
+      btnRunChecks: "Run system diagnostics",
+      btnRunTests: "Run test suite",
+      btnExport: "Export diagnostic JSON",
+      btnUninstall: "Uninstall",
+      checking: "Checking...",
+      downloading: "Downloading...",
+      installing: "Installing...",
+      updErr: "Check failed",
+      hasUpdate: "Update available",
+      upToDate: "Up to date",
+      stepSystem: "Check Windows & Disk Space",
+      stepAgy: "Install Antigravity CLI (agy)",
+      stepGit: "Check & Install Git",
+      stepAgent: "Install Gravity Remote Agent",
+      stepNet: "Configure Network & Firewall",
+      stepVerify: "Start & Verify Connection",
+      waiting: "Pending",
+      done: "Done",
+      warn: "Note",
+      err: "Error"
+    }
   };
 
+  let curLang = "vi";
+  let activePage = "home";
+  let setupBusy = false;
+  let stepStates = {};
+  let lastReadiness = null;
+  let lastState = null;
+  let latestQrLan = "";
+  let latestQrTs = "";
+  let activeQrMode = "lan";
+  let currentReleaseUrl = "https://github.com/Tiendat99/GravityRemote/releases";
+  let initialPageApplied = false;
+
+  const $ = (id) => document.getElementById(id);
+  const t = () => I18N[curLang] || I18N.vi;
+
+  function applyLanguageStrings() {
+    const tr = t();
+    document.documentElement.lang = curLang;
+    $("lang-vi").classList.toggle("active", curLang === "vi");
+    $("lang-en").classList.toggle("active", curLang === "en");
+
+    $("nav-home").textContent = tr.navHome;
+    $("nav-projects").textContent = tr.navProjects;
+    $("nav-settings").textContent = tr.navSettings;
+    updateTopbarTitle();
+
+    $("btn-dismiss-upgrade-banner").textContent = tr.dismiss;
+    $("lbl-chip-1").textContent = tr.chip1;
+    $("lbl-chip-2").textContent = tr.chip2;
+    $("lbl-chip-3").textContent = tr.chip3;
+
+    $("s1-title").textContent = tr.s1Title;
+    $("s1-desc").textContent = tr.s1Desc;
+    $("btn-one-click-setup").textContent = setupBusy ? tr.btnSettingUp : tr.btnOneClick;
+    $("lbl-view-details").textContent = tr.viewDetails;
+
+    $("s2-title").textContent = tr.s2Title;
+    $("s2-desc").textContent = tr.s2Desc;
+    $("btn-agy-login").textContent = tr.btnLogin;
+    $("btn-recheck-login").textContent = tr.btnRecheck;
+
+    $("s3-title").textContent = tr.s3Title;
+    $("s3-desc").textContent = tr.s3Desc;
+    $("lbl-pin").textContent = tr.lblPin;
+    $("btn-copy-pin").textContent = tr.copy;
+    $("btn-min-tray").textContent = tr.btnTray;
+    $("btn-start-agent").textContent = tr.btnRestart;
+
+    $("proj-title").textContent = tr.projTitle;
+    $("proj-desc").textContent = tr.projDesc;
+    $("btn-discover-desktop").textContent = tr.btnSyncDesktop;
+    $("new-proj-path").placeholder = tr.phProjPath;
+    $("new-proj-name").placeholder = tr.phProjName;
+    $("btn-browse-proj").textContent = tr.btnBrowse;
+    $("btn-add-proj").textContent = tr.btnAdd;
+
+    $("set-conn-title").textContent = tr.setConnTitle;
+    $("lbl-cfg-port").textContent = tr.lblPort;
+    $("lbl-cfg-pin").textContent = tr.lblPinCfg;
+    $("btn-gen-pin").textContent = tr.btnGenPin;
+    $("lbl-autostart").textContent = tr.lblAutostart;
+    $("lbl-keepawake").textContent = tr.lblKeepAwake;
+    $("btn-save-install").textContent = tr.btnSave;
+    $("btn-rerun-setup").textContent = tr.btnRerun;
+
+    $("set-upd-title").textContent = tr.setUpdTitle;
+    $("lbl-cur-ver").textContent = tr.lblCurVer;
+    $("lbl-latest-ver").textContent = tr.lblLatestVer;
+    $("btn-check-update").textContent = tr.btnCheckUpd;
+    $("btn-apply-update").textContent = tr.btnApplyUpd;
+
+    $("lbl-adv-diag").textContent = tr.advDiag;
+    $("lbl-roots").textContent = tr.lblRoots;
+    $("btn-run-checks").textContent = tr.btnRunChecks;
+    $("btn-run-tests").textContent = tr.btnRunTests;
+    $("btn-export-report").textContent = tr.btnExport;
+    $("btn-uninstall").textContent = tr.btnUninstall;
+
+    if (lastState) renderReadiness(lastState);
+    renderSetupSteps();
+  }
+
+  function updateTopbarTitle() {
+    const tr = t();
+    const map = { home: tr.navHome, projects: tr.navProjects, settings: tr.navSettings };
+    $("page-title").textContent = map[activePage] || tr.navHome;
+  }
+
   function activatePage(id) {
+    activePage = id;
     document.querySelectorAll(".nav-btn").forEach((n) => n.classList.toggle("active", n.dataset.page === id));
     document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + id));
-    document.getElementById("page-title").textContent = titles[id] || "";
+    updateTopbarTitle();
   }
 
   document.querySelectorAll(".nav-btn").forEach((b) => {
@@ -352,6 +676,87 @@
     window.ipc.postMessage(JSON.stringify({ action, ...payload }));
   }
 
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function renderSetupSteps() {
+    const tr = t();
+    const defs = [
+      { id: "system", title: tr.stepSystem },
+      { id: "agy", title: tr.stepAgy },
+      { id: "git", title: tr.stepGit },
+      { id: "agent", title: tr.stepAgent },
+      { id: "network", title: tr.stepNet },
+      { id: "verify", title: tr.stepVerify },
+    ];
+    const root = $("setup-steps-list");
+    root.innerHTML = "";
+    for (const d of defs) {
+      const st = stepStates[d.id] || { status: "pending", detail: "" };
+      const badgeCls = st.status === "done" ? "pass" : (st.status === "warn" ? "warn" : (st.status === "error" ? "fail" : "idle"));
+      const badgeTxt = st.status === "done" ? tr.done : (st.status === "warn" ? tr.warn : (st.status === "error" ? tr.err : (st.status === "running" ? tr.checking : tr.waiting)));
+      const row = document.createElement("div");
+      row.className = "setup-step";
+      row.innerHTML = `
+        <div class="setup-step-left">
+          <span class="dot ${esc(st.status)}"></span>
+          <div>
+            <div class="setup-step-title">${esc(st.title || d.title)}</div>
+            ${st.detail ? `<div class="setup-step-detail">${esc(st.detail)}</div>` : ""}
+          </div>
+        </div>
+        <span class="pill ${badgeCls}">${esc(badgeTxt)}</span>
+      `;
+      root.appendChild(row);
+    }
+  }
+
+  function renderReadiness(ev) {
+    const tr = t();
+    const r = ev.readiness;
+    lastReadiness = r;
+    if (!r) return;
+
+    if (!setupBusy) {
+      stepStates = {
+        system: { status: "done", detail: "" },
+        agy: { status: r.agy_installed ? "done" : "pending", detail: r.agy_version || "" },
+        git: { status: r.git_installed ? "done" : (r.environment_ready ? "warn" : "pending"), detail: "" },
+        agent: { status: r.agent_installed ? "done" : "pending", detail: "" },
+        network: { status: r.firewall_ready ? "done" : "pending", detail: "" },
+        verify: { status: r.agent_running ? "done" : "pending", detail: "" },
+      };
+      renderSetupSteps();
+    }
+
+    const envDone = r.environment_ready;
+    const loginDone = envDone && r.agy_logged_in;
+
+    $("chip-step-1").className = "step-chip " + (envDone ? "done" : "active");
+    $("chip-step-2").className = "step-chip " + (loginDone ? "done" : (envDone ? "active" : ""));
+    $("chip-step-3").className = "step-chip " + (loginDone ? "active done" : "");
+
+    $("card-step-1").style.display = (!envDone || setupBusy) ? "flex" : "none";
+    $("card-step-2").style.display = (envDone && !loginDone && !setupBusy) ? "flex" : "none";
+    $("card-step-3").style.display = (loginDone && !setupBusy) ? "flex" : "none";
+
+    const badge = $("overall-badge");
+    if (loginDone) {
+      badge.className = "pill pass";
+      badge.textContent = tr.badgeReady;
+    } else if (envDone) {
+      badge.className = "pill warn";
+      badge.textContent = tr.badgeLogin;
+    } else {
+      badge.className = "pill idle";
+      badge.textContent = tr.badgeSetup;
+    }
+
+    $("agent-status-text").textContent = r.agent_running ? tr.agentRunning : tr.agentStopped;
+    $("s2-auth-status").textContent = r.auth_detail || "";
+  }
+
   function pillClass(status) {
     if (status === "Pass") return "pass";
     if (status === "Warn") return "warn";
@@ -360,26 +765,19 @@
   }
 
   function renderChecks(items) {
-    const root = document.getElementById("checks-list");
+    const root = $("checks-list");
     root.innerHTML = "";
-    let hasFail = false, hasWarn = false;
     for (const it of items || []) {
-      if (it.status === "Fail") hasFail = true;
-      if (it.status === "Warn") hasWarn = true;
       const row = document.createElement("div");
       row.className = "check-row";
       row.innerHTML = `<div><div class="check-name">${esc(it.name)}</div><div class="check-detail">${esc(it.detail)}</div></div>
         <span class="pill ${pillClass(it.status)}">${esc(it.status.toUpperCase())}</span>`;
       root.appendChild(row);
     }
-    const badge = document.getElementById("overall-badge");
-    if (hasFail) { badge.className = "pill fail"; badge.textContent = "Cần sửa lỗi"; }
-    else if (hasWarn) { badge.className = "pill warn"; badge.textContent = "Có cảnh báo"; }
-    else if ((items || []).length > 0) { badge.className = "pill pass"; badge.textContent = "Sẵn sàng kết nối"; }
   }
 
   function renderTests(items) {
-    const root = document.getElementById("tests-list");
+    const root = $("tests-list");
     root.innerHTML = "";
     const lines = [];
     for (const it of items || []) {
@@ -390,39 +788,64 @@
       root.appendChild(row);
       lines.push(`[${it.status.toUpperCase()}] ${it.name}: ${it.detail} (${it.duration_ms} ms)`);
     }
-    document.getElementById("tests-log").textContent = lines.join("\n") || "Chưa có kết quả.";
-  }
-
-  function esc(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    const logEl = $("tests-log");
+    logEl.style.display = lines.length ? "block" : "none";
+    logEl.textContent = lines.join("\n");
   }
 
   function renderProjects(items) {
-    const root = document.getElementById("managed-projects-list");
+    const tr = t();
+    const root = $("managed-projects-list");
     root.innerHTML = "";
     if (!items || items.length === 0) {
-      root.innerHTML = `<div class="muted">Chưa có project nào. Hãy thêm thư mục hoặc quét từ Antigravity Desktop.</div>`;
+      root.innerHTML = `<div class="muted">${esc(tr.noProjects)}</div>`;
       return;
     }
     for (const p of items) {
       const row = document.createElement("div");
       row.className = "proj-item";
-      const badge = p.source === "desktop" ? "Desktop" : (p.is_managed ? "Managed" : "Discovered");
       row.innerHTML = `
-        <div class="proj-meta">
-          <div class="proj-title">${esc(p.name)} <span class="pill idle">${esc(badge)}</span>${p.pinned ? '<span class="pill pass">PINNED</span>' : ''}</div>
+        <div style="min-width:0;flex:1;">
+          <div class="proj-title">${esc(p.name)}</div>
           <div class="proj-path">${esc(p.path)}</div>
+          <div class="btn-row" data-role="rename-box" style="display:none;margin-top:8px;">
+            <input type="text" data-role="rename-input" value="${esc(p.name)}" style="flex:1;min-width:140px;padding:6px 10px;font-size:12.5px;" />
+            <button class="btn btn-primary" type="button" data-action="save-rename" style="padding:6px 12px;font-size:12px;">${esc(tr.saveBtn || "OK")}</button>
+            <button class="btn btn-tonal" type="button" data-action="cancel-rename" style="padding:6px 12px;font-size:12px;">${esc(tr.cancelBtn || "✕")}</button>
+          </div>
         </div>
-        <div class="btn-row">
-          <button class="btn btn-secondary" type="button" data-action="rename" style="padding:6px 10px;font-size:12px;">Đổi tên</button>
-          <button class="btn btn-danger" type="button" data-action="remove" style="padding:6px 10px;font-size:12px;">Gỡ</button>
+        <div class="btn-row" data-role="actions">
+          <button class="btn btn-tonal" type="button" data-action="rename" style="padding:6px 12px;font-size:12px;">${esc(tr.rename)}</button>
+          <button class="btn btn-danger" type="button" data-action="remove" style="padding:6px 12px;font-size:12px;">${esc(tr.remove)}</button>
         </div>`;
-      row.querySelector('[data-action="rename"]').onclick = () => {
-        const nextName = prompt("Nhập tên hiển thị mới cho project:", p.name);
-        if (nextName && nextName.trim()) {
-          send("edit_project", { id: p.id, name: nextName.trim() });
+      const renameBox = row.querySelector('[data-role="rename-box"]');
+      const actionsBox = row.querySelector('[data-role="actions"]');
+      const renameInput = row.querySelector('[data-role="rename-input"]');
+      const submitRename = () => {
+        const nextName = renameInput.value.trim();
+        if (nextName && nextName !== p.name) {
+          send("edit_project", { id: p.id, name: nextName });
+        } else {
+          renameBox.style.display = "none";
+          actionsBox.style.display = "flex";
         }
       };
+      row.querySelector('[data-action="rename"]').onclick = () => {
+        renameBox.style.display = "flex";
+        actionsBox.style.display = "none";
+        renameInput.value = p.name;
+        renameInput.focus();
+        renameInput.select();
+      };
+      row.querySelector('[data-action="save-rename"]').onclick = submitRename;
+      row.querySelector('[data-action="cancel-rename"]').onclick = () => {
+        renameBox.style.display = "none";
+        actionsBox.style.display = "flex";
+      };
+      renameInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); submitRename(); }
+        if (ev.key === "Escape") { renameBox.style.display = "none"; actionsBox.style.display = "flex"; }
+      });
       row.querySelector('[data-action="remove"]').onclick = () => {
         send("remove_project", { id: p.id });
       };
@@ -431,25 +854,23 @@
   }
 
   function renderDesktopProjects(items) {
-    const box = document.getElementById("desktop-discovered-box");
+    const tr = t();
+    const box = $("desktop-discovered-box");
     box.innerHTML = "";
+    box.style.display = "flex";
     if (!items || items.length === 0) {
-      box.style.display = "flex";
-      box.innerHTML = `<div class="muted">Không tìm thấy thêm workspace nào từ Antigravity Desktop.</div>`;
+      box.innerHTML = `<div class="muted">${esc(tr.noDesktopExtra)}</div>`;
       return;
     }
-    box.style.display = "flex";
     for (const d of items) {
       const row = document.createElement("div");
       row.className = "proj-item";
       row.innerHTML = `
-        <div class="proj-meta">
-          <div class="proj-title">${esc(d.name)} <span class="pill ${d.is_managed ? 'pass' : 'warn'}">${d.is_managed ? 'Đã có' : 'Desktop (' + d.conversation_count + ' chats)'}</span></div>
+        <div style="min-width:0;flex:1;">
+          <div class="proj-title">${esc(d.name)} <span class="pill ${d.is_managed ? 'pass' : 'idle'}">${d.is_managed ? esc(tr.added) : d.conversation_count}</span></div>
           <div class="proj-path">${esc(d.path)}</div>
         </div>
-        <div class="btn-row">
-          <button class="btn ${d.is_managed ? 'btn-secondary' : 'btn-primary'}" type="button" ${d.is_managed ? 'disabled' : ''} style="padding:6px 10px;font-size:12px;">${d.is_managed ? 'Đã thêm' : '+ Nhập'}</button>
-        </div>`;
+        <button class="btn ${d.is_managed ? 'btn-tonal' : 'btn-primary'}" type="button" ${d.is_managed ? 'disabled' : ''} style="padding:6px 12px;font-size:12px;">${d.is_managed ? esc(tr.added) : esc(tr.importBtn)}</button>`;
       if (!d.is_managed) {
         row.querySelector("button").onclick = () => {
           send("add_project", { path: d.path, name: d.name, source: "desktop" });
@@ -463,187 +884,248 @@
 
   function readConfigForm() {
     return {
-      port: parseInt(document.getElementById("cfg-port").value, 10) || 8765,
-      pairing_pin: document.getElementById("cfg-pin").value.trim(),
-      allowed_roots: document.getElementById("cfg-roots").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-      auto_start: document.getElementById("cfg-autostart").checked,
-      keep_awake: document.getElementById("cfg-keepawake").checked,
+      port: parseInt($("cfg-port").value, 10) || 8765,
+      pairing_pin: $("cfg-pin").value.trim(),
+      allowed_roots: $("cfg-roots").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+      auto_start: $("cfg-autostart").checked,
+      keep_awake: $("cfg-keepawake").checked,
+      language: curLang,
     };
   }
 
-  let latestQrLan = "";
-  let latestQrTs = "";
-  let activeQrMode = "lan";
-  let currentReleaseUrl = "https://github.com/Tiendat99/GravityRemote/releases";
-  let initialPageApplied = false;
-
   function renderActiveQr() {
-    const box = document.getElementById("qr-container");
+    const box = $("qr-container");
     const svg = activeQrMode === "ts" && latestQrTs ? latestQrTs : latestQrLan;
     if (svg) box.innerHTML = svg;
-    document.getElementById("qr-tab-lan").className = activeQrMode === "lan" ? "btn btn-primary" : "btn btn-secondary";
-    document.getElementById("qr-tab-ts").className = activeQrMode === "ts" ? "btn btn-primary" : "btn btn-secondary";
-  }
-
-  function formatBytes(bytes) {
-    if (!bytes) return "";
-    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + " MB";
-    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
-    return bytes + " B";
+    $("qr-tab-lan").className = activeQrMode === "lan" ? "btn btn-primary" : "btn btn-tonal";
+    $("qr-tab-ts").className = activeQrMode === "ts" ? "btn btn-primary" : "btn btn-tonal";
   }
 
   function renderUpdateStatus(ev) {
-    const checkBtn = document.getElementById("btn-check-update");
-    const applyBtn = document.getElementById("btn-apply-update");
-    const pill = document.getElementById("upd-status-pill");
-    const msg = document.getElementById("upd-message");
-    const latestEl = document.getElementById("upd-latest-ver");
-    const assetEl = document.getElementById("upd-asset-info");
-    const actionRow = document.getElementById("upd-action-row");
-    const notesEl = document.getElementById("upd-notes");
+    const tr = t();
+    const checkBtn = $("btn-check-update");
+    const applyBtn = $("btn-apply-update");
+    const pill = $("upd-status-pill");
+    const msg = $("upd-message");
+    const latestEl = $("upd-latest-ver");
+    const assetEl = $("upd-asset-info");
+    const notesEl = $("upd-notes");
 
     if (ev.status === "checking") {
       checkBtn.disabled = true;
-      applyBtn.disabled = true;
       pill.className = "pill idle";
-      pill.textContent = "Đang kiểm tra...";
-      msg.textContent = ev.message || "Đang kết nối GitHub...";
+      pill.textContent = tr.checking;
+      msg.textContent = ev.message || tr.checking;
     } else if (ev.status === "downloading" || ev.status === "installing") {
       checkBtn.disabled = true;
       applyBtn.disabled = true;
       pill.className = "pill warn";
-      pill.textContent = ev.status === "downloading" ? "Đang tải..." : "Đang cài đặt...";
+      pill.textContent = ev.status === "downloading" ? tr.downloading : tr.installing;
       msg.textContent = ev.message || "";
     } else if (ev.status === "error") {
       checkBtn.disabled = false;
       applyBtn.disabled = false;
       pill.className = "pill fail";
-      pill.textContent = "Lỗi kiểm tra";
-      msg.textContent = ev.error || "Không kiểm tra được cập nhật.";
+      pill.textContent = tr.updErr;
+      msg.textContent = ev.error || tr.updErr;
     } else if (ev.status === "checked" && ev.result) {
       checkBtn.disabled = false;
       const r = ev.result;
-      document.getElementById("upd-cur-ver").textContent = "v" + (r.current_version || "-");
+      $("upd-cur-ver").textContent = "v" + (r.current_version || "-");
       latestEl.textContent = "v" + (r.latest_version || "-");
       msg.textContent = r.message || "";
       if (r.release_url) currentReleaseUrl = r.release_url;
-      notesEl.textContent = (r.release_notes && r.release_notes.trim()) ? r.release_notes : "Không có ghi chú phát hành.";
+      if (r.release_notes && r.release_notes.trim()) {
+        notesEl.style.display = "block";
+        notesEl.textContent = r.release_notes;
+      } else {
+        notesEl.style.display = "none";
+      }
 
       if (r.update_available) {
         pill.className = "pill warn";
-        pill.textContent = "Có bản mới";
+        pill.textContent = tr.hasUpdate;
         if (r.asset_name && r.asset_url) {
-          const shaPart = r.expected_sha256 ? (" · SHA-256: " + r.expected_sha256.slice(0, 12) + "...") : "";
-          assetEl.textContent = r.asset_name + (r.asset_size ? (" (" + formatBytes(r.asset_size) + ")") : "") + shaPart;
+          assetEl.textContent = r.asset_name;
           assetEl.style.display = "block";
-          actionRow.style.display = "flex";
+          applyBtn.style.display = "inline-flex";
           applyBtn.disabled = false;
         } else {
           assetEl.style.display = "none";
-          actionRow.style.display = "none";
+          applyBtn.style.display = "none";
         }
       } else {
         pill.className = "pill pass";
-        pill.textContent = "Mới nhất";
+        pill.textContent = tr.upToDate;
         assetEl.style.display = "none";
-        actionRow.style.display = "none";
+        applyBtn.style.display = "none";
       }
     }
   }
 
-  document.getElementById("qr-tab-lan").onclick = () => { activeQrMode = "lan"; renderActiveQr(); };
-  document.getElementById("qr-tab-ts").onclick = () => { activeQrMode = "ts"; renderActiveQr(); };
+  $("qr-tab-lan").onclick = () => { activeQrMode = "lan"; renderActiveQr(); };
+  $("qr-tab-ts").onclick = () => { activeQrMode = "ts"; renderActiveQr(); };
 
   window.__onRustEvent = (ev) => {
     if (ev.type === "state") {
+      lastState = ev;
+      if (ev.config && ev.config.language) {
+        curLang = ev.config.language === "en" ? "en" : "vi";
+      }
       if (ev.app_version) {
-        document.getElementById("app-version-text").textContent = "Phiên bản: v" + ev.app_version;
-        document.getElementById("upd-cur-ver").textContent = "v" + ev.app_version;
+        $("app-version-text").textContent = "v" + ev.app_version;
+        $("upd-cur-ver").textContent = "v" + ev.app_version;
       }
-      if (ev.releases_page_url) {
-        currentReleaseUrl = ev.releases_page_url;
-      }
+      if (ev.releases_page_url) currentReleaseUrl = ev.releases_page_url;
       if (ev.auto_upgrade_notice) {
-        document.getElementById("auto-upgrade-banner").style.display = "block";
-        document.getElementById("auto-upgrade-banner-text").textContent = ev.auto_upgrade_notice;
+        $("auto-upgrade-banner").style.display = "block";
+        $("auto-upgrade-banner-text").textContent = ev.auto_upgrade_notice;
       }
-      if (!initialPageApplied && ev.open_updates) {
+      if (!initialPageApplied) {
         initialPageApplied = true;
-        activatePage("updates");
-      } else {
-        initialPageApplied = true;
+        if (ev.open_updates) activatePage("settings");
       }
       if (ev.config) {
-        document.getElementById("cfg-port").value = ev.config.port || 8765;
-        document.getElementById("cfg-pin").value = ev.config.pairing_pin || "";
-        document.getElementById("cfg-roots").value = (ev.config.allowed_roots || []).join("\n");
-        document.getElementById("cfg-autostart").checked = !!ev.config.auto_start;
-        document.getElementById("cfg-keepawake").checked = !!ev.config.keep_awake;
+        $("cfg-port").value = ev.config.port || 8765;
+        $("cfg-pin").value = ev.config.pairing_pin || "";
+        $("cfg-roots").value = (ev.config.allowed_roots || []).join("\n");
+        $("cfg-autostart").checked = !!ev.config.auto_start;
+        $("cfg-keepawake").checked = !!ev.config.keep_awake;
       }
       if (ev.checks) renderChecks(ev.checks);
       if (ev.tests) renderTests(ev.tests);
       if (ev.projects) renderProjects(ev.projects);
+
       latestQrLan = ev.qr_svg || "";
       latestQrTs = ev.qr_ts_svg || "";
-      document.getElementById("qr-tab-ts").style.display = latestQrTs ? "inline-block" : "none";
+      $("qr-tab-ts").style.display = latestQrTs ? "inline-flex" : "none";
       renderActiveQr();
-      document.getElementById("pair-lan-url").textContent = (ev.lan_urls && ev.lan_urls[0]) || "-";
-      document.getElementById("pair-ts-url").textContent = (ev.tailscale_urls && ev.tailscale_urls[0]) || "-";
-      document.getElementById("pair-pin-val").textContent = (ev.config && ev.config.pairing_pin) || "-";
-      document.getElementById("agent-status-text").textContent = ev.agent_running ? "Agent: Đang chạy ngầm" : "Agent: Chưa chạy";
-      document.getElementById("install-path-text").textContent = ev.install_dir || "";
+
+      $("pair-lan-url").textContent = (ev.lan_urls && ev.lan_urls[0]) || "-";
+      const tsUrl = (ev.tailscale_urls && ev.tailscale_urls[0]) || "";
+      $("pair-ts-url").textContent = tsUrl || "-";
+      $("row-ts-url").style.display = tsUrl ? "flex" : "none";
+      $("pair-pin-val").textContent = (ev.config && ev.config.pairing_pin) || "-";
+      $("install-path-text").textContent = ev.install_dir || "";
+
+      applyLanguageStrings();
+    } else if (ev.type === "setup_step" && ev.step) {
+      setupBusy = true;
+      stepStates[ev.step.step_id] = ev.step;
+      $("btn-one-click-setup").disabled = true;
+      $("btn-one-click-setup").textContent = t().btnSettingUp;
+      $("setup-log-details").style.display = "block";
+      renderSetupSteps();
+    } else if (ev.type === "setup_finished") {
+      setupBusy = false;
+      $("btn-one-click-setup").disabled = false;
+      $("btn-one-click-setup").textContent = t().btnOneClick;
+    } else if (ev.type === "login_finished") {
+      $("btn-agy-login").disabled = false;
     } else if (ev.type === "update_status") {
       renderUpdateStatus(ev);
-    } else if (ev.type === "folder_picked") {
-      if (ev.path) {
-        document.getElementById("new-proj-path").value = ev.path;
-        if (!document.getElementById("new-proj-name").value.trim()) {
-          const parts = ev.path.replace(/[\\/]+$/, "").split(/[\\/]/);
-          document.getElementById("new-proj-name").value = parts[parts.length - 1] || "";
-        }
+    } else if (ev.type === "folder_picked" && ev.path) {
+      $("new-proj-path").value = ev.path;
+      if (!$("new-proj-name").value.trim()) {
+        const parts = ev.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+        $("new-proj-name").value = parts[parts.length - 1] || "";
       }
     } else if (ev.type === "desktop_projects") {
       renderDesktopProjects(ev.projects || []);
     } else if (ev.type === "log") {
-      const box = document.getElementById("install-log");
+      $("setup-log-details").style.display = "block";
+      const box = $("install-log");
       box.textContent += (box.textContent ? "\n" : "") + ev.message;
       box.scrollTop = box.scrollHeight;
     }
   };
 
-  document.getElementById("btn-dismiss-upgrade-banner").onclick = () => {
-    document.getElementById("auto-upgrade-banner").style.display = "none";
-  };
-  document.getElementById("btn-check-update").onclick = () => send("check_update");
-  document.getElementById("btn-apply-update").onclick = () => send("apply_update");
-  document.getElementById("btn-open-releases").onclick = () => send("open_release_url", { url: currentReleaseUrl });
+  $("lang-vi").onclick = () => { curLang = "vi"; applyLanguageStrings(); send("set_language", { language: "vi" }); };
+  $("lang-en").onclick = () => { curLang = "en"; applyLanguageStrings(); send("set_language", { language: "en" }); };
 
-  document.getElementById("btn-run-checks").onclick = () => send("run_checks");
-  document.getElementById("btn-quick-install").onclick = () => send("install_all", readConfigForm());
-  document.getElementById("btn-save-install").onclick = () => send("install_all", readConfigForm());
-  document.getElementById("btn-install-agy").onclick = () => send("install_agy");
-  document.getElementById("btn-agy-login").onclick = () => send("agy_login");
-  document.getElementById("btn-uninstall").onclick = () => send("uninstall");
-  document.getElementById("btn-run-tests").onclick = () => send("run_tests", readConfigForm());
-  document.getElementById("btn-export-report").onclick = () => send("export_report");
-  document.getElementById("btn-start-agent").onclick = () => send("restart_agent");
-  document.getElementById("btn-min-tray").onclick = () => send("minimize_to_tray");
-  document.getElementById("btn-browse-proj").onclick = () => send("browse_folder");
-  document.getElementById("btn-discover-desktop").onclick = () => send("discover_desktop_projects");
-  document.getElementById("btn-add-proj").onclick = () => {
-    const p = document.getElementById("new-proj-path").value.trim();
-    const n = document.getElementById("new-proj-name").value.trim();
+  $("chip-step-1").onclick = () => {
+    $("card-step-1").style.display = "flex";
+    $("card-step-2").style.display = "none";
+    $("card-step-3").style.display = "none";
+  };
+  $("chip-step-2").onclick = () => {
+    if (lastReadiness && lastReadiness.environment_ready) {
+      $("card-step-1").style.display = "none";
+      $("card-step-2").style.display = "flex";
+      $("card-step-3").style.display = "none";
+    }
+  };
+  $("chip-step-3").onclick = () => {
+    if (lastReadiness && lastReadiness.environment_ready && lastReadiness.agy_logged_in) {
+      $("card-step-1").style.display = "none";
+      $("card-step-2").style.display = "none";
+      $("card-step-3").style.display = "flex";
+    }
+  };
+
+  $("btn-dismiss-upgrade-banner").onclick = () => { $("auto-upgrade-banner").style.display = "none"; };
+  $("btn-one-click-setup").onclick = () => {
+    if (setupBusy) return;
+    setupBusy = true;
+    $("btn-one-click-setup").disabled = true;
+    $("btn-one-click-setup").textContent = t().btnSettingUp;
+    stepStates = {};
+    $("install-log").textContent = "";
+    renderSetupSteps();
+    send("one_click_setup", readConfigForm());
+  };
+  $("btn-rerun-setup").onclick = () => {
+    if (setupBusy) return;
+    activatePage("home");
+    setupBusy = true;
+    $("btn-one-click-setup").disabled = true;
+    $("btn-one-click-setup").textContent = t().btnSettingUp;
+    stepStates = {};
+    $("install-log").textContent = "";
+    renderSetupSteps();
+    send("one_click_setup", readConfigForm());
+  };
+  $("btn-agy-login").onclick = () => {
+    $("btn-agy-login").disabled = true;
+    send("agy_login");
+  };
+  $("btn-recheck-login").onclick = () => send("init");
+  $("btn-copy-pin").onclick = () => {
+    const pin = $("pair-pin-val").textContent.trim();
+    if (pin && pin !== "-") {
+      navigator.clipboard?.writeText(pin);
+      $("btn-copy-pin").textContent = t().copied;
+      setTimeout(() => { $("btn-copy-pin").textContent = t().copy; }, 1500);
+    }
+  };
+
+  $("btn-check-update").onclick = () => send("check_update");
+  $("btn-apply-update").onclick = () => send("apply_update");
+  $("btn-open-releases").onclick = () => send("open_release_url", { url: currentReleaseUrl });
+  $("btn-run-checks").onclick = () => send("run_checks");
+  $("btn-save-install").onclick = () => send("install_all", readConfigForm());
+  $("btn-uninstall").onclick = () => send("uninstall");
+  $("btn-run-tests").onclick = () => send("run_tests", readConfigForm());
+  $("btn-export-report").onclick = () => send("export_report");
+  $("btn-start-agent").onclick = () => send("restart_agent");
+  $("btn-min-tray").onclick = () => send("minimize_to_tray");
+  $("btn-browse-proj").onclick = () => send("browse_folder");
+  $("btn-discover-desktop").onclick = () => send("discover_desktop_projects");
+  $("btn-add-proj").onclick = () => {
+    const p = $("new-proj-path").value.trim();
+    const n = $("new-proj-name").value.trim();
     if (!p) return;
     send("add_project", { path: p, name: n || null, source: "custom" });
-    document.getElementById("new-proj-path").value = "";
-    document.getElementById("new-proj-name").value = "";
+    $("new-proj-path").value = "";
+    $("new-proj-name").value = "";
   };
-  document.getElementById("btn-gen-pin").onclick = () => {
+  $("btn-gen-pin").onclick = () => {
     const arr = new Uint32Array(1);
     crypto.getRandomValues(arr);
-    document.getElementById("cfg-pin").value = String(100000 + (arr[0] % 900000));
+    $("cfg-pin").value = String(100000 + (arr[0] % 900000));
   };
 
+  applyLanguageStrings();
   send("init");
 })();
 </script>

@@ -7,7 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::app_data_dir;
+use crate::config::{app_data_dir, load_or_default_config};
+use crate::i18n::Lang;
 use crate::win::run_hidden_powershell;
 use crate::{APP_VERSION, GITHUB_RELEASES_LATEST_URL, GITHUB_RELEASES_PAGE_URL};
 
@@ -387,13 +388,23 @@ pub fn verify_downloaded_setup_exe(
 }
 
 pub fn check_for_pc_update() -> Result<UpdateCheckResult, String> {
-    check_for_pc_update_with_url(GITHUB_RELEASES_LATEST_URL, APP_VERSION, false)
+    let lang = Lang::from_code(&load_or_default_config().language);
+    check_for_pc_update_with_lang(GITHUB_RELEASES_LATEST_URL, APP_VERSION, false, lang)
 }
 
 pub fn check_for_pc_update_with_url(
     latest_release_url: &str,
     current_version: &str,
     allow_localhost_http: bool,
+) -> Result<UpdateCheckResult, String> {
+    check_for_pc_update_with_lang(latest_release_url, current_version, allow_localhost_http, Lang::Vi)
+}
+
+pub fn check_for_pc_update_with_lang(
+    latest_release_url: &str,
+    current_version: &str,
+    allow_localhost_http: bool,
+    lang: Lang,
 ) -> Result<UpdateCheckResult, String> {
     validate_download_url(latest_release_url, allow_localhost_http)?;
 
@@ -412,27 +423,41 @@ pub fn check_for_pc_update_with_url(
                 asset_url: None,
                 asset_size: 0,
                 expected_sha256: None,
-                message: "Chưa có bản Release nào được phát hành trên GitHub.".to_string(),
+                message: lang
+                    .tr(
+                        "Chưa có bản phát hành nào trên GitHub.",
+                        "No releases have been published on GitHub yet.",
+                    )
+                    .to_string(),
             });
         }
         Err(HttpFetchError::Status(code, msg)) if code == 403 || code == 429 => {
-            return Err(format!(
-                "GitHub API tạm giới hạn tốc độ truy vấn (HTTP {}). Vui lòng thử lại sau ít phút. ({})",
-                code, msg
-            ));
+            return Err(match lang {
+                Lang::Vi => format!(
+                    "GitHub API tạm giới hạn tốc độ truy vấn (HTTP {}). Vui lòng thử lại sau. ({})",
+                    code, msg
+                ),
+                Lang::En => format!(
+                    "GitHub API rate limit reached (HTTP {}). Please try again shortly. ({})",
+                    code, msg
+                ),
+            });
         }
         Err(HttpFetchError::Status(code, msg)) => {
-            return Err(format!("Lỗi GitHub API HTTP {}: {}", code, msg));
+            return Err(format!("GitHub API HTTP {}: {}", code, msg));
         }
         Err(HttpFetchError::Transport(e)) => {
-            return Err(format!("Không thể kết nối GitHub để kiểm tra cập nhật: {}", e));
+            return Err(match lang {
+                Lang::Vi => format!("Không thể kết nối GitHub để kiểm tra cập nhật: {}", e),
+                Lang::En => format!("Could not connect to GitHub to check for updates: {}", e),
+            });
         }
     };
 
     let release: GitHubReleaseDto = serde_json::from_str(&json_text)
-        .map_err(|e| format!("Dữ liệu Release từ GitHub không hợp lệ: {}", e))?;
+        .map_err(|e| format!("Invalid GitHub release payload: {}", e))?;
 
-    let mut result = evaluate_release(&release, current_version, allow_localhost_http)?;
+    let mut result = evaluate_release_with_lang(&release, current_version, allow_localhost_http, lang)?;
 
     if result.update_available && result.expected_sha256.is_none() {
         if let Some(target_name) = result.asset_name.as_deref() {
@@ -458,6 +483,15 @@ pub fn evaluate_release(
     current_version: &str,
     allow_localhost_http: bool,
 ) -> Result<UpdateCheckResult, String> {
+    evaluate_release_with_lang(release, current_version, allow_localhost_http, Lang::Vi)
+}
+
+pub fn evaluate_release_with_lang(
+    release: &GitHubReleaseDto,
+    current_version: &str,
+    allow_localhost_http: bool,
+    lang: Lang,
+) -> Result<UpdateCheckResult, String> {
     let cur_norm = normalize_version_str(current_version);
     let latest_norm = normalize_version_str(&release.tag_name);
     let newer = !release.draft && is_newer_version(&latest_norm, &cur_norm);
@@ -476,15 +510,21 @@ pub fn evaluate_release(
 
     let message = if newer {
         if valid_asset.is_some() {
-            format!("Đã có phiên bản mới v{} (hiện tại v{}).", latest_norm, cur_norm)
+            match lang {
+                Lang::Vi => format!("Đã có phiên bản mới v{} (hiện tại v{}).", latest_norm, cur_norm),
+                Lang::En => format!("New version v{} available (current v{}).", latest_norm, cur_norm),
+            }
         } else {
-            format!(
-                "Có bản phát hành mới v{}, nhưng chưa đính kèm file cài đặt Windows (.exe).",
-                latest_norm
-            )
+            match lang {
+                Lang::Vi => format!("Có bản phát hành mới v{}, nhưng chưa đính kèm tệp cài đặt Windows (.exe).", latest_norm),
+                Lang::En => format!("New release v{} found, but no Windows .exe installer is attached.", latest_norm),
+            }
         }
     } else {
-        format!("Bạn đang sử dụng phiên bản mới nhất (v{}).", cur_norm)
+        match lang {
+            Lang::Vi => format!("Bạn đang sử dụng phiên bản mới nhất (v{}).", cur_norm),
+            Lang::En => format!("You are using the latest version (v{}).", cur_norm),
+        }
     };
 
     Ok(UpdateCheckResult {

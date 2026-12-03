@@ -59,6 +59,8 @@ pub struct BridgeConfig {
     pub auto_start: bool,
     #[serde(default)]
     pub keep_awake: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 fn default_host() -> String {
@@ -90,6 +92,9 @@ fn default_agy_exe() -> String {
 }
 fn default_true() -> bool {
     true
+}
+fn default_language() -> String {
+    "vi".to_string()
 }
 
 pub fn generate_pin() -> String {
@@ -147,6 +152,7 @@ impl Default for BridgeConfig {
             agy_executable: default_agy_exe(),
             auto_start: true,
             keep_awake: false,
+            language: default_language(),
         }
     }
 }
@@ -776,11 +782,7 @@ fn walk_project_tree(
     }
 }
 
-pub fn resolve_safe_project_file(
-    allowed_roots: &[String],
-    project_id: &str,
-    rel_path: &str,
-) -> Result<(ProjectInfo, PathBuf), String> {
+fn validate_rel_project_path(rel_path: &str) -> Result<String, String> {
     if rel_path.contains('\0') || rel_path.contains("..") {
         return Err("Invalid file path ('..' is forbidden)".to_string());
     }
@@ -788,7 +790,13 @@ pub fn resolve_safe_project_file(
     if clean_rel.is_empty() || Path::new(clean_rel).is_absolute() {
         return Err("Relative file path inside project is required".to_string());
     }
-    let proj = resolve_project_by_id_or_path(allowed_roots, project_id)?;
+    Ok(clean_rel.to_string())
+}
+
+fn resolve_safe_file_inside_project(
+    proj: ProjectInfo,
+    clean_rel: &str,
+) -> Result<(ProjectInfo, PathBuf), String> {
     let root_canon = fs::canonicalize(&proj.path)
         .map(|p| clean_windows_path(&p))
         .map_err(|e| format!("Invalid project root: {}", e))?;
@@ -800,6 +808,26 @@ pub fn resolve_safe_project_file(
         return Err("File path escapes project root".to_string());
     }
     Ok((proj, file_canon))
+}
+
+pub fn resolve_safe_project_file(
+    allowed_roots: &[String],
+    project_id: &str,
+    rel_path: &str,
+) -> Result<(ProjectInfo, PathBuf), String> {
+    let clean_rel = validate_rel_project_path(rel_path)?;
+    let proj = resolve_project_by_id_or_path(allowed_roots, project_id)?;
+    resolve_safe_file_inside_project(proj, &clean_rel)
+}
+
+pub fn resolve_safe_project_file_with_config(
+    cfg: &BridgeConfig,
+    project_id: &str,
+    rel_path: &str,
+) -> Result<(ProjectInfo, PathBuf), String> {
+    let clean_rel = validate_rel_project_path(rel_path)?;
+    let proj = resolve_project_with_config(cfg, project_id)?;
+    resolve_safe_file_inside_project(proj, &clean_rel)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -993,6 +1021,45 @@ mod tests {
         let removed_id = remove_managed_project(&mut cfg, &edited.id).unwrap();
         assert_eq!(removed_id, edited.id);
         assert!(discover_projects_with_config(&cfg).iter().all(|p| p.id != edited.id));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_config_language_defaults_to_vi_for_legacy_json() {
+        let legacy = r#"{"port":8765,"pairing_pin":"123456"}"#;
+        let cfg: BridgeConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.language, "vi");
+        assert_eq!(cfg.port, 8765);
+    }
+
+    #[test]
+    fn test_resolve_safe_project_file_with_config_respects_hidden_projects() {
+        let base = env::temp_dir().join(format!("gr_cfg_file_test_{}", std::process::id()));
+        let proj = base.join("App");
+        let _ = fs::create_dir_all(&proj);
+        let sample = proj.join("hello.txt");
+        fs::write(&sample, b"hi").unwrap();
+
+        let mut cfg = BridgeConfig::default();
+        cfg.allowed_roots.clear();
+        let added = add_or_update_managed_project(
+            &mut cfg,
+            &proj.to_string_lossy(),
+            None,
+            "custom",
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert!(resolve_safe_project_file_with_config(&cfg, &added.id, "hello.txt").is_ok());
+        assert!(resolve_safe_project_file_with_config(&cfg, &added.id, "../hello.txt").is_err());
+
+        remove_managed_project(&mut cfg, &added.id).unwrap();
+        assert!(resolve_safe_project_file_with_config(&cfg, &added.id, "hello.txt").is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::win::{find_executable, run_hidden_cmd, run_hidden_powershell};
+use crate::win::{find_executable, read_process_path_from_registry, run_hidden_cmd, run_hidden_powershell};
 
-pub const AGY_INSTALL_PS: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
+pub const AGY_INSTALL_PS: &str = "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072 } catch { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }; irm https://antigravity.google/cli/install.ps1 | iex";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
@@ -38,12 +38,87 @@ pub fn discover_agy_executable() -> Option<String> {
         candidates.push(PathBuf::from(&appdata).join("npm").join("agy.cmd"));
     }
 
+    // Also inspect latest User + Machine PATH from registry so freshly installed tools
+    // are discovered immediately without restarting the setup process.
+    if let Some(reg_path) = read_process_path_from_registry() {
+        for dir in reg_path.split(';') {
+            let trimmed = dir.trim().trim_matches('"');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let base = PathBuf::from(trimmed);
+            candidates.push(base.join("agy.exe"));
+            candidates.push(base.join("agy.cmd"));
+        }
+    }
+
     for p in candidates {
         if p.is_file() {
             return Some(p.to_string_lossy().to_string());
         }
     }
     None
+}
+
+pub fn discover_git_executable() -> Option<String> {
+    if let Some(found) = find_executable("git.exe") {
+        return Some(found);
+    }
+    let mut candidates = Vec::new();
+    if let Ok(pf) = env::var("ProgramFiles") {
+        candidates.push(PathBuf::from(&pf).join("Git").join("cmd").join("git.exe"));
+    }
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&local).join("Programs").join("Git").join("cmd").join("git.exe"));
+    }
+    if let Some(reg_path) = read_process_path_from_registry() {
+        for dir in reg_path.split(';') {
+            let trimmed = dir.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                candidates.push(PathBuf::from(trimmed).join("git.exe"));
+            }
+        }
+    }
+    for p in candidates {
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub fn install_git_via_winget() -> Result<String, String> {
+    if let Some(existing) = discover_git_executable() {
+        return Ok(existing);
+    }
+    if find_executable("winget.exe").is_none() {
+        return Err("winget.exe is not available on this Windows installation".to_string());
+    }
+    let res = run_hidden_cmd(
+        "winget.exe",
+        &[
+            "install",
+            "--id",
+            "Git.Git",
+            "-e",
+            "--source",
+            "winget",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--silent",
+        ],
+        None,
+        Duration::from_secs(240),
+    )?;
+    if !res.success() {
+        return Err(format!(
+            "winget Git.Git install failed (exit {}): {}",
+            res.code,
+            res.first_line()
+        ));
+    }
+    discover_git_executable()
+        .ok_or_else(|| "Git installer finished but git.exe was not found on disk".to_string())
 }
 
 pub fn ensure_agy_dir_in_user_path(agy_exe: &str) -> Result<bool, String> {
@@ -182,11 +257,19 @@ pub fn run_agy_login(agy_exe: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn test_parse_usage_json_shape() {
         let sample = r#"{"status":"SUCCESS","response":"Gemini Models\t32%","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[]}]}}}"#;
         let doc: serde_json::Value = serde_json::from_str(sample).unwrap();
         let data = doc.get("command").and_then(|c| c.get("data")).unwrap();
         assert!(data.get("groups").is_some());
+    }
+
+    #[test]
+    fn test_agy_install_script_sets_tls12() {
+        assert!(AGY_INSTALL_PS.contains("Tls12"));
+        assert!(AGY_INSTALL_PS.contains("https://antigravity.google/cli/install.ps1"));
     }
 }

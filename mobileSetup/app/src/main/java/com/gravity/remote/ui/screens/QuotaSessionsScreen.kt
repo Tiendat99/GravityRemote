@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,12 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,9 +42,13 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.ui.components.DesktopIdentityBadge
+import com.gravity.remote.ui.components.GravityDangerButton
+import com.gravity.remote.ui.components.GravityPrimaryButton
+import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.OriginSourceBadge
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -59,6 +61,7 @@ fun QuotaSessionsScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
@@ -87,7 +90,7 @@ fun QuotaSessionsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.bgCanvas),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (pcState == null) {
@@ -95,36 +98,27 @@ fun QuotaSessionsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(palette.panelSurface)
-                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Chưa chọn PC đang kết nối", fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                    Button(
-                        onClick = onJumpToPcs,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primaryButtonBg,
-                            contentColor = palette.primaryButtonText,
-                        ),
-                    ) {
-                        Text("Quét & Chọn PC")
+                    Text(strings.noConnectedPcTitle, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    GravityPrimaryButton(onClick = onJumpToPcs) {
+                        Text(strings.scanAndSelectPc, maxLines = 1, softWrap = false)
                     }
                 }
             }
             return@LazyColumn
         }
 
-        // Token & CLI Status
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(palette.panelSurface)
-                    .border(1.dp, palette.border, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
@@ -138,17 +132,17 @@ fun QuotaSessionsScreen(
                         isOnline = pcState.isOnline,
                     )
                     SemanticBadge(
-                        text = if (pcState.tokenExpired) "CẦN GHÉP LẠI" else "ĐÃ XÁC THỰC",
+                        text = if (pcState.tokenExpired) strings.needsRepairBadge else strings.authenticatedBadge,
                         tone = if (pcState.tokenExpired) SemanticTone.DANGER else SemanticTone.OK,
                     )
                 }
                 Text(
-                    text = "Antigravity CLI: ${pcState.agyVersion.ifBlank { "unknown" }}",
+                    text = strings.antigravityCliLabel(pcState.agyVersion.ifBlank { strings.unknownLabel }),
                     fontSize = 12.sp,
                     color = palette.textSecondary,
                 )
                 Text(
-                    text = "Token hết hạn: ${pcState.profile.tokenExpiresAt.ifBlank { "Không rõ" }}",
+                    text = strings.tokenExpiryLabel(pcState.profile.tokenExpiresAt.ifBlank { strings.unknownLabel }),
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = palette.textMuted,
@@ -156,7 +150,6 @@ fun QuotaSessionsScreen(
             }
         }
 
-        // Active ACP Sessions across Desktops
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -164,22 +157,21 @@ fun QuotaSessionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Phiên ACP đang mở (${activeSessions.size})",
+                    text = strings.openAcpSessions(activeSessions.size),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = if (showAllDesktopSessions) "Tất cả PC" else "Chỉ PC này",
+                    text = if (showAllDesktopSessions) strings.allPcsChip else strings.thisPcOnlyChip,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.onInfoContainer,
                     modifier = Modifier
                         .clip(RoundedCornerShape(99.dp))
                         .background(palette.infoContainer)
-                        .border(1.dp, palette.infoBorder, RoundedCornerShape(99.dp))
                         .clickable { showAllDesktopSessions = !showAllDesktopSessions }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }
@@ -187,15 +179,14 @@ fun QuotaSessionsScreen(
         if (activeSessions.isEmpty()) {
             item {
                 Text(
-                    text = "Không có phiên ACP nào đang chạy.",
-                    fontSize = 12.5.sp,
+                    text = strings.noRunningAcpSessions,
+                    fontSize = 13.sp,
                     color = palette.textMuted,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(palette.panelSurface)
-                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
+                        .padding(14.dp),
                 )
             }
         } else {
@@ -203,10 +194,9 @@ fun QuotaSessionsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.panelSurface)
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
+                        .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
@@ -230,20 +220,20 @@ fun QuotaSessionsScreen(
                             )
                         }
                         SemanticBadge(
-                            text = if (sess.status == "running") "Đang chạy" else sess.status,
+                            text = strings.sessionStatusLabel(sess.status),
                             tone = if (sess.status == "running") SemanticTone.WARN else SemanticTone.OK,
                         )
                     }
                     Text(
-                        text = sess.title.ifBlank { sess.project_name.ifBlank { "Phiên ACP" } },
-                        fontSize = 13.5.sp,
+                        text = sess.title.ifBlank { sess.project_name.ifBlank { strings.defaultSessionTitle } },
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Project: ${sess.project_name.ifBlank { sess.project_id }} · ${sess.model.ifBlank { "default" }} (${sess.mode})",
+                        text = "${sess.project_name.ifBlank { sess.project_id }} · ${sess.model.ifBlank { "-" }} (${sess.mode})",
                         fontSize = 11.5.sp,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -254,46 +244,38 @@ fun QuotaSessionsScreen(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                coordinator.closeSession(pc.profile.id, sess.id)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        GravityDangerButton(
+                            onClick = { coordinator.closeSession(pc.profile.id, sess.id) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Icon(Icons.Outlined.Close, contentDescription = null, tint = palette.danger, modifier = Modifier.padding(end = 4.dp))
-                            Text("Đóng phiên", fontSize = 11.5.sp, color = palette.danger)
+                            Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.closeSessionBtn, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Button(
+                        GravityPrimaryButton(
                             onClick = {
                                 coordinator.selectSession(SessionKey(pc.profile.id, sess.id))
                                 onJumpToChat()
                             },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.primaryButtonBg,
-                                contentColor = palette.primaryButtonText,
-                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
-                            Text("Mở Chat", fontSize = 11.5.sp)
+                            Text(strings.openChatAction, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         }
 
-        // Model Quota / Token Usage
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Hạn mức Quota (/usage)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                Text(strings.modelQuotaTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 IconButton(onClick = { coordinator.refreshUsage(pcState.profile.id) }) {
-                    Icon(Icons.Outlined.Refresh, "Cập nhật Usage", tint = palette.accent)
+                    Icon(Icons.Outlined.Refresh, strings.refreshUsageCd, tint = palette.accent)
                 }
             }
         }
@@ -305,10 +287,9 @@ fun QuotaSessionsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(palette.panelSurface)
-                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(group.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
@@ -324,7 +305,7 @@ fun QuotaSessionsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(b.name, fontSize = 13.sp, color = palette.textPrimary)
                                 Text(
-                                    text = if (b.disabled) "Disabled" else "$pct%",
+                                    text = if (b.disabled) strings.disabledLabel else "$pct%",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = barColor,
@@ -337,7 +318,7 @@ fun QuotaSessionsScreen(
                                 trackColor = palette.panelElevated,
                             )
                             b.effectiveResetTime?.let { rt ->
-                                Text("Làm mới: $rt", fontSize = 11.sp, color = palette.textMuted)
+                                Text(strings.resetLabel(rt), fontSize = 11.sp, color = palette.textMuted)
                             }
                         }
                     }
@@ -348,13 +329,12 @@ fun QuotaSessionsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(palette.panelSurface)
-                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
+                        .padding(14.dp),
                 ) {
                     Text(
-                        text = usage?.raw_text?.ifBlank { "Chưa có dữ liệu usage." } ?: "Đang tải dữ liệu usage...",
+                        text = usage?.raw_text?.ifBlank { strings.noUsageData } ?: strings.loadingUsageData,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
                         color = palette.textMuted,
@@ -368,13 +348,13 @@ fun QuotaSessionsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(palette.panelElevated)
                         .clickable { showRawUsage = !showRawUsage }
                         .padding(12.dp),
                 ) {
                     Text(
-                        text = if (showRawUsage) "Ẩn chi tiết /usage thô ▲" else "Xem chi tiết /usage thô ▼",
+                        text = if (showRawUsage) "${strings.hideRawUsage} ▲" else "${strings.showRawUsage} ▼",
                         fontSize = 12.sp,
                         color = palette.accent,
                     )
@@ -391,16 +371,15 @@ fun QuotaSessionsScreen(
             }
         }
 
-        // Available Models
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Models khả dụng (${pcState.models.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                Text(strings.availableModelsTitle(pcState.models.size), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 IconButton(onClick = { coordinator.refreshModels(pcState.profile.id) }) {
-                    Icon(Icons.Outlined.Refresh, "Tải lại models", tint = palette.accent)
+                    Icon(Icons.Outlined.Refresh, strings.reloadModelsCd, tint = palette.accent)
                 }
             }
         }
@@ -410,28 +389,31 @@ fun QuotaSessionsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(palette.panelSurface)
-                    .border(1.dp, if (isDefault) palette.accent else palette.border, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .let { mod ->
+                        if (isDefault) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(16.dp))
+                        else mod
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(m.name.ifBlank { m.id }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                     Text(m.id, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
                 }
-                OutlinedButton(
+                GravityTonalButton(
                     onClick = {
-                        val projId = activeProjectId ?: pcState.projects.firstOrNull()?.id ?: return@OutlinedButton
+                        val projId = activeProjectId ?: pcState.projects.firstOrNull()?.id ?: return@GravityTonalButton
                         scope.launch {
                             coordinator.createSession(pcState.profile.id, projId, m.id, settings.defaultMode)
                             onJumpToChat()
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    Text(if (isDefault) "Mặc định" else "Chat ngay", fontSize = 12.sp, color = palette.accent)
+                    Text(if (isDefault) strings.defaultBadge else strings.chatNowBtn, fontSize = 12.sp, color = palette.accent, maxLines = 1, softWrap = false)
                 }
             }
         }

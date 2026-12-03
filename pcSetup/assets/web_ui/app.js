@@ -1,9 +1,89 @@
 (() => {
   const qs = new URLSearchParams(window.location.search);
+  const I18N = {
+    vi: {
+      pairTitle: "Kết nối với máy tính",
+      pairSub: "Nhập địa chỉ máy tính và mã PIN 6 chữ số để bắt đầu.",
+      lblServer: "Địa chỉ máy chủ",
+      lblPin: "Mã PIN ghép đôi (6 số)",
+      pairBtn: "Kết nối",
+      newChat: "+ Cuộc trò chuyện mới",
+      newChatTitle: "Cuộc trò chuyện mới",
+      searchPh: "Tìm cuộc trò chuyện...",
+      diffBtn: "Thay đổi",
+      usageBtn: "Hạn mức",
+      unpairBtn: "Ngắt",
+      connecting: "Đang kết nối",
+      connected: "Đã kết nối",
+      reconnecting: "Đang kết nối lại",
+      approvalBadge: "CẦN PHÊ DUYỆT",
+      allowOnce: "Cho phép",
+      allowAlways: "Luôn cho",
+      deny: "Từ chối",
+      composerPh: "Hỏi Antigravity...",
+      welcomeTitle: "Tôi có thể giúp gì cho bạn?",
+      welcomeSub: "Nhắn trực tiếp bên dưới hoặc mở danh sách bên trái để xem lại lịch sử.",
+      sessionExpired: "Phiên kết nối hết hạn. Vui lòng ghép đôi lại.",
+      invalidPair: "Vui lòng nhập URL và mã PIN đúng 6 số.",
+      thinkingNow: "Đang suy luận...",
+      executingNow: "Đang thực thi...",
+      thoughtDone: "Đã suy luận",
+      doneSteps: (n) => `Đã thực thi · ${n} bước`,
+      noChanges: "Không có thay đổi.",
+      noUsage: "Không có dữ liệu hạn mức",
+      refresh: "Làm mới",
+      usageTitle: "Hạn mức sử dụng",
+      srcDesktop: "Máy tính",
+      srcCli: "Dòng lệnh",
+      srcMobile: "Điện thoại",
+      branch: "Nhánh:",
+      modes: ["An toàn", "Lập kế hoạch", "Tự sửa tệp", "Tự động"],
+    },
+    en: {
+      pairTitle: "Connect to Computer",
+      pairSub: "Enter your computer URL and 6-digit pairing PIN to start.",
+      lblServer: "Server address",
+      lblPin: "Pairing PIN (6 digits)",
+      pairBtn: "Connect",
+      newChat: "+ New chat",
+      newChatTitle: "New conversation",
+      searchPh: "Search conversations...",
+      diffBtn: "Changes",
+      usageBtn: "Quota",
+      unpairBtn: "Disconnect",
+      connecting: "Connecting",
+      connected: "Connected",
+      reconnecting: "Reconnecting",
+      approvalBadge: "APPROVAL REQUIRED",
+      allowOnce: "Allow once",
+      allowAlways: "Always",
+      deny: "Deny",
+      composerPh: "Ask Antigravity...",
+      welcomeTitle: "How can I help you?",
+      welcomeSub: "Message below or open the menu on the left for past conversations.",
+      sessionExpired: "Session expired. Please pair again.",
+      invalidPair: "Enter a valid URL and 6-digit PIN.",
+      thinkingNow: "Thinking...",
+      executingNow: "Executing...",
+      thoughtDone: "Thought process",
+      doneSteps: (n) => `Completed · ${n} steps`,
+      noChanges: "No uncommitted changes.",
+      noUsage: "No quota data",
+      refresh: "Refresh",
+      usageTitle: "Model Quota",
+      srcDesktop: "Desktop",
+      srcCli: "CLI",
+      srcMobile: "Mobile",
+      branch: "Branch:",
+      modes: ["Safe", "Plan", "Accept edits", "Auto"],
+    }
+  };
+
   const state = {
     baseUrl: localStorage.getItem("gr_url") || window.location.origin,
     token: localStorage.getItem("gr_token") || "",
     theme: localStorage.getItem("gr_theme") || "dark",
+    lang: localStorage.getItem("gr_lang") || "vi",
     projects: [],
     models: [],
     conversations: [],
@@ -13,13 +93,39 @@
     reconnectDelay: 1000,
     running: false,
     assistantBubble: null,
-    thoughtBody: null,
+    activityRow: null,
     pendingApproval: null,
     approvalTimerId: null,
   };
 
+  const t = () => I18N[state.lang] || I18N.vi;
   document.documentElement.setAttribute("data-theme", state.theme);
   const $ = (id) => document.getElementById(id);
+
+  function applyLang() {
+    const tr = t();
+    $("pair-title").textContent = tr.pairTitle;
+    $("pair-sub").textContent = tr.pairSub;
+    $("lbl-server").textContent = tr.lblServer;
+    $("lbl-pin").textContent = tr.lblPin;
+    $("pair-btn").textContent = tr.pairBtn;
+    $("btn-new-chat").textContent = tr.newChat;
+    $("history-search").placeholder = tr.searchPh;
+    $("btn-open-diff").textContent = tr.diffBtn;
+    $("btn-open-usage").textContent = tr.usageBtn;
+    $("btn-unpair").textContent = tr.unpairBtn;
+    $("lbl-approval-badge").textContent = tr.approvalBadge;
+    $("btn-allow-once").textContent = tr.allowOnce;
+    $("btn-allow-always").textContent = tr.allowAlways;
+    $("btn-deny").textContent = tr.deny;
+    $("prompt-input").placeholder = tr.composerPh;
+    $("btn-refresh-diff").textContent = tr.refresh;
+    $("lbl-usage-title").textContent = tr.usageTitle;
+    $("btn-refresh-usage").textContent = tr.refresh;
+    $("btn-lang").textContent = state.lang.toUpperCase();
+    const opts = $("sel-mode").options;
+    for (let i = 0; i < tr.modes.length && i < opts.length; i++) opts[i].textContent = tr.modes[i];
+  }
 
   const pairScreen = $("pair-screen");
   const mainScreen = $("main-screen");
@@ -28,7 +134,13 @@
   const pairErr = $("pair-error");
 
   pairUrlInput.value = state.baseUrl;
-  if (qs.get("pin")) pairPinInput.value = qs.get("pin");
+  if (qs.get("pin")) {
+    pairPinInput.value = qs.get("pin");
+    try {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+    } catch {}
+  }
 
   function setDrawerOpen(open) {
     $("history-drawer").classList.toggle("open", open);
@@ -36,7 +148,7 @@
   }
 
   function showPanel(name) {
-    ["chat", "diff", "usage"].forEach((t) => $("tab-" + t).classList.toggle("active", t === name));
+    ["chat", "diff", "usage"].forEach((tab) => $("tab-" + tab).classList.toggle("active", tab === name));
     setDrawerOpen(false);
     if (name === "diff") loadDiff();
     if (name === "usage") loadUsage();
@@ -53,13 +165,13 @@
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (state.token) headers["Authorization"] = "Bearer " + state.token;
     const res = await fetch(state.baseUrl + path, Object.assign({}, opts, { headers }));
-    if (res.status === 401) {
-      showPairScreen("Phiên kết nối hết hạn. Vui lòng ghép đôi lại.");
-      throw new Error("Unauthorized");
-    }
     const text = await res.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+    if (res.status === 401 && path !== "/api/pair") {
+      showPairScreen(t().sessionExpired);
+      throw new Error("Unauthorized");
+    }
     if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
     return data;
   }
@@ -80,18 +192,16 @@
     pairScreen.classList.remove("active");
     mainScreen.classList.add("active");
     await Promise.all([loadProjects(), loadModels(), loadConversations()]);
-    if (state.sessionId) {
-      connectWs(state.sessionId);
-    } else {
-      renderWelcome();
-    }
+    if (state.sessionId) connectWs(state.sessionId);
+    else renderWelcome();
   }
 
   function renderWelcome() {
-    $("chat-title").textContent = "Cuộc trò chuyện mới";
+    const tr = t();
+    $("chat-title").textContent = tr.newChatTitle;
     $("chat-feed").innerHTML = `<div class="muted" style="margin:auto;text-align:center;max-width:300px;line-height:1.6;">
-      <strong style="color:var(--text);font-size:17px;display:block;margin-bottom:6px;">Sẵn sàng trò chuyện</strong>
-      Nhắn trực tiếp bên dưới hoặc mở menu ☰ để tiếp tục lịch sử từ PC.
+      <strong style="color:var(--text);font-size:18px;display:block;margin-bottom:6px;">${esc(tr.welcomeTitle)}</strong>
+      ${esc(tr.welcomeSub)}
     </div>`;
   }
 
@@ -99,6 +209,12 @@
     state.theme = state.theme === "dark" ? "light" : "dark";
     localStorage.setItem("gr_theme", state.theme);
     document.documentElement.setAttribute("data-theme", state.theme);
+  };
+  $("btn-lang").onclick = () => {
+    state.lang = state.lang === "vi" ? "en" : "vi";
+    localStorage.setItem("gr_lang", state.lang);
+    applyLang();
+    renderConversations();
   };
   $("btn-drawer").onclick = () => { loadConversations(); setDrawerOpen(true); };
   $("drawer-backdrop").onclick = () => setDrawerOpen(false);
@@ -113,6 +229,8 @@
     if (state.ws) { try { state.ws.close(); } catch {} state.ws = null; }
     state.sessionId = "";
     state.lastEventId = 0;
+    state.activityRow = null;
+    state.assistantBubble = null;
     localStorage.removeItem("gr_session");
     renderWelcome();
     setDrawerOpen(false);
@@ -124,7 +242,7 @@
     const url = pairUrlInput.value.trim().replace(/\/+$/, "");
     const pin = pairPinInput.value.trim();
     if (!url || pin.length !== 6) {
-      pairErr.textContent = "Vui lòng nhập URL và PIN đúng 6 số.";
+      pairErr.textContent = t().invalidPair;
       pairErr.classList.remove("hidden");
       return;
     }
@@ -193,6 +311,7 @@
   }
 
   function renderConversations() {
+    const tr = t();
     const q = ($("history-search").value || "").trim().toLowerCase();
     const list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
     const el = $("conversations-list");
@@ -200,19 +319,27 @@
     for (const c of list) {
       const item = document.createElement("div");
       item.className = "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : "");
-      const srcLabel = c.source === "desktop" ? "Antigravity Desktop" : (c.source === "cli" ? "CLI" : "Mobile");
+      const srcLabel = c.source === "desktop" ? tr.srcDesktop : (c.source === "cli" ? tr.srcCli : tr.srcMobile);
       item.innerHTML = `<div class="conv-title">${esc(c.title || c.project_name)}</div>
         <div class="conv-meta">${esc(c.project_name)} · ${srcLabel}</div>`;
       item.onclick = async () => {
-        const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
-        state.sessionId = res.session_id;
-        state.lastEventId = 0;
-        localStorage.setItem("gr_session", state.sessionId);
-        $("chat-title").textContent = res.title || c.title || "Antigravity";
-        $("chat-feed").innerHTML = "";
-        connectWs(state.sessionId);
-        setDrawerOpen(false);
-        showPanel("chat");
+        try {
+          const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
+          state.sessionId = res.session_id;
+          state.lastEventId = 0;
+          localStorage.setItem("gr_session", state.sessionId);
+          $("chat-title").textContent = res.title || c.title || "Antigravity";
+          $("chat-feed").innerHTML = "";
+          state.activityRow = null;
+          state.assistantBubble = null;
+          connectWs(state.sessionId);
+          setDrawerOpen(false);
+          showPanel("chat");
+        } catch (err) {
+          setDrawerOpen(false);
+          showPanel("chat");
+          handleEvent({ type: "error", message: err.message || "Error" });
+        }
       };
       el.appendChild(item);
     }
@@ -232,6 +359,8 @@
     });
     state.sessionId = res.session_id;
     state.lastEventId = 0;
+    state.activityRow = null;
+    state.assistantBubble = null;
     localStorage.setItem("gr_session", state.sessionId);
     $("chat-feed").innerHTML = "";
     connectWs(state.sessionId);
@@ -249,7 +378,7 @@
       state.reconnectDelay = 1000;
       ws.send(JSON.stringify({ type: "auth", token: state.token, last_event_id: state.lastEventId }));
       $("ws-dot").className = "dot online";
-      $("ws-label").textContent = "Đã kết nối";
+      $("ws-label").textContent = t().connected;
     };
 
     ws.onmessage = (ev) => {
@@ -262,7 +391,7 @@
 
     ws.onclose = () => {
       $("ws-dot").className = "dot offline";
-      $("ws-label").textContent = "Đang kết nối lại";
+      $("ws-label").textContent = t().reconnecting;
       if (!state.token || !state.sessionId) return;
       const delay = state.reconnectDelay;
       state.reconnectDelay = Math.min(state.reconnectDelay * 2, 5000);
@@ -285,8 +414,29 @@
     div.textContent = text;
     $("chat-feed").appendChild(div);
     state.assistantBubble = null;
-    state.thoughtBody = null;
+    finalizeActivityRow();
     scrollFeed();
+  }
+
+  function ensureActivityRow() {
+    if (state.activityRow) return state.activityRow;
+    const row = document.createElement("div");
+    row.className = "muted";
+    row.style.fontSize = "12.5px";
+    row.style.padding = "2px 0";
+    row._steps = 0;
+    row._hasThought = false;
+    $("chat-feed").appendChild(row);
+    state.activityRow = row;
+    return row;
+  }
+
+  function finalizeActivityRow() {
+    const row = state.activityRow;
+    if (!row) return;
+    const tr = t();
+    row.textContent = row._steps > 0 ? tr.doneSteps(row._steps) : tr.thoughtDone;
+    state.activityRow = null;
   }
 
   function scrollFeed() {
@@ -295,12 +445,14 @@
   }
 
   function handleEvent(ev) {
+    const tr = t();
     switch (ev.type) {
       case "history_replace":
         $("chat-feed").innerHTML = "";
         state.assistantBubble = null;
-        state.thoughtBody = null;
+        state.activityRow = null;
         for (const item of ev.events || []) handleEvent(item);
+        finalizeActivityRow();
         break;
       case "session_state":
         setRunning(ev.status === "running" || ev.status === "cancelling");
@@ -309,23 +461,22 @@
       case "user_message":
         if (!ev.client_msg_id) appendUserBubble(ev.text || "");
         break;
-      case "thought_delta":
-        if (!state.thoughtBody) {
-          const wrap = document.createElement("div");
-          wrap.className = "msg meta";
-          const det = document.createElement("details");
-          const sum = document.createElement("summary");
-          sum.textContent = "Suy luận";
-          const pre = document.createElement("pre");
-          det.append(sum, pre);
-          wrap.appendChild(det);
-          $("chat-feed").appendChild(wrap);
-          state.thoughtBody = pre;
-        }
-        state.thoughtBody.textContent += ev.text || "";
+      case "thought_delta": {
+        const row = ensureActivityRow();
+        row._hasThought = true;
+        row.textContent = "● " + tr.thinkingNow;
         scrollFeed();
         break;
+      }
+      case "tool_call": {
+        const row = ensureActivityRow();
+        row._steps = (row._steps || 0) + 1;
+        row.textContent = "● " + tr.executingNow;
+        scrollFeed();
+        break;
+      }
       case "text_delta":
+        finalizeActivityRow();
         if (!state.assistantBubble) {
           const b = document.createElement("div");
           b.className = "msg assistant";
@@ -333,13 +484,6 @@
           state.assistantBubble = b;
         }
         state.assistantBubble.textContent += ev.text || "";
-        scrollFeed();
-        break;
-      case "tool_call":
-        const tc = document.createElement("div");
-        tc.className = "msg meta";
-        tc.textContent = `Công cụ: ${ev.name || "tool"} (${ev.status || "running"})`;
-        $("chat-feed").appendChild(tc);
         scrollFeed();
         break;
       case "approval_required":
@@ -350,11 +494,12 @@
         break;
       case "turn_complete":
         setRunning(false);
+        finalizeActivityRow();
         state.assistantBubble = null;
-        state.thoughtBody = null;
         break;
       case "error":
         setRunning(false);
+        finalizeActivityRow();
         const er = document.createElement("div");
         er.className = "error-box";
         er.textContent = ev.message || "Error";
@@ -366,7 +511,7 @@
 
   function showApproval(ev) {
     state.pendingApproval = ev.request_id;
-    $("approval-title").textContent = ev.title || "Phê duyệt thao tác";
+    $("approval-title").textContent = ev.title || "";
     $("approval-detail").textContent = ev.detail || "";
     $("approval-card").classList.remove("hidden");
     let left = ev.timeout_seconds || 300;
@@ -397,19 +542,31 @@
     });
   });
 
+  $("prompt-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $("composer").requestSubmit();
+    }
+  });
+
   $("composer").addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = $("prompt-input").value.trim();
     if (!text) return;
-    if (!state.sessionId && state.projects.length > 0) {
-      await createSession($("sel-project").value || state.projects[0].id);
+    try {
+      if (!state.sessionId && state.projects.length > 0) {
+        await createSession($("sel-project").value || state.projects[0].id);
+      }
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+      const cid = "web_" + Date.now();
+      appendUserBubble(text);
+      $("prompt-input").value = "";
+      setRunning(true);
+      state.ws.send(JSON.stringify({ type: "prompt", text, client_msg_id: cid }));
+    } catch (err) {
+      setRunning(false);
+      handleEvent({ type: "error", message: err.message || "Error" });
     }
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    const cid = "web_" + Date.now();
-    appendUserBubble(text);
-    $("prompt-input").value = "";
-    setRunning(true);
-    state.ws.send(JSON.stringify({ type: "prompt", text, client_msg_id: cid }));
   });
 
   $("stop-btn").addEventListener("click", () => {
@@ -422,7 +579,7 @@
     const pid = $("sel-project").value;
     if (!pid) return;
     const data = await api(`/api/projects/${encodeURIComponent(pid)}/diff`);
-    $("diff-branch").textContent = "Branch: " + (data.branch || "-");
+    $("diff-branch").textContent = t().branch + " " + (data.branch || "-");
     const filesEl = $("diff-files");
     filesEl.innerHTML = "";
     for (const f of data.files || []) {
@@ -431,7 +588,7 @@
       chip.textContent = `${f.status}  ${f.path}`;
       filesEl.appendChild(chip);
     }
-    $("diff-view").textContent = data.diff_text || "(Không có thay đổi chưa commit)";
+    $("diff-view").textContent = data.diff_text || t().noChanges;
   }
 
   async function loadUsage() {
@@ -442,7 +599,7 @@
     if (groups.length === 0) {
       const pre = document.createElement("pre");
       pre.className = "card";
-      pre.textContent = data.raw_text || "Không có dữ liệu usage";
+      pre.textContent = data.raw_text || t().noUsage;
       container.appendChild(pre);
       return;
     }
@@ -467,9 +624,7 @@
   $("btn-refresh-diff").addEventListener("click", loadDiff);
   $("btn-refresh-usage").addEventListener("click", loadUsage);
 
-  if (state.token) {
-    showMainScreen().catch(() => showPairScreen(""));
-  } else {
-    showPairScreen("");
-  }
+  applyLang();
+  if (state.token) showMainScreen().catch(() => showPairScreen(""));
+  else showPairScreen("");
 })();

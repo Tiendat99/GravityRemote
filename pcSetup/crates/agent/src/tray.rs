@@ -7,6 +7,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
 use gravity_remote_core::config::{app_data_dir, install_dir, load_or_default_config, BridgeConfig};
+use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::win::build_hidden_command;
 
 use crate::server::{run_server, AppState};
@@ -25,6 +26,7 @@ enum TrayCmd {
 pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<TrayCmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let lang = Lang::from_code(&initial_cfg.language);
 
     let icon = Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), 32, 32)
         .map_err(|e| format!("Failed creating tray icon: {}", e))?;
@@ -40,11 +42,31 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
         false,
         None,
     );
-    let open_dash = MenuItem::new("Mở Setup & QR Dashboard", true, None);
-    let check_updates = MenuItem::new("Kiểm tra cập nhật...", true, None);
-    let open_cfg = MenuItem::new("Mở thư mục cấu hình", true, None);
-    let restart_srv = MenuItem::new("Khởi động lại Listener", true, None);
-    let quit_item = MenuItem::new("Thoát Gravity Remote Agent", true, None);
+    let open_dash = MenuItem::new(
+        lang.tr("Mở bảng điều khiển & mã QR", "Open Setup & QR Dashboard"),
+        true,
+        None,
+    );
+    let check_updates = MenuItem::new(
+        lang.tr("Kiểm tra cập nhật...", "Check for updates..."),
+        true,
+        None,
+    );
+    let open_cfg = MenuItem::new(
+        lang.tr("Mở thư mục cấu hình", "Open configuration folder"),
+        true,
+        None,
+    );
+    let restart_srv = MenuItem::new(
+        lang.tr("Khởi động lại dịch vụ nền", "Restart background agent"),
+        true,
+        None,
+    );
+    let quit_item = MenuItem::new(
+        lang.tr("Thoát Gravity Remote", "Quit Gravity Remote Agent"),
+        true,
+        None,
+    );
 
     let open_dash_id = open_dash.id().clone();
     let check_updates_id = check_updates.id().clone();
@@ -64,7 +86,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     let _tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip(format!(
-            "Gravity Remote Agent v{} (Port {})",
+            "Gravity Remote v{} (Port {})",
             gravity_remote_core::APP_VERSION,
             initial_cfg.port
         ))

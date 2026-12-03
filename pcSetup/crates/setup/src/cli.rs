@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use gravity_remote_agent::self_tests;
 use gravity_remote_core::config::{app_data_dir, load_or_default_config, save_config, BridgeConfig};
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
+use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater;
 use gravity_remote_core::win::build_hidden_command;
@@ -205,9 +206,18 @@ pub fn run_cli(f: CliFlags) -> i32 {
     }
 
     if f.silent_install {
-        if let Err(e) = installer::perform_install(cfg.clone(), |msg| println!("[INSTALL] {}", msg)) {
-            eprintln!("[ERROR] {}", e);
-            return 1;
+        let lang = Lang::from_code(&cfg.language);
+        match installer::perform_one_click_setup(
+            cfg.clone(),
+            lang,
+            |msg| println!("[INSTALL] {}", msg),
+            |step| println!("[STEP:{}] {} -> {}", step.step_id, step.status, step.detail),
+        ) {
+            Ok(updated_cfg) => cfg = updated_cfg,
+            Err(e) => {
+                eprintln!("[ERROR] {}", e);
+                return 1;
+            }
         }
     } else if f.force_cli && !f.check_only && !f.test_all {
         return run_interactive_cli(cfg);

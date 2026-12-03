@@ -41,21 +41,21 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 <td width="50%" valign="top">
 
 ### Ứng dụng PC Windows (`pcSetup/`)
-- **Cài đặt & Chạy nền 1 chạm**: `Gravity Remote Setup.exe` tự động cài đặt và khởi chạy `GravityRemoteAgent.exe` kèm icon System Tray và Windows Scheduled Task.
-- **Cầu nối ACP (`agy acp --stdio`)**: Quản lý phiên JSON-RPC 2.0 đầy đủ qua HTTP & WebSocket trên cổng `8765`.
+- **Cài đặt & Chạy nền 1 chạm**: Bảng điều khiển WebView2 song ngữ (`VI` / `EN`) 3 trang (**Bắt đầu & Kết nối**, **Dự án**, **Cài đặt**) với 3 bước hướng dẫn trực quan, System Tray và Windows Scheduled Task.
+- **Cầu nối ACP (`agy acp --stdio`)**: Quản lý phiên JSON-RPC 2.0 qua HTTP & WebSocket (cổng mặc định `8765`), hot-reload `config.json` và đồng bộ workspace từ Antigravity Desktop.
 - **Tự động phát hiện không cần cấu hình**: Tích hợp phát sóng mDNS (`_gravity-remote._tcp.local.`), mã QR ghép đôi và quy tắc Windows Firewall chỉ cho phép mạng Private.
-- **Web UI dự phòng**: Giao diện web gọn nhẹ tại `assets/web_ui/` khi cần truy cập từ trình duyệt.
+- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) hỗ trợ Light/Dark tại `assets/web_ui/`, tự ghép đôi nhanh qua `?pin=`.
 - **Nâng cấp an toàn**: Khi chạy `Gravity Remote Setup.exe` bản mới hơn, trình cài đặt sẽ dừng gọn các listener đang chạy, giữ nguyên `config.json` & `tokens.json`, cập nhật tệp thực thi và khởi động lại agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Ứng dụng Android (`mobileSetup/`)
-- **Tìm PC tức thì**: Quét song song subnet Wi-Fi `/24`, lắng nghe mDNS (`NsdHelper`), quét mã QR offline (CameraX + ZXing, không cần Google Play Services) và hỗ trợ Tailscale.
-- **Điều khiển đa PC**: Quản lý nhiều máy tính cùng lúc, chuyển nhanh project (`allowed_roots`) và chạy nhiều phiên ACP song song.
-- **Chat Streaming & Duyệt lệnh**: Theo dõi suy nghĩ (Thinking) thu gọn, code block tô màu kèm nút Copy, Slash commands và thông báo nền `ForegroundService` với 3 nút **Allow Once / Allow Always / Deny**.
-- **Xem Git Diff & Quota**: Kiểm tra danh sách tệp thay đổi, xem Git diff trực quan, chuyển đổi Model/Mode và theo dõi hạn mức quota.
-- **Bảo mật phần cứng**: Token xác thực được mã hóa bằng Android Keystore (`AES-256-GCM`).
+- **Tìm PC tức thì & WoL**: Quét song song subnet Wi-Fi `/24`, lắng nghe mDNS (`NsdHelper`), quét mã QR offline (CameraX + ZXing, không cần Google Play Services), Tailscale và đánh thức PC qua Wake-on-LAN (`WoL`).
+- **Điều khiển đa PC & Chuyển nhanh**: Quản lý nhiều máy tính, CRUD dự án + nhập từ Antigravity Desktop (`git init`) qua `ProjectManagerSheet` và nhảy nhanh giữa Desktop / Project / Conversation bằng `QuickSwitcherSheet` (`⚡`).
+- **Chat Streaming, Duyệt tệp & Duyệt lệnh**: Giao diện song ngữ (`VI` / `EN`), suy nghĩ thu gọn, code block tô màu kèm nút Copy, duyệt cây tệp & gợi ý `@file`, gửi ảnh từ Camera/Thư viện, nhập giọng nói và thông báo `ForegroundService` với 3 nút **Allow Once / Allow Always / Deny**.
+- **Thao tác Git, Diff & Quota**: Xem tệp sửa/thêm/xóa, đọc code đánh số dòng, xem Git diff tô màu, thực hiện **Stage / Commit / Pull / Push**, đổi Model/Mode và theo dõi hạn mức quota.
+- **Tương phản WCAG & Bảo mật Keystore**: Bảng màu semantic Sáng/Tối (`GravitySwitch`) và mã hóa token bằng Android Keystore (`AES-256-GCM`).
 
 </td>
 </tr>
@@ -113,7 +113,7 @@ flowchart LR
 Cả ứng dụng **PC** và **Android** kiểm tra phiên bản mới trực tiếp qua GitHub Releases API của [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Kiểm tra chủ động (Manual-Only Check)**: Ứng dụng **không tự động gọi API khi khởi động**. Việc kiểm tra chỉ chạy khi bạn chủ động bấm nút:
-  - **Trên PC**: Mở `Gravity Remote Setup.exe` → tab **5. Cập nhật → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), hoặc chạy CLI `Gravity Remote Setup.exe --check-update`.
+  - **Trên PC**: Mở `Gravity Remote Setup.exe` → **Cài đặt → Cập nhật ứng dụng → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), hoặc chạy CLI `Gravity Remote Setup.exe --check-update`.
   - **Trên Android**: Mở **Cài đặt → Cập nhật ứng dụng (GitHub Releases) → Kiểm tra cập nhật**.
 - **Xác thực toàn vẹn**:
   - Chỉ cho phép tải qua `HTTPS` từ GitHub Releases.
@@ -222,10 +222,10 @@ Vào **Settings → Secrets and variables → Actions** trên GitHub và thêm c
 ### 2. Tăng phiên bản & Đẩy Tag
 
 ```powershell
-.\scripts\bump-version.ps1 -Version 1.0.1
+.\scripts\bump-version.ps1 -Version 1.2.0
 git add -A
-git commit -m "chore(release): bump version to v1.0.1"
-git tag v1.0.1
+git commit -m "chore(release): prepare v1.2.0"
+git tag v1.2.0
 git push origin main --tags
 ```
 

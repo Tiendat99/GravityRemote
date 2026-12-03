@@ -45,7 +45,7 @@ class LanScanner(
     ): Flow<LanScanSnapshot> = channelFlow {
         val cleanPorts = ports.filter { it in 1..65535 }.ifEmpty { listOf(8765) }.distinct()
         val links = withContext(Dispatchers.IO) { getActiveIpv4Links(context) }
-        val subnetLabels = links.map { "${it.first}/${it.second}" }.ifEmpty { listOf("Không có Wi-Fi LAN") }
+        val subnetLabels = links.map { "${it.first}/${it.second}" }
 
         val targetUrls = linkedSetOf<String>()
         // Tier 0: saved PCs (LAN + Tailscale)

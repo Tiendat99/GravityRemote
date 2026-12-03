@@ -1,10 +1,9 @@
 # KẾ HOẠCH TRIỂN KHAI CHI TIẾT: ỨNG DỤNG ANDROID **GRAVITY REMOTE** (`mobileSetup/`)
 
-> **Trạng thái hiện tại (đã kiểm chứng trên workspace `D:\remote-antigravity`):**
-> - **Phần PC (`pcSetup/`) đã hoàn tất:** Binary `Gravity Remote Setup.exe` (Rust: `crates/core`, `crates/agent`, `crates/setup`) chạy nền qua `GravityRemoteAgent.exe --agent --tray`, lắng nghe HTTP + WebSocket tại `0.0.0.0:8765` (hoặc port tùy chỉnh trong `config.json`) với Windows Firewall Private-only rule.
-> - **Thư mục `mobileSetup/`:** Hiện đang trống — sẵn sàng khởi tạo dự án Android thuần (Native Kotlin).
-> - **Biểu tượng gốc trên PC:** `pcSetup/assets/app.ico` chứa đầy đủ kích thước (`16`, `32`, `48`, `64`, `128`, `256` px) với nền gradient xanh đậm `#0B142C`–`#1C3466`, viền cyan `#38BDF8`, chữ **G** trắng cùng thanh ngang và 2 vạch sóng Wi-Fi màu xanh ngọc.
-> - **Môi trường build Android trên PC hiện tại (đã kiểm tra thực tế):** Đã có `Eclipse Adoptium JDK 25` và bộ `build_tools` cơ bản (`aapt2.exe`, `android.jar` API 30, `r8.jar`, `uber-apk-signer.jar`) tại `D:\embeded_sys\baitap_thonny\App_Android\build_tools`, nhưng **chưa có `ANDROID_HOME` / Android SDK cmdline-tools / Gradle / JDK 17–21**. Phase 0 sẽ thiết lập toolchain chuẩn gọn nhẹ (không cần cài Android Studio).
+> **Trạng thái hiện tại (đã hoàn thành v1.0 – v1.2):**
+> - Toàn bộ Phase 0–5 và bản nâng cấp **v1.1 / v1.2** bên dưới đã được triển khai hoàn chỉnh trong `mobileSetup/` (Kotlin + Jetpack Compose) và đồng bộ với `pcSetup/` (Rust Workspace).
+> - Các tính năng mở rộng mới nhất so với thiết kế ban đầu: song ngữ toàn app **VI / EN** (`ui/i18n/AppStrings.kt`), **`ProjectManagerSheet`**, **`QuickSwitcherSheet`**, duyệt tệp & gợi ý `@file`, thao tác Git nhanh (`Stage`/`Commit`/`Pull`/`Push`), đính kèm ảnh & giọng nói, **Wake-on-LAN (`WoL`)**, kiểm tra cập nhật GitHub Releases, bảng màu semantic WCAG Light/Dark và tối ưu 60/120fps.
+> - *(Các mục bên dưới là tài liệu thiết kế kiến trúc gốc và nhật ký nâng cấp kỹ thuật của `mobileSetup/`).*
 
 ---
 

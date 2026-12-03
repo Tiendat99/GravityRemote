@@ -8,6 +8,12 @@ enum class ThemePreference(val label: String) {
     DARK("Giao diện Tối"),
 }
 
+enum class AppLanguage {
+    SYSTEM,
+    VI,
+    EN,
+}
+
 enum class AgentMode(
     val cliValue: String,
     val shortLabel: String,
@@ -102,6 +108,7 @@ data class SlashTemplate(
 @Serializable
 data class AppSettings(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val defaultMode: String = AgentMode.DEFAULT.cliValue,
     val preferredModelId: String = "",
     val extraPortsCsv: String = "8765",

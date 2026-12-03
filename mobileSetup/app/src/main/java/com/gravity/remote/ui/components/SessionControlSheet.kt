@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.RulePreset
 import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -53,8 +55,10 @@ fun SessionControlSheet(
     onToggleRule: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onOpenProjectManager: (() -> Unit)? = null,
+    onOpenQuickSwitcher: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -69,16 +73,39 @@ fun SessionControlSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = "Không gian làm việc & Mô hình",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = strings.sessionControlTitle,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenQuickSwitcher != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.panelElevated)
+                            .clickable {
+                                onDismiss()
+                                onOpenQuickSwitcher()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Outlined.Bolt, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                        Text(strings.quickSwitcherTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.accent)
+                    }
+                }
+            }
 
-            // 1. PC Switcher
             if (pcStates.isNotEmpty()) {
-                SectionLabel("Máy tính PC")
+                SectionLabel(strings.pcSection)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -86,7 +113,7 @@ fun SessionControlSheet(
                     pcStates.values.forEach { pc ->
                         val selected = pc.profile.id == activePc?.profile?.id
                         ChoicePill(
-                            label = pc.profile.displayName + if (pc.isOnline) "" else " (Offline)",
+                            label = pc.profile.displayName + if (pc.isOnline) "" else " (${strings.statusOffline})",
                             selected = selected,
                             onClick = { onSelectPc(pc.profile.id) },
                         )
@@ -94,25 +121,23 @@ fun SessionControlSheet(
                 }
             }
 
-            // 2. Project Switcher
             if (activePc != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionLabel("Dự án Workspace")
+                    SectionLabel(strings.projectSection)
                     if (onOpenProjectManager != null) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(palette.accentContainer)
-                                .border(1.dp, palette.accentBorder, RoundedCornerShape(99.dp))
                                 .clickable {
                                     onDismiss()
                                     onOpenProjectManager()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -123,7 +148,7 @@ fun SessionControlSheet(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = "Thêm / Sửa Project",
+                                text = strings.addEditProjectAction,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.onAccentContainer,
@@ -149,29 +174,27 @@ fun SessionControlSheet(
                     }
                 } else {
                     Text(
-                        text = "Chưa có project nào trên Desktop này. Nhấn \"Thêm / Sửa Project\" để nhập từ Antigravity hoặc tạo mới.",
-                        fontSize = 12.sp,
+                        text = strings.noProjectsOnDesktopHint,
+                        fontSize = 12.5.sp,
                         color = palette.textSecondary,
                     )
                 }
             }
 
-            // 3. Model Selector
             if (activePc != null && activePc.models.isNotEmpty()) {
-                SectionLabel("Mô hình AI (đổi trực tiếp trong chat)")
+                SectionLabel(strings.modelSection)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     activePc.models.forEach { m ->
                         val selected = m.id == selectedModelId
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(if (selected) palette.accentContainer else palette.panelElevated)
-                                .border(
-                                    1.dp,
-                                    if (selected) palette.accentBorder else palette.border,
-                                    RoundedCornerShape(12.dp),
-                                )
+                                .let { mod ->
+                                    if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
+                                    else mod
+                                }
                                 .clickable { onSelectModel(m.id) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -187,7 +210,7 @@ fun SessionControlSheet(
                                 Icon(
                                     Icons.Outlined.Check,
                                     contentDescription = null,
-                                    tint = palette.accent,
+                                    tint = palette.onAccentContainer,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -196,21 +219,19 @@ fun SessionControlSheet(
                 }
             }
 
-            // 4. Agent Mode Selector
-            SectionLabel("Chế độ thực thi (Agent Mode)")
+            SectionLabel(strings.modeSection)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 AgentMode.entries.forEach { mode ->
                     val selected = mode == selectedMode
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) palette.accentContainer else palette.panelElevated)
-                            .border(
-                                1.dp,
-                                if (selected) palette.accentBorder else palette.border,
-                                RoundedCornerShape(12.dp),
-                            )
+                            .let { mod ->
+                                if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
+                                else mod
+                            }
                             .clickable { onSelectMode(mode) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,13 +239,13 @@ fun SessionControlSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = mode.label,
+                                text = strings.modeLabel(mode),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (selected) palette.onAccentContainer else palette.textPrimary,
                             )
                             Text(
-                                text = mode.description,
+                                text = strings.modeDescription(mode),
                                 fontSize = 11.5.sp,
                                 color = if (selected) palette.onAccentContainer.copy(alpha = 0.85f) else palette.textSecondary,
                             )
@@ -233,7 +254,7 @@ fun SessionControlSheet(
                             Icon(
                                 Icons.Outlined.Check,
                                 contentDescription = null,
-                                tint = palette.accent,
+                                tint = palette.onAccentContainer,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -241,16 +262,15 @@ fun SessionControlSheet(
                 }
             }
 
-            // 5. Rule Presets Quick Toggles
             if (rulePresets.isNotEmpty()) {
-                SectionLabel("Quy tắc đính kèm (Rules)")
+                SectionLabel(strings.rulesSection)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     rulePresets.forEach { rule ->
                         ChoicePill(
-                            label = rule.title,
+                            label = strings.ruleTitle(rule.id, rule.title),
                             selected = rule.enabled,
                             onClick = { onToggleRule(rule.id, !rule.enabled) },
                         )
@@ -291,7 +311,10 @@ private fun ChoicePill(
         modifier = Modifier
             .clip(RoundedCornerShape(99.dp))
             .background(if (selected) palette.accentContainer else palette.panelElevated)
-            .border(1.dp, if (selected) palette.accentBorder else palette.border, RoundedCornerShape(99.dp))
+            .let { mod ->
+                if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(99.dp))
+                else mod
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 7.dp),
     )

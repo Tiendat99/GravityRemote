@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityPalette
 import com.gravity.remote.ui.theme.GravityTheme
 
@@ -49,6 +50,7 @@ fun MarkdownCodeView(
     isStreaming: Boolean = false,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val segments = remember(markdown) { splitMarkdownSegments(markdown) }
     val clipboard = LocalClipboardManager.current
 
@@ -95,7 +97,7 @@ fun MarkdownCodeView(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.ContentCopy,
-                                            contentDescription = "Sao chép mã",
+                                            contentDescription = strings.copyCodeCd,
                                             tint = palette.textMuted,
                                             modifier = Modifier.size(14.dp),
                                         )

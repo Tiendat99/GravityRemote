@@ -1,10 +1,10 @@
 # KẾ HOẠCH TỐI ƯU & MỞ RỘNG DỰ ÁN: **REMOTE-ANTIGRAVITY (GRAVITY REMOTE v2)**
 
-> **Trạng thái hiện tại của repository (đã kiểm chứng trực tiếp từ mã nguồn tại `D:\remote-antigravity`):**
-> - **Kiến trúc thực tế đã vượt qua bản v1 (`pc_bridge/` + `mobile_apk/`):** Hai thư mục `pc_bridge/` và `mobile_apk/` hiện chỉ còn `.gitkeep` (di sản của kế hoạch cũ). Hệ thống đang chạy thực tế gồm:
->   - **PC (`pcSetup/` — Rust Workspace):** 3 crates `crates/core`, `crates/agent`, `crates/setup` (`Gravity Remote Setup.exe`, `GravityRemoteAgent.exe` đang chạy nền với tray icon, HTTP + WebSocket tại port `8765`, `assets/web_ui/` fallback, bộ self-tests + diagnostics).
->   - **Mobile (`mobileSetup/` — Native Kotlin + Jetpack Compose):** Ứng dụng `Gravity Remote` (`com.gravity.remote`, đã build ra `GravityRemote.apk`) với 5 màn hình (`PcFleetScreen`, `WorkspaceScreen`, `DiffScreen`, `QuotaSessionsScreen`, `SetupScreen`), `LanScanner`, `NsdHelper`, CameraX + ZXing QR offline, `WsSessionClient`, `MultiPcCoordinator`, `AgentMonitorService` (`ForegroundService`) + notification action duyệt lệnh trực tiếp.
-> - **Vệ sinh Repo & Git:** Thư mục `D:\remote-antigravity` **chưa khởi tạo Git** (`not a git repository`), đang chứa cache runtime WebView2 (`pcSetup/Gravity Remote Setup.exe.WebView2/`), file keystore (`mobileSetup/gravity-remote-release.jks`, `keystore.properties`), và `local.properties` cần được bảo vệ bởi `.gitignore` trước khi commit.
+> **Trạng thái hiện tại (v1.2.0 — đã triển khai và kiểm chứng đầy đủ):**
+> - **Repository chính thức (`Tiendat99/GravityRemote`):** Toàn bộ kế hoạch tối ưu Sprint 1–4 đã hoàn thành, bổ sung CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), bộ kiểm thử đơn vị + tích hợp tự động và cơ chế phát hành OTA qua GitHub Releases.
+> - **PC (`pcSetup/` — Rust Workspace):** 3 crates `crates/core` (bao gồm `i18n.rs`, `updater.rs`, `config.rs` hot-reload & Desktop sync), `crates/agent` (Axum HTTP/WS, ReplayBuffer, mDNS, Git Stage/Commit/Pull/Push, File Explorer, Tray) và `crates/setup` (WebView2 Dashboard song ngữ VI/EN 3 trang + nâng cấp in-place an toàn).
+> - **Mobile (`mobileSetup/` — Native Kotlin + Jetpack Compose):** Ứng dụng `Gravity Remote` (`com.gravity.remote`) hỗ trợ song ngữ **VI/EN**, 5 màn hình chính + `QuickSwitcherSheet` + `ProjectManagerSheet`, khám phá LAN/mDNS/QR/Tailscale + Wake-on-LAN, đính kèm ảnh/giọng nói/tệp `@file`, `ForegroundService` duyệt lệnh từ thông báo và mã hóa token bằng Android Keystore.
+> - *(Nội dung bên dưới lưu giữ phân tích kiến trúc & lộ trình tối ưu gốc làm tài liệu tham chiếu kỹ thuật).*
 
 ---
 

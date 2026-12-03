@@ -29,7 +29,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.ConversationRecord
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +58,7 @@ fun QuickSwitcherSheet(
     onOpenConversation: (ConversationRecord) -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val pcStates by coordinator.pcStates.collectAsState()
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
@@ -66,7 +67,7 @@ fun QuickSwitcherSheet(
     val conversations by coordinator.conversations.collectAsState()
 
     var query by remember { mutableStateOf("") }
-    var pcFilterId by remember { mutableStateOf<String?>(null) } // null = All Desktops
+    var pcFilterId by remember { mutableStateOf<String?>(null) }
 
     val filteredConversations = remember(conversations, query, pcFilterId) {
         val q = query.trim().lowercase()
@@ -95,43 +96,37 @@ fun QuickSwitcherSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Outlined.Bolt, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                    Text(
-                        text = "Chuyển nhanh Desktop · Project · Hội thoại",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                    )
-                }
+                Icon(Icons.Outlined.Bolt, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Text(
+                    text = strings.quickSwitcherTitle,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
             }
 
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Tìm nhanh Desktop, Project hoặc tên cuộc trò chuyện...", fontSize = 13.sp) },
+                placeholder = { Text(strings.quickSwitcherPlaceholder, fontSize = 13.sp) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = GravityTheme.textFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 1. Desktop (PC) Quick Switcher
             if (pcStates.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Desktop (PC)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
+                    Text(strings.desktopSection, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
                     Text(
-                        text = if (pcFilterId == null) "Đang lọc: Tất cả PC" else "Xem tất cả PC",
+                        text = if (pcFilterId == null) strings.filteringAllPcs else strings.showAllPcs,
                         fontSize = 11.5.sp,
                         color = palette.accent,
                         modifier = Modifier.clickable { pcFilterId = null },
@@ -145,13 +140,12 @@ fun QuickSwitcherSheet(
                         val isActivePc = pc.profile.id == activePcId
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isActivePc) palette.accentSoft else palette.panelElevated)
-                                .border(
-                                    1.dp,
-                                    if (isActivePc) palette.accent else palette.border,
-                                    RoundedCornerShape(12.dp),
-                                )
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isActivePc) palette.accentContainer.copy(alpha = 0.45f) else palette.panelElevated)
+                                .let { m ->
+                                    if (isActivePc) m.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
+                                    else m
+                                }
                                 .clickable {
                                     coordinator.selectPc(pc.profile.id)
                                     pcFilterId = pc.profile.id
@@ -166,7 +160,7 @@ fun QuickSwitcherSheet(
                                 isOnline = pc.isOnline,
                             )
                             Text(
-                                text = "${pc.projects.size} proj",
+                                text = strings.pcProjectsCount(pc.projects.size),
                                 fontSize = 11.sp,
                                 color = palette.textMuted,
                             )
@@ -175,7 +169,6 @@ fun QuickSwitcherSheet(
                 }
             }
 
-            // 2. Active PC's Projects + Manage button
             val focusedPc = (pcFilterId ?: activePcId)?.let { pcStates[it] }
             if (focusedPc != null) {
                 Row(
@@ -184,7 +177,7 @@ fun QuickSwitcherSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Project trên ${focusedPc.profile.displayName}",
+                        text = strings.projectsOnPcShort(focusedPc.profile.displayName),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textMuted,
@@ -193,12 +186,12 @@ fun QuickSwitcherSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(99.dp))
                             .clickable { onOpenProjectManager(focusedPc.profile.id) }
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Icon(Icons.Outlined.Settings, null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                        Text("Quản lý Project", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                        Text(strings.manageProjectsShort, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
                     }
                 }
 
@@ -211,32 +204,29 @@ fun QuickSwitcherSheet(
                             val isSel = focusedPc.profile.id == activePcId && proj.id == activeProjectId
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) palette.infoContainer else palette.panelElevated)
-                                    .border(
-                                        1.dp,
-                                        if (isSel) palette.accent else palette.border,
-                                        RoundedCornerShape(10.dp),
-                                    )
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(if (isSel) palette.accentContainer else palette.panelElevated)
                                     .clickable {
                                         coordinator.selectProject(focusedPc.profile.id, proj.id)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.Folder,
                                     null,
-                                    tint = if (isSel) palette.onInfoContainer else palette.textSecondary,
+                                    tint = if (isSel) palette.onAccentContainer else palette.textSecondary,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     text = proj.name,
                                     fontSize = 12.5.sp,
                                     fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSel) palette.onInfoContainer else palette.textPrimary,
+                                    color = if (isSel) palette.onAccentContainer else palette.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                                 if (proj.dirty) {
                                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(palette.warn))
@@ -247,31 +237,29 @@ fun QuickSwitcherSheet(
                 }
             }
 
-            HorizontalDivider(color = palette.border)
+            HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
 
-            // 3. Conversations clearly labeled with Desktop + Project + Origin
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Cuộc trò chuyện (${filteredConversations.size})",
+                    text = strings.conversationsCount(filteredConversations.size),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textMuted,
                 )
-                OutlinedButton(
+                GravityTonalButton(
                     onClick = {
                         coordinator.startNewChat()
                         onDismiss()
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(99.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Outlined.Add, null, tint = palette.accent, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Chat mới", fontSize = 12.sp, color = palette.accent)
+                    Text(strings.newChatButton, fontSize = 12.sp, color = palette.accent, maxLines = 1, softWrap = false)
                 }
             }
 
@@ -284,7 +272,7 @@ fun QuickSwitcherSheet(
                 if (filteredConversations.isEmpty()) {
                     item {
                         Text(
-                            text = "Không có cuộc trò chuyện phù hợp.",
+                            text = strings.noMatchingConversations,
                             fontSize = 13.sp,
                             color = palette.textMuted,
                             modifier = Modifier.padding(vertical = 12.dp),
@@ -297,15 +285,10 @@ fun QuickSwitcherSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isCurrent) palette.accentSoft else palette.panelElevated)
-                            .border(
-                                1.dp,
-                                if (isCurrent) palette.accent else palette.border,
-                                RoundedCornerShape(12.dp),
-                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isCurrent) palette.accentContainer.copy(alpha = 0.45f) else palette.panelElevated)
                             .clickable { onOpenConversation(conv) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Row(
@@ -323,9 +306,9 @@ fun QuickSwitcherSheet(
                                 modifier = Modifier.weight(1f).padding(end = 6.dp),
                             )
                             if (conv.status == "running") {
-                                SemanticBadge("Đang chạy", palette.onOkContainer, palette.okContainer)
+                                SemanticBadge(strings.runningBadge, palette.onOkContainer, palette.okContainer)
                             } else if (!conv.inAllowedRoots && conv.cwd.isNotBlank()) {
-                                SemanticBadge("Chưa nhập Project", palette.onWarnContainer, palette.warnContainer)
+                                SemanticBadge(strings.notImportedBadge, palette.onWarnContainer, palette.warnContainer)
                             }
                         }
 

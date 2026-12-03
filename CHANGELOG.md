@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
+### Added
+- **Full Bilingual Localization (VI / EN)**:
+  - Added [`AppStrings.kt`](./mobileSetup/app/src/main/java/com/gravity/remote/ui/i18n/AppStrings.kt) with live `VI` / `EN` language switching across all Android screens, sheets, drawers, and dialogs.
+  - Added [`i18n.rs`](./pcSetup/crates/core/src/i18n.rs), `BridgeConfig.language` persistence, a `VI` / `EN` toggle in **PC Setup UI**, and localized tray/CLI/diagnostics messages.
+  - Added `VI` / `EN` and Light/Dark theme toggles plus `?pin=` auto-pair URL cleanup in the fallback Web UI (`pcSetup/assets/web_ui/`).
+- **Redesigned PC Setup Dashboard (`pcSetup/assets/setup_ui/index.html`)**:
+  - Reorganized into a 3-page dashboard (**Start & Connect**, **Projects**, **Settings**) featuring a 3-step onboarding checklist (Environment Setup → Google Sign-in → QR/PIN Connect), inline project rename, and persistent port/PIN/language controls.
+- **Rich Mobile Workspace & Host Controls (`mobileSetup/` + `pcSetup/`)**:
+  - Workspace File Explorer & `@file` autocomplete (`GET /api/projects/{id}/files`, `GET /api/projects/{id}/file`) with line-numbered code preview.
+  - Quick Git Actions (**Stage**, **Commit**, **Pull**, **Push**) in `DiffScreen.kt` backed by `git_service.rs`.
+  - Camera / Photo library image prompt attachments, Voice prompt input, and Wake-on-LAN (`WolSender.kt`) for saved PCs.
+
+### Fixed
+- **PC Agent Config & ACP Concurrency (`server.rs`, `session_manager.rs`, `config.rs`, `mdns.rs`)**:
+  - Hot-reloaded external `config.json` edits (e.g., from Setup GUI) via `config_mtime` tracking before saving in-memory agent state.
+  - Enforced `managed_projects` and `hidden_project_ids` visibility checks in `resolve_safe_project_file_with_config` for `/api/projects/{id}/file`.
+  - Deduplicated `cached_conversation_counts` across active ACP sessions and cached history, and awaited both `session/set_model` and `session/set_mode` responses in `SessionCommand::SetConfig`.
+  - Replaced blocking timeout loops during `session/request_permission` with `tokio::select!` so `Cancel`, `Close`, `Prompt`, and `SetConfig` commands respond immediately instead of blocking up to 300s.
+  - Passed the configured agent port into `mdns::discover_lan_ipv4s(port)` instead of hardcoded `8765`, and cleaned up unused imports (`clippy -- -D warnings` clean).
+- **Setup & Fallback Web UI (`setup_ui/index.html`, `web_ui/app.js`, `gui.rs`)**:
+  - Replaced native `window.prompt()` project renaming with an inline edit box compatible with WebView2, prevented double-click races on One-Click Setup, and escaped single quotes in WinForms `FolderBrowserDialog`.
+  - Fixed invalid PIN `401` handling on `/api/pair`, added error feedback when opening conversations or sending prompts, and enabled `Enter`-to-send (`Shift+Enter` for newline).
+- **Android Lifecycle & State Stability (`MultiPcCoordinator.kt`, `ProjectManagerSheet.kt`, `WorkspaceScreen.kt`)**:
+  - Guarded `AgentMonitorService` start/stop transitions with `monitorServiceRequested` to avoid cold-start churn, and synced service state on WebSocket connection.
+  - Fixed `ProjectManagerSheet` `selectedPcId` and `WorkspaceScreen` `selectedModel`/`selectedMode` getting reset by background state updates.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added

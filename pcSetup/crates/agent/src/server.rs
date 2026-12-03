@@ -2,8 +2,8 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 
 use gravity_remote_core::agy;
 use gravity_remote_core::config::{
-    add_or_update_managed_project, discover_antigravity_capabilities,
+    add_or_update_managed_project, config_file_path, discover_antigravity_capabilities,
     discover_projects_with_config, edit_managed_project, list_project_tree,
-    remove_managed_project, resolve_project_with_config, resolve_safe_project_file, save_config,
-    BridgeConfig, ProjectInfo,
+    remove_managed_project, resolve_project_with_config, resolve_safe_project_file_with_config,
+    save_config, BridgeConfig, ProjectInfo,
 };
 use gravity_remote_core::network;
 use gravity_remote_core::win::run_hidden_cmd;
@@ -46,16 +46,48 @@ pub struct AppState {
     pub persist_state: bool,
     pub auth: Arc<AuthManager>,
     pub sessions: Arc<SessionManager>,
+    config_mtime: Arc<Mutex<Option<SystemTime>>>,
     health_cache: Arc<RwLock<HealthSnapshotCache>>,
     health_refreshing: Arc<AtomicBool>,
 }
 
+fn current_config_mtime() -> Option<SystemTime> {
+    fs::metadata(config_file_path())
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 impl AppState {
+    pub fn sync_config_from_disk_if_changed(&self) {
+        if !self.persist_state {
+            return;
+        }
+        let disk_mtime = current_config_mtime();
+        let mut mtime_guard = self.config_mtime.lock().unwrap();
+        if disk_mtime != *mtime_guard {
+            if let Ok(raw) = fs::read_to_string(config_file_path()) {
+                if let Ok(fresh) = serde_json::from_str::<BridgeConfig>(&raw) {
+                    *self.config.write().unwrap() = fresh;
+                    self.sessions.invalidate_conversations_cache();
+                }
+            }
+            *mtime_guard = disk_mtime;
+        }
+    }
+
+    pub fn mark_config_saved(&self) {
+        if self.persist_state {
+            *self.config_mtime.lock().unwrap() = current_config_mtime();
+        }
+    }
+
     pub fn config_snapshot(&self) -> BridgeConfig {
+        self.sync_config_from_disk_if_changed();
         self.config.read().unwrap().clone()
     }
 
     pub fn new(config: BridgeConfig, persist_state: bool) -> Self {
+        let initial_mtime = if persist_state { current_config_mtime() } else { None };
         let cfg = Arc::new(RwLock::new(config));
         let (pin, ttl_hours) = {
             let g = cfg.read().unwrap();
@@ -71,6 +103,7 @@ impl AppState {
             persist_state,
             auth,
             sessions,
+            config_mtime: Arc::new(Mutex::new(initial_mtime)),
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
                 refreshed_at: Instant::now() - Duration::from_secs(600),
                 agy_version: "unknown".to_string(),
@@ -461,6 +494,7 @@ async fn api_create_project(
         .unwrap_or("custom")
         .to_string();
 
+    state.sync_config_from_disk_if_changed();
     let proj = {
         let mut cfg = state.config.write().unwrap();
         let added = add_or_update_managed_project(
@@ -491,6 +525,7 @@ async fn api_create_project(
         }
         added
     };
+    state.mark_config_saved();
 
     if body.init_git && !proj.is_git {
         let p_path = proj.path.clone();
@@ -541,6 +576,7 @@ async fn api_patch_project(
         if t.is_empty() { None } else { Some(t) }
     });
 
+    state.sync_config_from_disk_if_changed();
     let updated = {
         let mut cfg = state.config.write().unwrap();
         let res = edit_managed_project(
@@ -572,6 +608,7 @@ async fn api_patch_project(
         }
         res
     };
+    state.mark_config_saved();
 
     state.sessions.notify_projects_updated();
     let active_cnt = state
@@ -580,7 +617,13 @@ async fn api_patch_project(
         .iter()
         .filter(|s| s.project_id == updated.id && s.status != "closed")
         .count();
-    let proj_json = tokio::task::spawn_blocking(move || serialize_project_json(updated, active_cnt, active_cnt))
+    let conv_cnt = state
+        .sessions
+        .cached_conversation_counts()
+        .get(&updated.id)
+        .copied()
+        .unwrap_or(active_cnt);
+    let proj_json = tokio::task::spawn_blocking(move || serialize_project_json(updated, active_cnt, conv_cnt))
         .await
         .unwrap_or_else(|_| json!({}));
 
@@ -597,6 +640,7 @@ async fn api_delete_project(
     verify_bearer_header(&headers, Some(&ip), &state)?;
     let persist = state.persist_state;
 
+    state.sync_config_from_disk_if_changed();
     let removed_id = {
         let mut cfg = state.config.write().unwrap();
         let res = remove_managed_project(&mut cfg, &id).map_err(|e| {
@@ -617,6 +661,7 @@ async fn api_delete_project(
         }
         res
     };
+    state.mark_config_saved();
 
     state.sessions.notify_projects_updated();
     Ok(Json(json!({ "removed": true, "id": removed_id })))
@@ -693,7 +738,7 @@ async fn api_project_file(
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
     let cfg_snap = state.config_snapshot();
-    let (_proj, file_path) = resolve_safe_project_file(&cfg_snap.allowed_roots, &id, &q.path)
+    let (_proj, file_path) = resolve_safe_project_file_with_config(&cfg_snap, &id, &q.path)
         .map_err(|e| {
             let code = if e.contains("forbidden") || e.contains("escapes") || e.contains("outside") {
                 StatusCode::FORBIDDEN

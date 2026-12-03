@@ -30,17 +30,18 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,7 +55,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,9 +65,13 @@ import com.gravity.remote.data.model.DiscoveredPc
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.discovery.QrPayloadParser
+import com.gravity.remote.ui.components.GravityOutlinedButton
+import com.gravity.remote.ui.components.GravityPrimaryButton
+import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
 
@@ -79,6 +83,7 @@ fun PcFleetScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val scanState by coordinator.scanState.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val activePcId by coordinator.activePcId.collectAsState()
@@ -125,44 +130,39 @@ fun PcFleetScreen(
             .fillMaxSize()
             .background(palette.bgCanvas),
     ) {
-        // Quick Action Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            val subnetText = scanState.activeSubnets.ifEmpty { listOf(strings.noLanSubnet) }.joinToString(" · ")
             Text(
-                text = scanState.activeSubnets.joinToString(" · "),
+                text = subnetText,
                 fontSize = 12.sp,
                 color = palette.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                GravityTonalButton(
                     onClick = { showQrScanner = true },
-                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(16.dp), tint = palette.accent)
                     Spacer(Modifier.width(5.dp))
-                    Text("Quét QR", fontSize = 12.sp, color = palette.textPrimary)
+                    Text(strings.scanQr, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                 }
                 IconButton(onClick = { showManualAdd = true }) {
-                    Icon(Icons.Outlined.Add, "Thêm thủ công", tint = palette.textPrimary)
+                    Icon(Icons.Outlined.Add, strings.addManualCd, tint = palette.textPrimary)
                 }
                 IconButton(onClick = { coordinator.startLanScan() }) {
                     if (scanState.isScanning) {
-                        ScanningPulseIcon()
+                        ScanningPulseIcon(strings.scanWifiCd)
                     } else {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            "Quét Wi-Fi",
-                            tint = palette.textPrimary,
-                        )
+                        Icon(Icons.Outlined.Refresh, strings.scanWifiCd, tint = palette.textPrimary)
                     }
                 }
             }
@@ -173,21 +173,17 @@ fun PcFleetScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(palette.panelSurface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "Đang tìm PC trong Wi-Fi...",
-                        fontSize = 12.sp,
-                        color = palette.accent,
-                    )
+                    Text(text = strings.scanningWifi, fontSize = 12.sp, color = palette.accent)
                     Text(
                         text = "${scanState.scannedCount}/${scanState.totalTargets}",
                         fontSize = 11.sp,
@@ -206,18 +202,17 @@ fun PcFleetScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (displayDevices.isEmpty() && !scanState.isScanning) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(20.dp))
                             .background(palette.panelSurface)
-                            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
-                            .padding(20.dp),
+                            .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -228,28 +223,22 @@ fun PcFleetScreen(
                             modifier = Modifier.size(34.dp),
                         )
                         Text(
-                            text = "Chưa thấy PC nào trong Wi-Fi",
+                            text = strings.noPcFoundTitle,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                             color = palette.textPrimary,
                         )
                         Text(
-                            text = "Hãy bật Gravity Remote Agent trên PC và đảm bảo điện thoại dùng chung Wi-Fi (hoặc nhập địa chỉ Tailscale).",
+                            text = strings.noPcFoundBody,
                             fontSize = 13.sp,
                             color = palette.textSecondary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { coordinator.startLanScan() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.primaryButtonBg,
-                                    contentColor = palette.primaryButtonText,
-                                ),
-                            ) {
-                                Text("Quét lại Wi-Fi")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GravityPrimaryButton(onClick = { coordinator.startLanScan() }) {
+                                Text(strings.rescanWifi, maxLines = 1, softWrap = false)
                             }
-                            OutlinedButton(onClick = { showQrScanner = true }) {
-                                Text("Quét QR", color = palette.textPrimary)
+                            GravityOutlinedButton(onClick = { showQrScanner = true }) {
+                                Text(strings.scanQr, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -307,7 +296,7 @@ fun PcFleetScreen(
                 showQrScanner = false
                 val parsed = QrPayloadParser.parse(raw)
                 if (parsed == null) {
-                    coordinator.showToast("Mã QR không đúng định dạng Gravity Remote")
+                    coordinator.showToast(strings.invalidQrToast)
                 } else if (!parsed.pin.isNullOrBlank()) {
                     scope.launch {
                         val res = coordinator.pairAndSavePc(
@@ -316,14 +305,14 @@ fun PcFleetScreen(
                             extraTailscaleUrl = parsed.tailscaleUrl,
                         )
                         res.onSuccess {
-                            coordinator.showToast("Đã ghép đôi ${it.displayName}")
+                            coordinator.showToast(strings.pairedPcToast(it.displayName))
                             onOpenWorkspace()
                         }.onFailure { err ->
                             pairTargetUrl = parsed.baseUrl
                             pairTargetTsUrl = parsed.tailscaleUrl
                             pairTargetName = parsed.baseUrl
                             pairInitialPin = parsed.pin
-                            coordinator.showToast("Ghép đôi QR lỗi: ${err.message}")
+                            coordinator.showToast(strings.qrPairFailedToast(err.message ?: strings.genericError))
                         }
                     }
                 } else {
@@ -385,19 +374,19 @@ fun PcFleetScreen(
             AlertDialog(
                 onDismissRequest = { devicesPcId = null },
                 containerColor = palette.panelSurface,
-                title = { Text("Thiết bị đã ghép · ${rt.profile.displayName}", fontSize = 16.sp, color = palette.textPrimary) },
+                title = { Text(strings.pairedDevicesTitle(rt.profile.displayName), fontSize = 16.sp, color = palette.textPrimary) },
                 text = {
                     if (rt.devices.isEmpty()) {
-                        Text("Chưa có dữ liệu thiết bị.", fontSize = 13.sp, color = palette.textMuted)
+                        Text(strings.noDevicesData, fontSize = 13.sp, color = palette.textMuted)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             rt.devices.forEach { d ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(palette.panelElevated)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -406,7 +395,7 @@ fun PcFleetScreen(
                                         Text("IP: ${d.last_ip.ifBlank { "-" }}", fontSize = 11.sp, color = palette.textMuted)
                                     }
                                     IconButton(onClick = { coordinator.revokeDevice(pid, d.token_id) }) {
-                                        Icon(Icons.Outlined.DeleteOutline, "Thu hồi", tint = palette.danger, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.DeleteOutline, strings.revokeCd, tint = palette.danger, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -414,8 +403,8 @@ fun PcFleetScreen(
                     }
                 },
                 confirmButton = {
-                    OutlinedButton(onClick = { devicesPcId = null }) {
-                        Text("Đóng", color = palette.textPrimary)
+                    GravityOutlinedButton(onClick = { devicesPcId = null }) {
+                        Text(strings.closeAction, maxLines = 1, softWrap = false)
                     }
                 },
             )
@@ -438,6 +427,7 @@ private fun PcDeviceCard(
     onDelete: () -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val isPaired = dev.savedProfile?.hasValidToken == true && runtime?.tokenExpired != true
     val isOnline = dev.isOnline || runtime?.isOnline == true
     val dotColor = when {
@@ -445,138 +435,178 @@ private fun PcDeviceCard(
         isPaired -> palette.ok
         else -> palette.warn
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(palette.panelSurface)
-            .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) palette.accent else palette.border,
-                shape = RoundedCornerShape(16.dp),
-            )
+            .let { m ->
+                if (isSelected) m.border(1.5.dp, palette.accentBorder, RoundedCornerShape(20.dp))
+                else m
+            }
             .clickable(enabled = isOnline) { onConnect() }
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Tier 1: Name + status + More menu
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
                 Text(
                     text = runtime?.profile?.displayName ?: dev.hostName,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (dev.isTailscale) {
                     SemanticBadge("Tailscale", SemanticTone.INFO)
                 }
             }
-            if (isOnline && dev.latencyMs > 0) {
-                Text(
-                    text = "${dev.latencyMs}ms",
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.ok,
-                )
-            } else if (!isOnline) {
-                Text(text = "Offline", fontSize = 11.sp, color = palette.textMuted)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isOnline && dev.latencyMs > 0) {
+                    Text(
+                        text = "${dev.latencyMs}ms",
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.ok,
+                    )
+                } else if (!isOnline) {
+                    Text(text = strings.statusOffline, fontSize = 11.5.sp, color = palette.textMuted)
+                }
+                if (runtime != null) {
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.MoreVert, strings.moreActionsCd, tint = palette.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = palette.panelElevated,
+                        ) {
+                            if (onProjects != null && isOnline && isPaired) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.manageProjectsAction, color = palette.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, null, tint = palette.accent) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onProjects()
+                                    },
+                                )
+                            }
+                            if (isOnline && isPaired) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.pairedDevicesAction, color = palette.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Devices, null, tint = palette.textSecondary) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDevices()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.changePinAction, color = palette.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Key, null, tint = palette.textSecondary) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onPair()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(strings.editAction, color = palette.textPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = palette.textSecondary) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEdit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.deleteAction, color = palette.danger) },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = palette.danger) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
 
+        // Tier 2: Endpoint + concise badges
+        val urlText = runtime?.activeUrl?.ifBlank { dev.baseUrl } ?: dev.baseUrl
+        val agyVer = dev.agyVersion.ifBlank { "?" }
         Text(
-            text = "${runtime?.activeUrl?.ifBlank { dev.baseUrl } ?: dev.baseUrl} · agy ${dev.agyVersion.ifBlank { "?" }}",
+            text = "$urlText · agy $agyVer",
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             color = palette.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
 
         if (runtime != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SemanticBadge("${runtime.projects.size} dự án", SemanticTone.NEUTRAL)
+                SemanticBadge(strings.pcProjectsCount(runtime.projects.size), SemanticTone.NEUTRAL)
                 if (pendingAlerts > 0) {
-                    SemanticBadge("$pendingAlerts chờ duyệt", SemanticTone.WARN)
+                    SemanticBadge(strings.pcPendingAlerts(pendingAlerts), SemanticTone.WARN)
                 }
                 if (runtime.tokenExpired) {
-                    SemanticBadge("Cần ghép lại PIN", SemanticTone.DANGER)
+                    SemanticBadge(strings.pcNeedsRepair, SemanticTone.DANGER)
                 }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (isPaired && isOnline) {
-                Button(
-                    onClick = onConnect,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryButtonBg,
-                        contentColor = palette.primaryButtonText,
-                    ),
-                ) {
-                    Text(if (isSelected) "Mở Chat" else "Chọn PC này", fontSize = 13.sp)
-                }
-                OutlinedButton(onClick = onPair, shape = RoundedCornerShape(12.dp)) {
-                    Text("Đổi PIN", fontSize = 12.sp, color = palette.textPrimary)
-                }
-            } else if (!isOnline && runtime?.profile?.macAddress != null) {
-                OutlinedButton(
-                    onClick = onWake,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Outlined.PowerSettingsNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Đánh thức PC (WoL)", fontSize = 12.5.sp, color = palette.accent)
-                }
-            } else {
-                Button(
-                    onClick = onPair,
-                    enabled = isOnline,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryButtonBg,
-                        contentColor = palette.primaryButtonText,
-                    ),
-                ) {
-                    Text("Ghép đôi bằng PIN 6 số", fontSize = 13.sp)
-                }
+        // Tier 3: Single wide primary button (never crushed!)
+        if (isPaired && isOnline) {
+            GravityPrimaryButton(
+                onClick = onConnect,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (isSelected) strings.openChatAction else strings.selectPcAction,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
-
-            if (runtime != null) {
-                if (onProjects != null && isOnline && isPaired) {
-                    IconButton(onClick = onProjects, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Outlined.FolderOpen, "Quản lý Project", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (isOnline && isPaired) {
-                    IconButton(onClick = onDevices, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Outlined.Devices, "Thiết bị", tint = palette.textMuted, modifier = Modifier.size(18.dp))
-                    }
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Outlined.Edit, "Sửa", tint = palette.textMuted, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, "Xóa", tint = palette.danger, modifier = Modifier.size(18.dp))
-                }
+        } else if (!isOnline && runtime?.profile?.macAddress != null) {
+            GravityOutlinedButton(
+                onClick = onWake,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.PowerSettingsNew, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(strings.wakePc, fontSize = 13.sp, color = palette.accent, maxLines = 1, softWrap = false)
+            }
+        } else {
+            GravityPrimaryButton(
+                onClick = onPair,
+                enabled = isOnline,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(strings.pairPinAction, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }
 }
 
 @Composable
-private fun ScanningPulseIcon() {
+private fun ScanningPulseIcon(cd: String) {
     val palette = GravityTheme.colors
     val pulse = rememberInfiniteTransition(label = "radar")
     val radarAlpha by pulse.animateFloat(
@@ -587,7 +617,7 @@ private fun ScanningPulseIcon() {
     )
     Icon(
         Icons.Outlined.Refresh,
-        "Đang quét Wi-Fi",
+        cd,
         tint = palette.accent,
         modifier = Modifier.alpha(radarAlpha),
     )
@@ -602,6 +632,7 @@ private fun PairPinDialog(
     onPair: suspend (String, String) -> String?,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var pin by remember { mutableStateOf(initialPin) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -610,15 +641,16 @@ private fun PairPinDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = palette.panelSurface,
-        title = { Text("Ghép đôi với $targetName", color = palette.textPrimary, fontSize = 17.sp) },
+        title = { Text(strings.pairDialogTitle(targetName), color = palette.textPrimary, fontSize = 17.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(targetUrl, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = palette.accent)
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
-                    label = { Text("PIN 6 chữ số trên PC") },
+                    label = { Text(strings.pin6DigitsLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -626,7 +658,7 @@ private fun PairPinDialog(
             }
         },
         confirmButton = {
-            Button(
+            GravityPrimaryButton(
                 enabled = !busy && pin.length == 6,
                 onClick = {
                     busy = true
@@ -637,17 +669,13 @@ private fun PairPinDialog(
                         if (msg != null) err = msg
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryButtonBg,
-                    contentColor = palette.primaryButtonText,
-                ),
             ) {
-                Text(if (busy) "Đang kết nối..." else "Kết nối")
+                Text(if (busy) strings.connectingLabel else strings.connectAction, maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            OutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text("Hủy", color = palette.textPrimary)
+            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
+                Text(strings.cancelAction, maxLines = 1, softWrap = false)
             }
         },
     )
@@ -659,6 +687,7 @@ private fun ManualPcDialog(
     onPair: suspend (String, String, String) -> String?,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var url by remember { mutableStateOf("http://192.168.1.") }
     var alias by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -669,29 +698,32 @@ private fun ManualPcDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = palette.panelSurface,
-        title = { Text("Thêm PC thủ công (LAN / Tailscale)", color = palette.textPrimary, fontSize = 16.sp) },
+        title = { Text(strings.manualPcTitle, color = palette.textPrimary, fontSize = 16.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("URL hoặc IP:Port") },
+                    label = { Text(strings.urlOrIpPortLabel) },
                     placeholder = { Text("http://192.168.1.25:8765") },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = alias,
                     onValueChange = { alias = it },
-                    label = { Text("Tên gợi nhớ (tùy chọn)") },
+                    label = { Text(strings.aliasOptionalLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
-                    label = { Text("PIN 6 số") },
+                    label = { Text(strings.pin6ShortLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -699,7 +731,7 @@ private fun ManualPcDialog(
             }
         },
         confirmButton = {
-            Button(
+            GravityPrimaryButton(
                 enabled = !busy && pin.length == 6 && url.isNotBlank(),
                 onClick = {
                     busy = true
@@ -710,17 +742,13 @@ private fun ManualPcDialog(
                         if (msg != null) err = msg
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryButtonBg,
-                    contentColor = palette.primaryButtonText,
-                ),
             ) {
-                Text(if (busy) "Đang ghép..." else "Ghép đôi")
+                Text(if (busy) strings.pairingLabel else strings.pairAction, maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            OutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text("Đóng", color = palette.textPrimary)
+            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
+                Text(strings.closeAction, maxLines = 1, softWrap = false)
             }
         },
     )
@@ -733,45 +761,42 @@ private fun EditPcDialog(
     onSave: (String, String?) -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     var name by remember { mutableStateOf(runtime.profile.displayName) }
     var tsUrl by remember { mutableStateOf(runtime.profile.tailscaleUrl.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.panelSurface,
-        title = { Text("Chỉnh sửa PC", color = palette.textPrimary, fontSize = 16.sp) },
+        title = { Text(strings.editPcTitle, color = palette.textPrimary, fontSize = 16.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Tên hiển thị") },
+                    label = { Text(strings.displayNameLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = tsUrl,
                     onValueChange = { tsUrl = it },
-                    label = { Text("Tailscale URL (100.x.y.z:8765)") },
+                    label = { Text(strings.tailscaleUrlLabel) },
                     singleLine = true,
+                    colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onSave(name, tsUrl) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryButtonBg,
-                    contentColor = palette.primaryButtonText,
-                ),
-            ) {
-                Text("Lưu")
+            GravityPrimaryButton(onClick = { onSave(name, tsUrl) }) {
+                Text(strings.saveAction, maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Hủy", color = palette.textPrimary)
+            GravityOutlinedButton(onClick = onDismiss) {
+                Text(strings.cancelAction, maxLines = 1, softWrap = false)
             }
         },
     )

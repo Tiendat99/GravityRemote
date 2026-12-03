@@ -284,7 +284,7 @@ object WsProtocol {
     ): WsEvent.ApprovalRequired {
         val eventId = obj["event_id"]?.jsonPrimitive?.longOrNull ?: 0L
         val requestId = obj.str("request_id")
-        val title = obj.str("title").ifBlank { "Phê duyệt thao tác" }
+        val title = obj.str("title").trim()
         val detail = obj.str("detail")
         val timeout = obj["timeout_seconds"]?.jsonPrimitive?.longOrNull ?: 300L
         val options = parseOptions(obj["options"])
