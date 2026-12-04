@@ -41,11 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
-import com.gravity.remote.ui.components.DesktopIdentityBadge
 import com.gravity.remote.ui.components.GravityDangerButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.OriginSourceBadge
+import com.gravity.remote.ui.components.PcAvatarIcon
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
 import com.gravity.remote.ui.i18n.GravityStrings
@@ -69,14 +69,10 @@ fun QuotaSessionsScreen(
 
     val pcState = activePcId?.let { pcStates[it] }
     var showRawUsage by remember { mutableStateOf(false) }
-    var showAllDesktopSessions by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
-    val activeSessions = remember(pcStates, showAllDesktopSessions, activePcId) {
-        pcStates.values
-            .filter { showAllDesktopSessions || it.profile.id == activePcId }
-            .flatMap { pc -> pc.sessions.map { sess -> pc to sess } }
-            .distinctBy { (pc, sess) -> "${pc.profile.id}:${sess.id}" }
+    val activeSessions = remember(pcState?.sessions) {
+        pcState?.sessions.orEmpty().distinctBy { it.id }
     }
 
     LaunchedEffect(activePcId) {
@@ -119,21 +115,52 @@ fun QuotaSessionsScreen(
                     .clip(RoundedCornerShape(18.dp))
                     .background(palette.panelSurface)
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Text(
+                    text = strings.tokenSectionTitle,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textMuted,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DesktopIdentityBadge(
-                        pcId = pcState.profile.id,
-                        pcName = pcState.profile.displayName,
-                        isOnline = pcState.isOnline,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        PcAvatarIcon(
+                            pcId = pcState.profile.id,
+                            iconKey = pcState.profile.iconKey,
+                            isOnline = pcState.isOnline,
+                            size = 34.dp,
+                            cornerRadius = 10.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pcState.profile.displayName,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = pcState.profile.hostName,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     SemanticBadge(
-                        text = if (pcState.tokenExpired) strings.needsRepairBadge else strings.authenticatedBadge,
-                        tone = if (pcState.tokenExpired) SemanticTone.DANGER else SemanticTone.OK,
+                        text = if (pcState.tokenExpired || !pcState.profile.hasValidToken) strings.needsRepairBadge else strings.authenticatedBadge,
+                        tone = if (pcState.tokenExpired || !pcState.profile.hasValidToken) SemanticTone.DANGER else SemanticTone.OK,
                     )
                 }
                 Text(
@@ -147,33 +174,21 @@ fun QuotaSessionsScreen(
                     fontFamily = FontFamily.Monospace,
                     color = palette.textMuted,
                 )
+                if (pcState.tokenExpired || !pcState.profile.hasValidToken) {
+                    GravityTonalButton(onClick = onJumpToPcs) {
+                        Text(strings.repairPinBtn, fontSize = 12.5.sp, color = palette.accent, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = strings.openAcpSessions(activeSessions.size),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                )
-                Text(
-                    text = if (showAllDesktopSessions) strings.allPcsChip else strings.thisPcOnlyChip,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.onInfoContainer,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(palette.infoContainer)
-                        .clickable { showAllDesktopSessions = !showAllDesktopSessions }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
+            Text(
+                text = strings.openAcpSessions(activeSessions.size),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
         }
 
         if (activeSessions.isEmpty()) {
@@ -190,7 +205,7 @@ fun QuotaSessionsScreen(
                 )
             }
         } else {
-            items(activeSessions, key = { (pc, sess) -> "${pc.profile.id}:${sess.id}" }) { (pc, sess) ->
+            items(activeSessions, key = { it.id }) { sess ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -204,21 +219,10 @@ fun QuotaSessionsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            DesktopIdentityBadge(
-                                pcId = pc.profile.id,
-                                pcName = pc.profile.displayName,
-                                isOnline = pc.isOnline,
-                            )
-                            OriginSourceBadge(
-                                source = sess.source,
-                                appDataDir = sess.app_data_dir,
-                            )
-                        }
+                        OriginSourceBadge(
+                            source = sess.source,
+                            appDataDir = sess.app_data_dir,
+                        )
                         SemanticBadge(
                             text = strings.sessionStatusLabel(sess.status),
                             tone = if (sess.status == "running") SemanticTone.WARN else SemanticTone.OK,
@@ -245,7 +249,7 @@ fun QuotaSessionsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GravityDangerButton(
-                            onClick = { coordinator.closeSession(pc.profile.id, sess.id) },
+                            onClick = { coordinator.closeSession(pcState.profile.id, sess.id) },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -255,7 +259,7 @@ fun QuotaSessionsScreen(
                         Spacer(Modifier.width(8.dp))
                         GravityPrimaryButton(
                             onClick = {
-                                coordinator.selectSession(SessionKey(pc.profile.id, sess.id))
+                                coordinator.selectSession(SessionKey(pcState.profile.id, sess.id))
                                 onJumpToChat()
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),

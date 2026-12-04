@@ -513,6 +513,7 @@ fun SetupScreen(
                                 pcId = activePc.profile.id,
                                 pcName = activePc.profile.displayName,
                                 isOnline = activePc.isOnline,
+                                iconKey = activePc.profile.iconKey,
                             )
                             Text(activePc.profile.hostName, fontSize = 12.5.sp, color = palette.textSecondary)
                         }

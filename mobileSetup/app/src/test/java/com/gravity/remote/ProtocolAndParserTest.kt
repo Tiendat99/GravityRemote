@@ -5,14 +5,19 @@ import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ConversationRecord
+import com.gravity.remote.data.model.PcProfile
 import com.gravity.remote.data.model.WsEvent
 import com.gravity.remote.data.model.WsProtocol
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.discovery.LanScanner
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.discovery.WolSender
+import com.gravity.remote.ui.components.PcIdentityCatalog
+import com.gravity.remote.ui.components.formatConversationTimeLabel
 import com.gravity.remote.ui.components.groupConversationsByDate
 import com.gravity.remote.ui.components.groupConversationsByDesktopAndProject
+import com.gravity.remote.ui.components.groupPcConversationsByProjectAndTime
+import com.gravity.remote.ui.components.parseConversationEpochMs
 import com.gravity.remote.ui.i18n.AppStrings
 import com.gravity.remote.ui.screens.DisplayChatRow
 import com.gravity.remote.ui.screens.collapseChatDisplayItems
@@ -231,5 +236,41 @@ class ProtocolAndParserTest {
         assertFalse(en.isVietnamese)
         assertEquals("Đang thực thi...", vi.activityExecutingNow)
         assertEquals("Executing...", en.activityExecutingNow)
+    }
+
+    @Test
+    fun pcIdentityCatalog_assignsDistinctIconsAndRespectsExplicitSelection() {
+        val pc1 = PcProfile(id = "pc-1", displayName = "Work", hostName = "WORK", lanUrl = "http://192.168.1.2:8765", iconKey = "desktop")
+        val nextKey = PcIdentityCatalog.pickNextUnusedIconKey(listOf(pc1))
+        assertNotEquals("desktop", nextKey)
+
+        val resolvedExplicit = PcIdentityCatalog.resolveOption("pc-1", "terminal")
+        assertEquals("terminal", resolvedExplicit.key)
+
+        val resolvedFallback = PcIdentityCatalog.resolveOption("pc-99", "")
+        assertTrue(PcIdentityCatalog.options.any { it.key == resolvedFallback.key })
+    }
+
+    @Test
+    fun groupPcConversationsByProjectAndTime_sortsProjectsAndChatsNewestFirst() {
+        val convs = listOf(
+            ConversationRecord("c1", "pc1", "PC", null, "Older proj1", "p1", "alpha", updatedAt = "2026-12-01T08:00:00Z"),
+            ConversationRecord("c2", "pc1", "PC", null, "Newest proj2", "p2", "beta", updatedAt = "2026-12-04T12:00:00Z"),
+            ConversationRecord("c3", "pc1", "PC", null, "Newer proj1", "p1", "alpha", updatedAt = "2026-12-03T09:00:00Z"),
+            ConversationRecord("c4", "pc1", "PC", null, "Older proj2", "p2", "beta", updatedAt = "2026-12-02T10:00:00Z"),
+        )
+        val groups = groupPcConversationsByProjectAndTime(convs, activeProjectId = "p1")
+        assertEquals(listOf("p2", "p1"), groups.map { it.projectId })
+        assertEquals(listOf("c2", "c4"), groups[0].items.map { it.id })
+        assertEquals(listOf("c3", "c1"), groups[1].items.map { it.id })
+        assertTrue(parseConversationEpochMs("2026-12-04T12:00:00Z") > parseConversationEpochMs("2026-12-03T09:00:00Z"))
+        assertEquals(0L, parseConversationEpochMs("invalid"))
+
+        val vi = AppStrings.resolve(AppLanguage.VI, Locale.ENGLISH)
+        val today = LocalDate.of(2026, 12, 4)
+        assertEquals(
+            vi.dateYesterday,
+            formatConversationTimeLabel("2026-12-03T10:00:00Z", vi, today = today, zone = java.time.ZoneOffset.UTC),
+        )
     }
 }

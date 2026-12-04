@@ -116,7 +116,7 @@ fun ProjectManagerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = strings.projectManagerTitle,
                         fontSize = 18.sp,
@@ -125,11 +125,20 @@ fun ProjectManagerSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = strings.projectManagerSub,
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
-                    )
+                    if (pcState != null) {
+                        DesktopIdentityBadge(
+                            pcId = pcState.profile.id,
+                            pcName = pcState.profile.displayName,
+                            isOnline = pcState.isOnline,
+                            iconKey = pcState.profile.iconKey,
+                        )
+                    } else {
+                        Text(
+                            text = strings.projectManagerSub,
+                            fontSize = 12.sp,
+                            color = palette.textMuted,
+                        )
+                    }
                 }
                 if (pcState != null && pcState.isOnline && pcState.profile.hasValidToken) {
                     GravityPrimaryButton(
@@ -139,34 +148,6 @@ fun ProjectManagerSheet(
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(strings.addAction, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            if (pcStates.size > 1) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    pcStates.values.forEach { pc ->
-                        val isSel = pc.profile.id == selectedPcId
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .border(
-                                    width = if (isSel) 1.5.dp else 1.dp,
-                                    color = if (isSel) palette.accent else palette.border,
-                                    shape = RoundedCornerShape(99.dp),
-                                )
-                                .clickable { selectedPcId = pc.profile.id }
-                                .padding(2.dp),
-                        ) {
-                            DesktopIdentityBadge(
-                                pcId = pc.profile.id,
-                                pcName = pc.profile.displayName,
-                                isOnline = pc.isOnline,
-                            )
-                        }
                     }
                 }
             }

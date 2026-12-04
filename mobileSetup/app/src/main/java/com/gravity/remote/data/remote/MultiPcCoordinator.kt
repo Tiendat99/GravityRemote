@@ -37,6 +37,8 @@ import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.service.AgentMonitorService
 import com.gravity.remote.service.ApprovalNotifier
+import com.gravity.remote.ui.components.PcIdentityCatalog
+import com.gravity.remote.ui.components.parseConversationEpochMs
 import com.gravity.remote.ui.i18n.AppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -485,10 +487,13 @@ class MultiPcCoordinator(
             val isTs = QrPayloadParser.isTailscaleIp(host)
             val normalizedTs = extraTailscaleUrl?.let { normalizeBaseUrl(it) }
 
-            val existing = prefs.getProfilesOnce().firstOrNull {
+            val allSaved = prefs.getProfilesOnce()
+            val existing = allSaved.firstOrNull {
                 it.hostName.equals(health.host_name, true) && it.port == port
             }
             val id = existing?.id ?: "${health.host_name.lowercase()}-$port-${UUID.randomUUID().toString().take(6)}"
+            val chosenIconKey = existing?.iconKey?.takeIf { it.isNotBlank() }
+                ?: PcIdentityCatalog.pickNextUnusedIconKey(allSaved)
             val profile = PcProfile(
                 id = id,
                 displayName = customDisplayName?.takeIf { it.isNotBlank() }
@@ -506,6 +511,7 @@ class MultiPcCoordinator(
                 preferredModelId = existing?.preferredModelId,
                 preferredMode = existing?.preferredMode ?: _settings.value.defaultMode,
                 macAddress = health.mac_addresses.firstOrNull() ?: existing?.macAddress,
+                iconKey = chosenIconKey,
             )
             prefs.upsertProfile(profile)
             prefs.setActivePcId(profile.id)
@@ -526,12 +532,18 @@ class MultiPcCoordinator(
         }
     }
 
-    fun updatePcMetadata(pcId: String, displayName: String, tailscaleUrl: String?) {
+    fun updatePcMetadata(
+        pcId: String,
+        displayName: String,
+        tailscaleUrl: String?,
+        iconKey: String? = null,
+    ) {
         scope.launch {
             val cur = _pcStates.value[pcId]?.profile ?: return@launch
             val updated = cur.copy(
                 displayName = displayName.trim().ifBlank { cur.hostName },
                 tailscaleUrl = tailscaleUrl?.trim()?.takeIf { it.isNotBlank() }?.let { normalizeBaseUrl(it) },
+                iconKey = iconKey?.trim() ?: cur.iconKey,
             )
             prefs.upsertProfile(updated)
         }
@@ -787,7 +799,7 @@ class MultiPcCoordinator(
             )
         }
         val merged = (_conversations.value.filterNot { it.pcId == profile.id } + mapped)
-            .sortedByDescending { it.updatedAt }
+            .sortedByDescending { parseConversationEpochMs(it.updatedAt) }
         _conversations.value = merged
         conversationCache.saveConversations(merged)
     }

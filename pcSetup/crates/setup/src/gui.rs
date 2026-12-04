@@ -23,7 +23,7 @@ use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater::{self, UpdateCheckResult};
-use gravity_remote_core::win::{build_hidden_command, run_hidden_powershell};
+use gravity_remote_core::win::{run_hidden_powershell, spawn_hidden_detached};
 use gravity_remote_core::{APP_VERSION, GITHUB_RELEASES_PAGE_URL};
 
 use crate::installer;
@@ -492,12 +492,11 @@ fn handle_ipc_message(
                         }),
                     );
                     let pid_str = std::process::id().to_string();
-                    match build_hidden_command(
+                    match spawn_hidden_detached(
                         &new_exe.to_string_lossy(),
                         &["--auto-update", "--wait-pid", &pid_str, "--reopen-gui"],
                         new_exe.parent(),
                     )
-                    .spawn()
                     {
                         Ok(_) => {
                             std::thread::sleep(Duration::from_millis(200));
@@ -533,7 +532,7 @@ fn handle_ipc_message(
                 .and_then(|v| v.as_str())
                 .filter(|u| u.starts_with("https://"))
                 .unwrap_or(GITHUB_RELEASES_PAGE_URL);
-            let _ = build_hidden_command("cmd.exe", &["/C", "start", "", url], None).spawn();
+            let _ = spawn_hidden_detached("cmd.exe", &["/C", "start", "", url], None);
         }
         "uninstall" => {
             let cfg = load_or_default_config();

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{install_dir, installed_agent_exe};
 use crate::updater::SemVer;
-use crate::win::{run_hidden_cmd, run_hidden_powershell};
+use crate::win::{run_hidden_cmd, run_hidden_powershell, spawn_hidden_detached};
 
 pub const TASK_NAME: &str = "GravityRemoteAgent";
 
@@ -241,20 +241,29 @@ pub fn wait_for_pid_exit(pid: u32, timeout: Duration) {
     }
 }
 
-/// Registers a per-user Windows Scheduled Task (`AtLogOn`) running `GravityRemoteAgent.exe --agent --tray`.
-/// Runs strictly in user-context with hidden CLI subprocesses and ZERO extra Antigravity IDE windows.
-pub fn register_startup_task(agent_exe: &Path) -> Result<(), String> {
+pub fn build_register_startup_task_script(agent_exe: &Path) -> String {
     let exe_str = agent_exe.to_string_lossy().replace('\'', "''");
-    let script = format!(
+    let wd_arg = agent_exe
+        .parent()
+        .map(|p| format!(" -WorkingDirectory '{}'", p.to_string_lossy().replace('\'', "''")))
+        .unwrap_or_default();
+    format!(
         "$ErrorActionPreference = 'Stop'; \
-         $action = New-ScheduledTaskAction -Execute '{}' -Argument '--agent --tray'; \
+         $action = New-ScheduledTaskAction -Execute '{}' -Argument '--agent --tray'{}; \
          $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
          $trigger.Delay = 'PT5S'; \
          $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew; \
          Register-ScheduledTask -TaskName '{task}' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null",
         exe_str,
+        wd_arg,
         task = TASK_NAME
-    );
+    )
+}
+
+/// Registers a per-user Windows Scheduled Task (`AtLogOn`) running `GravityRemoteAgent.exe --agent --tray`.
+/// Runs strictly in user-context with hidden CLI subprocesses and ZERO extra Antigravity IDE windows.
+pub fn register_startup_task(agent_exe: &Path) -> Result<(), String> {
+    let script = build_register_startup_task_script(agent_exe);
 
     let res = run_hidden_powershell(&script, Duration::from_secs(20))?;
     if res.success() {
@@ -309,14 +318,12 @@ pub fn start_agent_detached(agent_exe: Option<&Path>) -> Result<(), String> {
     let _ = stop_all_running_services_and_listeners(None, false);
     std::thread::sleep(Duration::from_millis(250));
 
-    let mut cmd = crate::win::build_hidden_command(
+    spawn_hidden_detached(
         &exe.to_string_lossy(),
         &["--agent", "--tray"],
         exe.parent(),
-    );
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed starting GravityRemoteAgent: {}", e))
+    )
+    .map_err(|e| format!("Failed starting GravityRemoteAgent: {}", e))
 }
 
 pub fn register_arp_uninstall_entry(
@@ -363,5 +370,18 @@ pub fn run_scheduled_task_now() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("schtasks /Run failed: {}", res.first_line()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_register_startup_task_script_sets_working_directory() {
+        let exe = Path::new(r"C:\Users\Test\AppData\Local\Programs\GravityRemote\GravityRemoteAgent.exe");
+        let script = build_register_startup_task_script(exe);
+        assert!(script.contains("-Argument '--agent --tray'"));
+        assert!(script.contains(r"-WorkingDirectory 'C:\Users\Test\AppData\Local\Programs\GravityRemote'"));
     }
 }

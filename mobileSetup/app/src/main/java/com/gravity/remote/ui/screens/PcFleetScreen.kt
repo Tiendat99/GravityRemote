@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,6 +70,8 @@ import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
+import com.gravity.remote.ui.components.PcAvatarIcon
+import com.gravity.remote.ui.components.PcIdentityCatalog
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
@@ -361,8 +365,8 @@ fun PcFleetScreen(
         EditPcDialog(
             runtime = rt,
             onDismiss = { editPcState = null },
-            onSave = { name, tsUrl ->
-                coordinator.updatePcMetadata(rt.profile.id, name, tsUrl)
+            onSave = { name, tsUrl, iconKey ->
+                coordinator.updatePcMetadata(rt.profile.id, name, tsUrl, iconKey)
                 editPcState = null
             },
         )
@@ -458,10 +462,16 @@ private fun PcDeviceCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                PcAvatarIcon(
+                    pcId = runtime?.profile?.id ?: dev.key,
+                    iconKey = runtime?.profile?.iconKey.orEmpty(),
+                    isOnline = isOnline,
+                    size = 36.dp,
+                    cornerRadius = 11.dp,
+                )
                 Text(
                     text = runtime?.profile?.displayName ?: dev.hostName,
                     fontWeight = FontWeight.SemiBold,
@@ -758,12 +768,17 @@ private fun ManualPcDialog(
 private fun EditPcDialog(
     runtime: PcRuntimeState,
     onDismiss: () -> Unit,
-    onSave: (String, String?) -> Unit,
+    onSave: (String, String?, String) -> Unit,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
     var name by remember { mutableStateOf(runtime.profile.displayName) }
     var tsUrl by remember { mutableStateOf(runtime.profile.tailscaleUrl.orEmpty()) }
+    var selectedIconKey by remember {
+        mutableStateOf(
+            PcIdentityCatalog.resolveOption(runtime.profile.id, runtime.profile.iconKey).key
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -771,6 +786,40 @@ private fun EditPcDialog(
         title = { Text(strings.editPcTitle, color = palette.textPrimary, fontSize = 16.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = strings.pcIconLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PcIdentityCatalog.options.forEach { opt ->
+                        val isSel = opt.key == selectedIconKey
+                        val (bg, fg) = GravityTheme.desktopTagColors(runtime.profile.id, palette)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isSel) bg else palette.panelElevated)
+                                .let { mod ->
+                                    if (isSel) mod.border(1.5.dp, palette.accent, RoundedCornerShape(11.dp))
+                                    else mod
+                                }
+                                .clickable { selectedIconKey = opt.key },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = opt.icon,
+                                contentDescription = opt.key,
+                                tint = if (isSel) fg else palette.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -790,7 +839,7 @@ private fun EditPcDialog(
             }
         },
         confirmButton = {
-            GravityPrimaryButton(onClick = { onSave(name, tsUrl) }) {
+            GravityPrimaryButton(onClick = { onSave(name, tsUrl, selectedIconKey) }) {
                 Text(strings.saveAction, maxLines = 1, softWrap = false)
             }
         },

@@ -74,13 +74,38 @@ pub fn build_hidden_command(program: &str, args: &[&str], cwd: Option<&Path>) ->
     cmd
 }
 
+/// Spawns a completely detached background process with `CREATE_NO_WINDOW` and null stdio
+/// so no console window or handle inheritance can interrupt foreground apps.
+pub fn spawn_hidden_detached(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<(), String> {
+    let mut cmd = build_hidden_command(program, args, cwd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed spawning '{}': {}", program, e))
+}
+
 pub fn run_hidden_cmd(
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<CmdResult, String> {
+    run_hidden_cmd_with_env(program, args, cwd, &[], timeout)
+}
+
+pub fn run_hidden_cmd_with_env(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<CmdResult, String> {
     let mut cmd = build_hidden_command(program, args, cwd);
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -265,5 +290,24 @@ pub fn read_process_path_from_registry() -> Option<String> {
         Some(res.stdout.trim().to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_run_hidden_cmd_with_env_passes_env_and_captures_stdout() {
+        let res = run_hidden_cmd_with_env(
+            "cmd.exe",
+            &["/C", "echo %GR_HIDDEN_TEST_VAR%"],
+            None,
+            &[("GR_HIDDEN_TEST_VAR", "silent_ok")],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(res.success());
+        assert_eq!(res.stdout.trim(), "silent_ok");
     }
 }

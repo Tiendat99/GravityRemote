@@ -67,6 +67,7 @@ data class PcProfile(
     val preferredModelId: String? = null,
     val preferredMode: String = AgentMode.DEFAULT.cliValue,
     val macAddress: String? = null,
+    val iconKey: String = "",
 ) {
     val activeBaseUrl: String
         get() = lanUrl.ifBlank { tailscaleUrl.orEmpty() }.trimEnd('/')

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-04
+
+### Added
+- **Unified Account & History Drawer (`HistoryDrawer.kt`, `PcIdentity.kt`, `AccountDrawerUiTest.kt`)**:
+  - Consolidated desktop, project, and conversation switching into `HistoryDrawer.kt` with shared `PcIdentity.kt` helpers and UI test coverage (`AccountDrawerUiTest.kt`).
+- **PC Windows & Process Helpers (`win.rs`, `ProtocolAndParserTest.kt`)**:
+  - Added Windows helper utilities in `pcSetup/crates/core/src/win.rs` and expanded protocol/parser tests in `ProtocolAndParserTest.kt`.
+
+### Changed
+- **Mobile Fleet, Quota & Session Controls**:
+  - Refined `PcFleetScreen.kt`, `QuotaSessionsScreen.kt`, `ProjectManagerSheet.kt`, `SessionControlSheet.kt`, `WorkspaceScreen.kt`, `MainActivity.kt`, `MultiPcCoordinator.kt`, and `AppStrings.kt` for smoother multi-PC switching and session management.
+  - Removed standalone `QuickSwitcherSheet.kt` after merging its functionality into the unified drawer.
+- **PC Agent & Setup (`tray.rs`, `startup.rs`, `agy.rs`, `acp.rs`, `cli.rs`, `gui.rs`)**:
+  - Improved startup registration, Antigravity CLI/ACP integration, system tray behavior, and Setup CLI/GUI handling.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

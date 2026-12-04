@@ -119,6 +119,7 @@ import com.gravity.remote.ui.components.ApprovalBannerCard
 import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.MarkdownCodeView
+import com.gravity.remote.ui.components.PcAvatarIcon
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SessionControlSheet
 import com.gravity.remote.ui.i18n.GravityStrings
@@ -195,7 +196,6 @@ fun WorkspaceScreen(
     onOpenDrawer: () -> Unit,
     onOpenDiff: () -> Unit,
     onJumpToPcs: () -> Unit,
-    onOpenQuickSwitcher: (() -> Unit)? = null,
     onOpenProjectManager: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -359,6 +359,16 @@ fun WorkspaceScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    if (pcState != null) {
+                        PcAvatarIcon(
+                            pcId = pcState.profile.id,
+                            iconKey = pcState.profile.iconKey,
+                            isOnline = activeSession?.wsState == WsConnectionState.ONLINE || pcState.isOnline,
+                            size = 15.dp,
+                            cornerRadius = 5.dp,
+                            showStatusDot = false,
+                        )
+                    }
                     val dotColor = when {
                         pcState == null -> palette.textMuted
                         activeSession?.wsState == WsConnectionState.ONLINE || pcState.isOnline -> palette.ok
@@ -544,13 +554,11 @@ fun WorkspaceScreen(
 
     if (showControlSheet) {
         SessionControlSheet(
-            pcStates = pcStates,
             activePc = pcState,
             activeProjectId = activeProject?.id,
             selectedModelId = selectedModel,
             selectedMode = selectedMode,
             rulePresets = settings.rulePresets,
-            onSelectPc = { pcId -> coordinator.selectPc(pcId) },
             onSelectProject = { projId ->
                 pcState?.let { coordinator.selectProject(it.profile.id, projId) }
             },
@@ -579,7 +587,6 @@ fun WorkspaceScreen(
             },
             onDismiss = { showControlSheet = false },
             onOpenProjectManager = onOpenProjectManager,
-            onOpenQuickSwitcher = onOpenQuickSwitcher,
         )
     }
 

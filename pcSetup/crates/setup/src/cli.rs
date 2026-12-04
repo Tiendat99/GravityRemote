@@ -7,7 +7,7 @@ use gravity_remote_core::diagnostics::{self, DiagnosticReport};
 use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater;
-use gravity_remote_core::win::build_hidden_command;
+use gravity_remote_core::win::spawn_hidden_detached;
 use gravity_remote_core::CheckStatus;
 
 use crate::installer;
@@ -161,12 +161,11 @@ pub fn run_cli(f: CliFlags) -> i32 {
                         let prev = outcome
                             .previous_version
                             .unwrap_or_else(|| "unknown".to_string());
-                        let _ = build_hidden_command(
+                        let _ = spawn_hidden_detached(
                             &installed_setup.to_string_lossy(),
                             &["--open-updates", "--upgraded-from", &prev],
                             installed_setup.parent(),
-                        )
-                        .spawn();
+                        );
                     }
                 }
                 0

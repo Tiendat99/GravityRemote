@@ -4,9 +4,24 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::win::{find_executable, read_process_path_from_registry, run_hidden_cmd, run_hidden_powershell};
+use crate::win::{
+    find_executable, read_process_path_from_registry, run_hidden_cmd, run_hidden_cmd_with_env,
+    run_hidden_powershell, CmdResult,
+};
 
 pub const AGY_INSTALL_PS: &str = "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072 } catch { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }; irm https://antigravity.google/cli/install.ps1 | iex";
+pub const AGY_DISABLE_AUTO_UPDATE_ENV: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+
+fn run_agy_hidden(agy_exe: &str, args: &[&str], timeout: Duration) -> Result<CmdResult, String> {
+    let neutral_cwd = env::temp_dir();
+    run_hidden_cmd_with_env(
+        agy_exe,
+        args,
+        Some(&neutral_cwd),
+        &[AGY_DISABLE_AUTO_UPDATE_ENV],
+        timeout,
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
@@ -163,7 +178,7 @@ pub fn install_agy_cli() -> Result<String, String> {
 }
 
 pub fn agy_version(agy_exe: &str) -> Result<String, String> {
-    let res = run_hidden_cmd(agy_exe, &["--version"], None, Duration::from_secs(10))?;
+    let res = run_agy_hidden(agy_exe, &["--version"], Duration::from_secs(10))?;
     if res.success() {
         Ok(res.first_line())
     } else {
@@ -172,7 +187,7 @@ pub fn agy_version(agy_exe: &str) -> Result<String, String> {
 }
 
 pub fn agy_acp_help_ok(agy_exe: &str) -> Result<(), String> {
-    let res = run_hidden_cmd(agy_exe, &["acp", "--help"], None, Duration::from_secs(10))?;
+    let res = run_agy_hidden(agy_exe, &["acp", "--help"], Duration::from_secs(10))?;
     if res.success() {
         Ok(())
     } else {
@@ -182,7 +197,7 @@ pub fn agy_acp_help_ok(agy_exe: &str) -> Result<(), String> {
 
 /// Runs `agy models` and parses tab-separated `<id>\t<display_name>` lines.
 pub fn fetch_models(agy_exe: &str) -> Result<Vec<ModelInfo>, String> {
-    let res = run_hidden_cmd(agy_exe, &["models"], None, Duration::from_secs(25))?;
+    let res = run_agy_hidden(agy_exe, &["models"], Duration::from_secs(25))?;
     if !res.success() {
         let combined = format!("{} {}", res.stdout, res.stderr);
         return Err(format!("agy models failed (exit {}): {}", res.code, combined.trim()));
@@ -213,10 +228,9 @@ pub fn fetch_models(agy_exe: &str) -> Result<Vec<ModelInfo>, String> {
 
 /// Runs `agy --print /usage --output-format json` and extracts `command.data` if present.
 pub fn fetch_usage(agy_exe: &str) -> Result<UsageResponse, String> {
-    let res = run_hidden_cmd(
+    let res = run_agy_hidden(
         agy_exe,
         &["--print", "/usage", "--output-format", "json"],
-        None,
         Duration::from_secs(25),
     )?;
     if !res.success() {

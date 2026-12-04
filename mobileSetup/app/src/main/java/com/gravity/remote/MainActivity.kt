@@ -75,7 +75,6 @@ import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.service.ApprovalNotifier
 import com.gravity.remote.ui.components.HistoryDrawerContent
 import com.gravity.remote.ui.components.ProjectManagerSheet
-import com.gravity.remote.ui.components.QuickSwitcherSheet
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.screens.DiffScreen
 import com.gravity.remote.ui.screens.PcFleetScreen
@@ -185,7 +184,6 @@ private fun GravityMainShell(
     val strings = GravityStrings.current
     var currentView by remember { mutableStateOf(SecondaryView.CHAT) }
     var drawerOpen by remember { mutableStateOf(false) }
-    var showQuickSwitcher by remember { mutableStateOf(false) }
     var projectManagerPcId by remember { mutableStateOf<String?>(null) }
 
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
@@ -333,7 +331,6 @@ private fun GravityMainShell(
                             },
                             onOpenDiff = { currentView = SecondaryView.DIFF },
                             onJumpToPcs = { currentView = SecondaryView.PCS },
-                            onOpenQuickSwitcher = { showQuickSwitcher = true },
                             onOpenProjectManager = {
                                 val targetPc = activePcId ?: pcStates.keys.firstOrNull()
                                 if (targetPc != null) projectManagerPcId = targetPc
@@ -449,6 +446,8 @@ private fun GravityMainShell(
                     conversations = conversations,
                     activeConversationId = activeConversationId ?: activeSessionKey?.sessionId,
                     activePc = activePc,
+                    pcStates = pcStates,
+                    onSelectPc = { pcId -> coordinator.selectPc(pcId) },
                     themePreference = settings.themePreference,
                     dirtyFilesCount = if (activeProject?.dirty == true) 1 else 0,
                     onNewChat = {
@@ -494,30 +493,8 @@ private fun GravityMainShell(
                         if (targetPc != null) projectManagerPcId = targetPc
                         else currentView = SecondaryView.PCS
                     },
-                    onOpenQuickSwitcher = {
-                        drawerOpen = false
-                        showQuickSwitcher = true
-                    },
                 )
             }
-        }
-
-        if (showQuickSwitcher) {
-            QuickSwitcherSheet(
-                coordinator = coordinator,
-                onDismiss = { showQuickSwitcher = false },
-                onOpenProjectManager = { pcId ->
-                    showQuickSwitcher = false
-                    val targetPc = pcId ?: activePcId ?: pcStates.keys.firstOrNull()
-                    if (targetPc != null) projectManagerPcId = targetPc
-                    else currentView = SecondaryView.PCS
-                },
-                onOpenConversation = { conv ->
-                    coordinator.openConversationWithAutoProject(conv)
-                    currentView = SecondaryView.CHAT
-                    showQuickSwitcher = false
-                },
-            )
         }
 
         val pmPc = projectManagerPcId

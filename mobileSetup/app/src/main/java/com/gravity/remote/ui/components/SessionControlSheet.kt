@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,20 +41,17 @@ import com.gravity.remote.ui.theme.GravityTheme
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SessionControlSheet(
-    pcStates: Map<String, PcRuntimeState>,
     activePc: PcRuntimeState?,
     activeProjectId: String?,
     selectedModelId: String,
     selectedMode: AgentMode,
     rulePresets: List<RulePreset>,
-    onSelectPc: (String) -> Unit,
     onSelectProject: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onSelectMode: (AgentMode) -> Unit,
     onToggleRule: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onOpenProjectManager: (() -> Unit)? = null,
-    onOpenQuickSwitcher: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -85,39 +81,13 @@ fun SessionControlSheet(
                     color = palette.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                if (onOpenQuickSwitcher != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(palette.panelElevated)
-                            .clickable {
-                                onDismiss()
-                                onOpenQuickSwitcher()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Outlined.Bolt, null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                        Text(strings.quickSwitcherTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.accent)
-                    }
-                }
-            }
-
-            if (pcStates.isNotEmpty()) {
-                SectionLabel(strings.pcSection)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    pcStates.values.forEach { pc ->
-                        val selected = pc.profile.id == activePc?.profile?.id
-                        ChoicePill(
-                            label = pc.profile.displayName + if (pc.isOnline) "" else " (${strings.statusOffline})",
-                            selected = selected,
-                            onClick = { onSelectPc(pc.profile.id) },
-                        )
-                    }
+                if (activePc != null) {
+                    DesktopIdentityBadge(
+                        pcId = activePc.profile.id,
+                        pcName = activePc.profile.displayName,
+                        isOnline = activePc.isOnline,
+                        iconKey = activePc.profile.iconKey,
+                    )
                 }
             }
 

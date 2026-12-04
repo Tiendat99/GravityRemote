@@ -8,7 +8,7 @@ use tray_icon::{Icon, TrayIconBuilder};
 
 use gravity_remote_core::config::{app_data_dir, install_dir, load_or_default_config, BridgeConfig};
 use gravity_remote_core::i18n::Lang;
-use gravity_remote_core::win::build_hidden_command;
+use gravity_remote_core::win::spawn_hidden_detached;
 
 use crate::server::{run_server, AppState};
 
@@ -119,35 +119,33 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                 TrayCmd::OpenDashboard => {
                     let setup_exe = install_dir().join("Gravity Remote Setup.exe");
                     if setup_exe.is_file() {
-                        let _ = build_hidden_command(&setup_exe.to_string_lossy(), &[], None).spawn();
+                        let _ = spawn_hidden_detached(&setup_exe.to_string_lossy(), &[], None);
                     } else {
                         let cfg = load_or_default_config();
                         let url = format!("http://127.0.0.1:{}", cfg.port);
-                        let _ = build_hidden_command("cmd.exe", &["/C", "start", "", &url], None).spawn();
+                        let _ = spawn_hidden_detached("cmd.exe", &["/C", "start", "", &url], None);
                     }
                 }
                 TrayCmd::CheckUpdates => {
                     let setup_exe = install_dir().join("Gravity Remote Setup.exe");
                     if setup_exe.is_file() {
-                        let _ = build_hidden_command(
+                        let _ = spawn_hidden_detached(
                             &setup_exe.to_string_lossy(),
                             &["--open-updates"],
                             None,
-                        )
-                        .spawn();
+                        );
                     } else if let Ok(cur) = std::env::current_exe() {
-                        let _ = build_hidden_command(
+                        let _ = spawn_hidden_detached(
                             &cur.to_string_lossy(),
                             &["--open-updates"],
                             None,
-                        )
-                        .spawn();
+                        );
                     }
                 }
                 TrayCmd::OpenConfigDir => {
                     let dir = app_data_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = build_hidden_command("explorer.exe", &[&dir.to_string_lossy()], None).spawn();
+                    let _ = spawn_hidden_detached("explorer.exe", &[&dir.to_string_lossy()], None);
                 }
                 TrayCmd::RestartServer => {
                     if let Some(tx) = server_handle.lock().unwrap().take() {

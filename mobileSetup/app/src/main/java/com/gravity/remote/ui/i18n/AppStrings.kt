@@ -162,6 +162,13 @@ interface AppStrings {
     val editPcTitle: String
     val displayNameLabel: String
     val tailscaleUrlLabel: String
+    val pcIconLabel: String
+    val manageOrAddPcsAction: String
+    val selectPcAccountHint: String
+    val repairPinBtn: String
+    val tokenSectionTitle: String
+    val switchAccountCd: String
+    val emptyHistoryForPc: String
     val saveAction: String
 
     // Project Manager Sheet
@@ -629,6 +636,13 @@ object ViStrings : AppStrings {
     override val editPcTitle = "Chỉnh sửa máy tính"
     override val displayNameLabel = "Tên hiển thị"
     override val tailscaleUrlLabel = "Địa chỉ Tailscale (100.x.y.z:8765)"
+    override val pcIconLabel = "Biểu tượng máy tính"
+    override val manageOrAddPcsAction = "Thêm / Quản lý máy tính"
+    override val selectPcAccountHint = "Chạm để chọn hoặc ghép nối PC"
+    override val repairPinBtn = "Ghép lại mã PIN"
+    override val tokenSectionTitle = "Tài khoản & Token kết nối"
+    override val switchAccountCd = "Chuyển tài khoản máy tính"
+    override val emptyHistoryForPc = "Máy tính này chưa có cuộc trò chuyện nào."
     override val saveAction = "Lưu"
     override val projectManagerTitle = "Quản lý dự án"
     override val projectManagerSub = "Thêm, sửa, ghim hoặc đồng bộ từ Antigravity trên máy tính"
@@ -962,6 +976,13 @@ object EnStrings : AppStrings {
     override val editPcTitle = "Edit computer"
     override val displayNameLabel = "Display name"
     override val tailscaleUrlLabel = "Tailscale URL (100.x.y.z:8765)"
+    override val pcIconLabel = "Computer icon"
+    override val manageOrAddPcsAction = "Add / Manage computers"
+    override val selectPcAccountHint = "Tap to select or pair a PC"
+    override val repairPinBtn = "Re-pair PIN"
+    override val tokenSectionTitle = "Account & Connection Token"
+    override val switchAccountCd = "Switch computer account"
+    override val emptyHistoryForPc = "No conversations on this computer yet."
     override val saveAction = "Save"
     override val projectManagerTitle = "Manage Projects"
     override val projectManagerSub = "Add, edit, pin, or import workspaces from Antigravity"

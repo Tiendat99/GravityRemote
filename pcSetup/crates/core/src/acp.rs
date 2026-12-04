@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 #[cfg(windows)]
 use crate::win::CREATE_NO_WINDOW;
+use crate::agy::AGY_DISABLE_AUTO_UPDATE_ENV;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpConversationSummary {
@@ -69,6 +70,7 @@ impl AcpProcess {
         };
 
         cmd.current_dir(cwd)
+            .env(AGY_DISABLE_AUTO_UPDATE_ENV.0, AGY_DISABLE_AUTO_UPDATE_ENV.1)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

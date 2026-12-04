@@ -149,6 +149,7 @@ fun DiffScreen(
                             pcId = pcState.profile.id,
                             pcName = pcState.profile.displayName,
                             isOnline = pcState.isOnline,
+                            iconKey = pcState.profile.iconKey,
                         )
                     }
                     Text(

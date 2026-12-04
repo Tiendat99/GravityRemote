@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -214,10 +216,12 @@ fun DesktopIdentityBadge(
     pcId: String,
     pcName: String,
     isOnline: Boolean = true,
+    iconKey: String = "",
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
     val (bg, fg) = GravityTheme.desktopTagColors(pcId, palette)
+    val iconOpt = PcIdentityCatalog.resolveOption(pcId, iconKey)
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(99.dp))
@@ -226,9 +230,15 @@ fun DesktopIdentityBadge(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        Icon(
+            imageVector = iconOpt.icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(12.dp),
+        )
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size(5.dp)
                 .clip(CircleShape)
                 .background(if (isOnline) palette.ok else palette.textMuted),
         )
