@@ -41,21 +41,21 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 <td width="50%" valign="top">
 
 ### Windows PC Host (`pcSetup/`)
-- **One-Click Setup & Tray Agent**: Bilingual (`VI` / `EN`) 3-page WebView2 dashboard (**Start & Connect**, **Projects**, **Settings**) with a 3-step onboarding wizard, system tray controls, and Windows Scheduled Task.
-- **ACP Bridge (`agy acp --stdio`)**: Full JSON-RPC 2.0 session management over HTTP & WebSocket (configurable port, default `8765`), hot-reloaded `config.json`, and Antigravity Desktop workspace sync.
-- **Zero-Config Discovery**: Built-in mDNS broadcaster (`_gravity-remote._tcp.local.`), QR pairing code, and Private-only Windows Firewall rule.
-- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface served from `assets/web_ui/` with `?pin=` quick pairing.
+- **One-Click Setup & Tray Agent**: Bilingual (`VI` / `EN`) 3-page WebView2 dashboard (**Start & Connect**, **Projects**, **Settings**) with unified loading spinners, toast feedback, 3-step onboarding wizard, system tray controls, and Windows Scheduled Task.
+- **Zero-Lag Background & Auto Gaming Mode**: Win32 native IP/MAC discovery (zero periodic PowerShell), direct `.git/HEAD` reads, Windows Job Object process-tree cleanup, idle ACP session reaper, single-instance guard, and automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`) + Tray toggle.
+- **Real-Time Auto-Sync & ACP Bridge (`agy acp --stdio`)**: Event-driven Win32 FileSystem Watcher (`config.json`, Antigravity history, `.git/HEAD`), versioned `/ws/events` delta sync (`sync_hello`), streaming ANSI project task terminal (`/ws/projects/{id}/tasks/stream` with `Ctrl+C` stop), and secure `/api/media` serving.
+- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface (`assets/web_ui/`) with safe Markdown/table rendering, expandable project drawer filters, dynamic approval buttons, and `?pin=` quick pairing.
 - **Safe Auto-Upgrade**: Launching a newer `Gravity Remote Setup.exe` gracefully stops running listeners, preserves `config.json` & `tokens.json`, updates binaries, and restarts the agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Android Client (`mobileSetup/`)
-- **Instant Discovery & WoL**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner (no Google Play Services required), Tailscale support, and Wake-on-LAN (`WoL`).
-- **Multi-PC Fleet & Quick Switcher**: Manage multiple PCs, switch projects via `ProjectManagerSheet` (CRUD, Desktop import, `git init`) or jump across Desktops/Projects/Conversations via `QuickSwitcherSheet` (`⚡`).
-- **Live Streaming, Files & Approvals**: Real-time bilingual (`VI` / `EN`) chat with collapsible thinking blocks, syntax-highlighted code blocks, `@file` explorer & autocomplete, photo/camera & voice prompts, and `ForegroundService` approval notifications (**Allow Once / Allow Always / Deny**).
-- **Git Actions, Diff & Quota Monitor**: Review modified/added/deleted files, inspect line-numbered files and colorized Git diffs, run **Stage / Commit / Pull / Push**, switch models/modes, and monitor quota usage.
-- **WCAG Contrast & Keystore Security**: Semantic Light/Dark theme tokens (`GravitySwitch`) and access tokens encrypted with Android Keystore (`AES-256-GCM`).
+- **Instant Discovery, State Restore & Deep-Links**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner, Tailscale failover, Wake-on-LAN (`WoL`), full Cold-Start workspace state restore (PC/Project/Chat/Model/Mode/Drafts), and accurate notification deep-links.
+- **Smart Unified Drawer & Multi-PC Fleet**: Manage multiple PCs, CRUD projects via `ProjectManagerSheet` (Desktop import, `git init`), and navigate via `HistoryDrawer` with animated **Project Expand/Collapse** and 3 instant filter modes (**By Project**, **Running Only**, **Recent**).
+- **Rich Chat Engine & Turn Controls**: GFM tables (horizontal scroll + fullscreen + CSV/MD copy), GitHub callouts, task lists, clickable `https://` & `file:///` links (opening line-highlighted Code Viewer), inline images + pinch-to-zoom Lightbox, interactive choice & dynamic approval cards, Quick Reply chips, In-Chat Search, Copy Plain / Markdown, Edit & Resend, Export `.md`, and turn timing stats.
+- **Git, Branch Switcher & Streaming Task Terminal**: Inspect colorized Git diffs, run **Stage / Commit (with AI commit suggestion) / Pull / Push / Switch Branch**, and run project tasks with live ANSI log streaming + `Ctrl+C` stop.
+- **Security & Ecosystem**: WCAG Light/Dark contrast, Android Keystore (`AES-256-GCM`) token encryption, **Biometric / Device Lock**, and an **Android Home Screen Widget** (PC status, pending approvals, quota %, 1-tap Workspace & Voice Prompt).
 
 </td>
 </tr>

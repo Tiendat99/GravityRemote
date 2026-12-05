@@ -1,0 +1,981 @@
+package com.gravity.remote.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrokenImage
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.gravity.remote.data.model.ChatItem
+import com.gravity.remote.data.model.PlanStepItem
+import com.gravity.remote.ui.theme.GravityTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+data class ParsedFileLink(
+    val path: String,
+    val startLine: Int? = null,
+    val endLine: Int? = null,
+    val isImage: Boolean = false,
+)
+
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")
+
+/**
+ * Parses `file:///D:/repo/file.kt#L10-L25`, `file:///e%3A/path/with%20space.md#L5`, or workspace relative paths (EC-22).
+ */
+fun parseFileLinkUri(rawUri: String): ParsedFileLink? {
+    val trimmed = rawUri.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("javascript:", ignoreCase = true) ||
+        trimmed.startsWith("mailto:", ignoreCase = true)
+    ) {
+        return null
+    }
+    val hashIdx = trimmed.indexOf('#')
+    val rawPathPart = if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed
+    val fragment = if (hashIdx >= 0) trimmed.substring(hashIdx + 1) else ""
+
+    var path = rawPathPart
+        .removePrefix("file:///")
+        .removePrefix("file://")
+    path = runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+    if (path.startsWith("/") && path.length >= 3 && path[1].isLetter() && path[2] == ':') {
+        path = path.substring(1)
+    }
+    path = path.replace('\\', '/')
+    if (path.isBlank()) return null
+
+    var startLine: Int? = null
+    var endLine: Int? = null
+    val lineMatch = Regex("^L?(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE).matchEntire(fragment.trim())
+    if (lineMatch != null) {
+        startLine = lineMatch.groupValues[1].toIntOrNull()
+        endLine = lineMatch.groupValues[2].toIntOrNull() ?: startLine
+    }
+
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ParsedFileLink(
+        path = path,
+        startLine = startLine,
+        endLine = endLine,
+        isImage = ext in IMAGE_EXTENSIONS,
+    )
+}
+
+/**
+ * Extracts short quick-reply suggestions when the AI ends with a short numbered choice list or Yes/No prompt.
+ */
+fun extractQuickReplySuggestions(text: String): List<String> {
+    if (text.length < 12) return emptyList()
+    val tail = text.takeLast(600).trim()
+    val lines = tail.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) return emptyList()
+
+    val numbered = mutableListOf<String>()
+    val numRegex = Regex("^([1-4])[.)]\\s+\\*{0,2}([^*\\n]{2,44})\\*{0,2}.*$")
+    for (line in lines.takeLast(6)) {
+        val m = numRegex.matchEntire(line)
+        if (m != null) {
+            val label = m.groupValues[2].trim().trimEnd(':', '.', '-')
+            if (label.length in 2..42) numbered += "${m.groupValues[1]}. $label"
+        }
+    }
+    if (numbered.size in 2..4) return numbered
+
+    val lastLine = lines.last().lowercase()
+    if (lastLine.endsWith("?") && (
+            lastLine.contains("tiếp tục") ||
+                lastLine.contains("đồng ý") ||
+                lastLine.contains("bạn có muốn") ||
+                lastLine.contains("triển khai")
+            )
+    ) {
+        return listOf("Có, tiến hành đi", "Chưa, để mình xem lại")
+    }
+    if (lastLine.endsWith("?") && (
+            lastLine.contains("proceed") ||
+                lastLine.contains("continue") ||
+                lastLine.contains("would you like") ||
+                lastLine.contains("shall i")
+            )
+    ) {
+        return listOf("Yes, proceed", "No, wait")
+    }
+    return emptyList()
+}
+
+private object BitmapMemCache {
+    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bmp: Bitmap) {
+        cache.put(key, bmp)
+    }
+}
+
+private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int = 1280): Bitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    var sample = 1
+    val maxSide = maxOf(opts.outWidth, opts.outHeight)
+    while (maxSide / sample > maxDim) {
+        sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+}
+
+fun resolveMediaRequestUrl(rawUrl: String, baseUrl: String?): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
+    val cleanBase = baseUrl?.trimEnd('/') ?: return null
+    if (trimmed.startsWith("/api/")) return "$cleanBase$trimmed"
+    val enc = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
+    return "$cleanBase/api/media?path=$enc"
+}
+
+@Composable
+fun RemoteAuthImage(
+    rawUrl: String,
+    alt: String,
+    baseUrl: String?,
+    accessToken: String?,
+    httpClient: OkHttpClient?,
+    modifier: Modifier = Modifier,
+    maxHeight: Dp = 220.dp,
+) {
+    val palette = GravityTheme.colors
+    val resolvedUrl = remember(rawUrl, baseUrl) { resolveMediaRequestUrl(rawUrl, baseUrl) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    var bitmap by remember(resolvedUrl) { mutableStateOf(resolvedUrl?.let { BitmapMemCache.get(it) }) }
+    var isLoading by remember(resolvedUrl) { mutableStateOf(bitmap == null && resolvedUrl != null) }
+    var failed by remember(resolvedUrl) { mutableStateOf(false) }
+    var lightboxOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resolvedUrl, retryTick) {
+        if (resolvedUrl == null || httpClient == null) {
+            isLoading = false
+            failed = resolvedUrl == null
+            return@LaunchedEffect
+        }
+        val cached = BitmapMemCache.get(resolvedUrl)
+        if (cached != null) {
+            bitmap = cached
+            isLoading = false
+            failed = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        failed = false
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val rb = Request.Builder().url(resolvedUrl).get()
+                if (!accessToken.isNullOrBlank() && baseUrl != null && resolvedUrl.startsWith(baseUrl.trimEnd('/'))) {
+                    rb.header("Authorization", "Bearer $accessToken")
+                }
+                httpClient.newCall(rb.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    decodeSampledBitmap(bytes, maxDim = 1280)
+                }
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            BitmapMemCache.put(resolvedUrl, loaded)
+            bitmap = loaded
+            failed = false
+        } else {
+            failed = true
+        }
+        isLoading = false
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.panelElevated)
+            .border(1.dp, palette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .heightIn(min = 72.dp, max = maxHeight),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            bitmap != null -> {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = alt.ifBlank { "Image" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxHeight)
+                        .clickable { lightboxOpen = true },
+                )
+            }
+            isLoading -> {
+                Row(
+                    modifier = Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                    Text(
+                        text = alt.ifBlank { "Đang tải ảnh..." },
+                        fontSize = 12.sp,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            else -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { retryTick++ }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.BrokenImage, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = alt.ifBlank { "Không tải được ảnh" },
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.accent, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    if (lightboxOpen && bitmap != null) {
+        ImageLightboxDialog(
+            bitmap = bitmap!!,
+            caption = alt,
+            onDismiss = { lightboxOpen = false },
+        )
+    }
+}
+
+@Composable
+fun ImageLightboxDialog(
+    bitmap: Bitmap,
+    caption: String,
+    onDismiss: () -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 4.5f)
+                        scale = nextScale
+                        offset = if (nextScale <= 1.02f) Offset.Zero else offset + pan
+                    }
+                },
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = caption,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = caption.ifBlank { "Ảnh" },
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun InteractiveChoiceCard(
+    item: ChatItem.ChoicePrompt,
+    onSubmit: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = GravityTheme.colors
+    val selections = remember(item.id) { mutableStateMapOf<Int, Set<String>>() }
+    var customOther by remember(item.id) { mutableStateOf("") }
+    val submitted = !item.submittedSummary.isNullOrBlank()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.panelSurface)
+            .border(1.dp, if (submitted) palette.okBorder else palette.accentBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item.questions.forEachIndexed { qIdx, q ->
+            Text(
+                text = q.question,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            val chosen = selections[qIdx].orEmpty()
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                q.options.forEach { opt ->
+                    val isSelected = chosen.contains(opt)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (isSelected) palette.accentContainer else palette.panelElevated)
+                            .border(
+                                1.dp,
+                                if (isSelected) palette.accentBorder else palette.border.copy(alpha = 0.6f),
+                                RoundedCornerShape(99.dp),
+                            )
+                            .clickable(enabled = !submitted) {
+                                selections[qIdx] = if (q.isMultiSelect) {
+                                    if (isSelected) chosen - opt else chosen + opt
+                                } else {
+                                    setOf(opt)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isSelected) {
+                            Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.onAccentContainer, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = opt,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (submitted) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.ok, modifier = Modifier.size(16.dp))
+                Text(
+                    text = item.submittedSummary.orEmpty(),
+                    fontSize = 12.5.sp,
+                    color = palette.onOkContainer,
+                )
+            }
+        } else {
+            OutlinedTextField(
+                value = customOther,
+                onValueChange = { customOther = it },
+                placeholder = { Text("Nhập lựa chọn khác (tùy chọn)...", fontSize = 12.5.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            val hasSelection = selections.values.any { it.isNotEmpty() } || customOther.isNotBlank()
+            GravityPrimaryButton(
+                onClick = {
+                    val summary = buildString {
+                        item.questions.forEachIndexed { idx, q ->
+                            val picked = selections[idx].orEmpty()
+                            if (picked.isNotEmpty()) {
+                                if (isNotEmpty()) append("\n")
+                                append("${q.question}: ${picked.joinToString(", ")}")
+                            }
+                        }
+                        if (customOther.isNotBlank()) {
+                            if (isNotEmpty()) append("\n")
+                            append(customOther.trim())
+                        }
+                    }
+                    if (summary.isNotBlank()) onSubmit(summary)
+                },
+                enabled = hasSelection,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Gửi lựa chọn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun LivePlanChecklistCard(
+    steps: List<PlanStepItem>,
+    modifier: Modifier = Modifier,
+) {
+    if (steps.isEmpty()) return
+    val palette = GravityTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val doneCount = steps.count { it.status == "done" }
+    val currentStep = steps.firstOrNull { it.status == "in_progress" }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.panelSurface)
+            .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (currentStep != null) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+            } else {
+                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.ok, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                text = currentStep?.title ?: "Kế hoạch thực thi",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            SemanticBadge("$doneCount/${steps.size}", SemanticTone.ACCENT)
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 4.dp)) {
+                steps.forEach { step ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        when (step.status) {
+                            "done" -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.ok, modifier = Modifier.size(14.dp))
+                            "in_progress" -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = palette.accent)
+                            else -> Icon(Icons.Outlined.RadioButtonUnchecked, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = step.title,
+                            fontSize = 12.sp,
+                            color = if (step.status == "done") palette.textMuted else palette.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ResourceCardView(
+    item: ChatItem.ResourceCard,
+    onOpenFile: (ParsedFileLink) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = GravityTheme.colors
+    val parsedFile = remember(item.uri) { parseFileLinkUri(item.uri) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.panelElevated)
+            .border(1.dp, palette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .clickable(enabled = parsedFile != null) { parsedFile?.let(onOpenFile) }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.Description, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+            Text(
+                text = item.name.ifBlank { item.uri },
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (item.previewText.isNotBlank()) {
+            Text(
+                text = item.previewText,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = palette.textSecondary,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FilePreviewBottomSheet(
+    filePath: String,
+    content: String?,
+    highlightStartLine: Int?,
+    highlightEndLine: Int?,
+    isLoading: Boolean,
+    error: String?,
+    onAskAi: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val lines = remember(content) { content?.lines().orEmpty() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 240.dp, max = 560.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = filePath.substringAfterLast('/'),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            append(filePath)
+                            if (highlightStartLine != null) {
+                                append(" · L$highlightStartLine")
+                                if (highlightEndLine != null && highlightEndLine != highlightStartLine) {
+                                    append("-L$highlightEndLine")
+                                }
+                            }
+                        },
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { clipboard.setText(AnnotatedString(filePath)) }) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy path", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (onAskAi != null) {
+                GravityTonalButton(onClick = { onDismiss(); onAskAi() }) {
+                    Text("Hỏi AI về tệp này", fontSize = 12.5.sp)
+                }
+            }
+
+            when {
+                isLoading -> InlineLoadingBanner("Đang tải nội dung tệp...")
+                !error.isNullOrBlank() -> Text(text = error, fontSize = 13.sp, color = palette.danger)
+                lines.isEmpty() -> Text("Tệp trống.", fontSize = 13.sp, color = palette.textMuted)
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.codeBg)
+                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        itemsIndexed(lines) { idx, line ->
+                            val lineNo = idx + 1
+                            val isHighlighted = highlightStartLine != null &&
+                                lineNo >= highlightStartLine &&
+                                lineNo <= (highlightEndLine ?: highlightStartLine)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isHighlighted) palette.accentContainer.copy(alpha = 0.35f) else Color.Transparent)
+                                    .padding(horizontal = 10.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = lineNo.toString().padStart(4, ' '),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = if (isHighlighted) palette.accent else palette.textMuted,
+                                    modifier = Modifier.width(38.dp),
+                                )
+                                Text(
+                                    text = line,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    color = palette.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FullscreenContentDialog(
+    title: String,
+    content: String,
+    isCode: Boolean = true,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val clipboard = LocalClipboardManager.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.bgCanvas)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { clipboard.setText(AnnotatedString(content)) }) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy", tint = palette.textSecondary)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = palette.textPrimary)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.codeBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = content,
+                    fontFamily = if (isCode) FontFamily.Monospace else FontFamily.Default,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
+                    color = palette.textPrimary,
+                )
+            }
+        }
+    }
+}
+
+private val ANSI_CSI_REGEX = Regex("\u001B\\[([0-9;?]*)([A-Za-z])")
+
+/**
+ * Parses ANSI SGR color escape sequences (30-37, 90-97, bold 1, dim 2, reset 0)
+ * into a Compose [AnnotatedString] and strips non-SGR control sequences cleanly.
+ */
+fun parseAnsiAnnotatedString(
+    raw: String,
+    isDark: Boolean,
+    defaultColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    if (raw.isEmpty()) return@buildAnnotatedString
+    var fg: Color? = null
+    var bold = false
+    var dim = false
+
+    fun mapSgrColor(code: Int): Color? = when (code) {
+        30 -> if (isDark) Color(0xFF6B7280) else Color(0xFF1F2937)
+        31 -> if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+        32 -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+        33 -> if (isDark) Color(0xFFFACC15) else Color(0xFFCA8A04)
+        34 -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        35 -> if (isDark) Color(0xFFC084FC) else Color(0xFF9333EA)
+        36 -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
+        37 -> if (isDark) Color(0xFFE5E7EB) else Color(0xFF4B5563)
+        90 -> Color(0xFF9CA3AF)
+        91 -> if (isDark) Color(0xFFFCA5A5) else Color(0xFFEF4444)
+        92 -> if (isDark) Color(0xFF86EFAC) else Color(0xFF22C55E)
+        93 -> if (isDark) Color(0xFFFDE047) else Color(0xFFEAB308)
+        94 -> if (isDark) Color(0xFF93C5FD) else Color(0xFF3B82F6)
+        95 -> if (isDark) Color(0xFFD8B4FE) else Color(0xFFA855F7)
+        96 -> if (isDark) Color(0xFF67E8F9) else Color(0xFF06B6D4)
+        97 -> if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+        else -> null
+    }
+
+    var cursor = 0
+    for (match in ANSI_CSI_REGEX.findAll(raw)) {
+        if (match.range.first > cursor) {
+            val chunk = raw.substring(cursor, match.range.first)
+            val color = (fg ?: defaultColor).let { if (dim) it.copy(alpha = 0.65f) else it }
+            val start = length
+            append(chunk)
+            addStyle(
+                SpanStyle(
+                    color = color,
+                    fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                ),
+                start,
+                length,
+            )
+        }
+        val cmd = match.groupValues[2]
+        if (cmd == "m") {
+            val params = match.groupValues[1]
+                .split(';')
+                .mapNotNull { it.toIntOrNull() }
+                .ifEmpty { listOf(0) }
+            for (code in params) {
+                when (code) {
+                    0 -> {
+                        fg = null
+                        bold = false
+                        dim = false
+                    }
+                    1 -> bold = true
+                    2 -> dim = true
+                    22 -> {
+                        bold = false
+                        dim = false
+                    }
+                    39 -> fg = null
+                    in 30..37, in 90..97 -> fg = mapSgrColor(code)
+                }
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < raw.length) {
+        val chunk = raw.substring(cursor)
+        val color = (fg ?: defaultColor).let { if (dim) it.copy(alpha = 0.65f) else it }
+        val start = length
+        append(chunk)
+        addStyle(
+            SpanStyle(
+                color = color,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            ),
+            start,
+            length,
+        )
+    }
+}
+
+/**
+ * Strips common Markdown syntax to clean readable plain text for "Copy Plain Text".
+ */
+fun stripMarkdownToPlainText(md: String): String {
+    if (md.isBlank()) return ""
+    val out = StringBuilder()
+    var inFence = false
+    val lines = md.replace("\r\n", "\n").lines()
+    for (line in lines) {
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```")) {
+            inFence = !inFence
+            continue
+        }
+        if (inFence) {
+            out.appendLine(line)
+            continue
+        }
+        // Skip GFM table separator rows like | :--- | ---: |
+        if (trimmed.startsWith("|") && trimmed.endsWith("|") &&
+            trimmed.replace("|", "").replace(":", "").replace("-", "").trim().isEmpty()
+        ) {
+            continue
+        }
+        var clean = line
+            .replace(Regex("^#{1,6}\\s+"), "")
+            .replace(Regex("^>\\s?\\[![A-Z]+\\]\\s*"), "")
+            .replace(Regex("^>\\s?"), "")
+            .replace(Regex("^\\s*[-*+]\\s+\\[[xX ]]\\s+"), "- ")
+            .replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+            .replace(Regex("\\*\\*\\*([^*]+)\\*\\*\\*"), "$1")
+            .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+            .replace(Regex("__([^_]+)__"), "$1")
+            .replace(Regex("~~([^~]+)~~"), "$1")
+            .replace(Regex("`([^`]+)`"), "$1")
+            .replace(Regex("(?<!\\*)\\*([^*\n]+)\\*(?!\\*)"), "$1")
+        if (clean.trim().startsWith("|") && clean.trim().endsWith("|")) {
+            clean = clean.trim().trim('|').split('|').joinToString("\t") { it.trim() }
+        }
+        out.appendLine(clean)
+    }
+    return out.toString().trimEnd()
+}
+
+/**
+ * Formats turn duration and throughput stats (e.g. "4.2s · 185 ch/s").
+ */
+fun formatTurnStats(durationMs: Long?, charCount: Int): String? {
+    val ms = durationMs ?: return null
+    if (ms <= 0L) return null
+    val sec = ms / 1000.0
+    val timeText = if (sec < 60.0) {
+        String.format(java.util.Locale.US, "%.1fs", sec)
+    } else {
+        val mins = (ms / 60_000L)
+        val remSec = ((ms % 60_000L) / 1000L)
+        "${mins}m ${remSec}s"
+    }
+    if (charCount <= 0 || sec < 0.15) return timeText
+    val cps = (charCount / sec).toInt()
+    return if (cps > 0) "$timeText · $cps ch/s" else timeText
+}

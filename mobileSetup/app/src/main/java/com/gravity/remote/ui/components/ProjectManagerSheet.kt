@@ -90,6 +90,9 @@ fun ProjectManagerSheet(
     var showAddDialog by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<ProjectDto?>(null) }
     var deletingProject by remember { mutableStateOf<ProjectDto?>(null) }
+    var pinningProjId by remember { mutableStateOf<String?>(null) }
+    var importingPath by remember { mutableStateOf<String?>(null) }
+    var scanningDesktop by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedPcId) {
         selectedPcId?.let { pid ->
@@ -244,25 +247,26 @@ fun ProjectManagerSheet(
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
+                                        GravityIconLoadingButton(
+                                            loading = pinningProjId == proj.id,
+                                            icon = Icons.Outlined.PushPin,
+                                            contentDescription = strings.pinProjectCd,
+                                            tint = if (proj.pinned) palette.accent else palette.textMuted,
+                                            iconSize = 16.dp,
                                             onClick = {
+                                                pinningProjId = proj.id
                                                 scope.launch {
-                                                    coordinator.editProject(
-                                                        pcState.profile.id,
-                                                        proj.id,
-                                                        pinned = !proj.pinned,
-                                                    )
+                                                    try {
+                                                        coordinator.editProject(
+                                                            pcState.profile.id,
+                                                            proj.id,
+                                                            pinned = !proj.pinned,
+                                                        )
+                                                    } finally { pinningProjId = null }
                                                 }
                                             },
                                             modifier = Modifier.size(30.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.PushPin,
-                                                contentDescription = strings.pinProjectCd,
-                                                tint = if (proj.pinned) palette.accent else palette.textMuted,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
+                                        )
                                         IconButton(
                                             onClick = { editingProject = proj },
                                             modifier = Modifier.size(30.dp),
@@ -390,18 +394,23 @@ fun ProjectManagerSheet(
                                     )
                                 }
                                 GravityTonalButton(
+                                    loading = importingPath == d.path,
+                                    enabled = importingPath == null,
                                     onClick = {
+                                        importingPath = d.path
                                         scope.launch {
-                                            coordinator.addProject(
-                                                pcId = pcState.profile.id,
-                                                path = d.path,
-                                                name = d.name,
-                                                source = "desktop",
-                                            ).onSuccess {
-                                                coordinator.showToast(strings.importedProjectToast(it.name))
-                                            }.onFailure {
-                                                coordinator.showToast(it.message ?: strings.importProjectError)
-                                            }
+                                            try {
+                                                coordinator.addProject(
+                                                    pcId = pcState.profile.id,
+                                                    path = d.path,
+                                                    name = d.name,
+                                                    source = "desktop",
+                                                ).onSuccess {
+                                                    coordinator.showToast(strings.importedProjectToast(it.name))
+                                                }.onFailure {
+                                                    coordinator.showToast(it.message ?: strings.importProjectError)
+                                                }
+                                            } finally { importingPath = null }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -573,6 +582,7 @@ private fun AddProjectDialog(
         confirmButton = {
             GravityPrimaryButton(
                 enabled = !busy && path.isNotBlank(),
+                loading = busy,
                 onClick = {
                     busy = true
                     err = null

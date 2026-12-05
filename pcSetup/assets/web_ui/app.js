@@ -38,6 +38,12 @@
       srcMobile: "Điện thoại",
       branch: "Nhánh:",
       modes: ["An toàn", "Lập kế hoạch", "Tự sửa tệp", "Tự động"],
+      tabProject: "Theo dự án",
+      tabRunning: "Đang chạy",
+      tabRecent: "Gần đây",
+      noRunning: "Không có phiên nào đang chạy.",
+      copy: "Chép",
+      copied: "Đã chép ✓",
     },
     en: {
       pairTitle: "Connect to Computer",
@@ -76,6 +82,12 @@
       srcMobile: "Mobile",
       branch: "Branch:",
       modes: ["Safe", "Plan", "Accept edits", "Auto"],
+      tabProject: "By project",
+      tabRunning: "Running",
+      tabRecent: "Recent",
+      noRunning: "No active running sessions.",
+      copy: "Copy",
+      copied: "Copied ✓",
     }
   };
 
@@ -88,11 +100,15 @@
     models: [],
     conversations: [],
     sessionId: localStorage.getItem("gr_session") || "",
+    drawerViewMode: localStorage.getItem("gr_drawer_mode") || "by_project",
+    collapsedProjects: new Set(JSON.parse(localStorage.getItem("gr_collapsed_projs") || "[]")),
     ws: null,
+    eventsWs: null,
     lastEventId: 0,
     reconnectDelay: 1000,
     running: false,
     assistantBubble: null,
+    assistantRawText: "",
     activityRow: null,
     pendingApproval: null,
     approvalTimerId: null,
@@ -125,6 +141,23 @@
     $("btn-lang").textContent = state.lang.toUpperCase();
     const opts = $("sel-mode").options;
     for (let i = 0; i < tr.modes.length && i < opts.length; i++) opts[i].textContent = tr.modes[i];
+    if ($("tab-mode-project")) $("tab-mode-project").textContent = tr.tabProject;
+    if ($("tab-mode-running")) $("tab-mode-running").textContent = tr.tabRunning;
+    if ($("tab-mode-recent")) $("tab-mode-recent").textContent = tr.tabRecent;
+  }
+
+  function setBtnSpin(btn, spinning, label) {
+    if (!btn) return;
+    if (spinning) {
+      if (!btn.dataset.orig) btn.dataset.orig = btn.innerHTML;
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      btn.innerHTML = `<span class="spinner"></span>${label ? "<span>" + esc(label) + "</span>" : ""}`;
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      if (btn.dataset.orig) { btn.innerHTML = btn.dataset.orig; delete btn.dataset.orig; }
+    }
   }
 
   const pairScreen = $("pair-screen");
@@ -191,9 +224,33 @@
   async function showMainScreen() {
     pairScreen.classList.remove("active");
     mainScreen.classList.add("active");
+    connectEventsWs();
     await Promise.all([loadProjects(), loadModels(), loadConversations()]);
     if (state.sessionId) connectWs(state.sessionId);
     else renderWelcome();
+  }
+
+  function connectEventsWs() {
+    if (!state.token) return;
+    if (state.eventsWs) { try { state.eventsWs.close(); } catch {} }
+    const wsBase = state.baseUrl.replace(/^http/i, "ws");
+    const ws = new WebSocket(`${wsBase}/ws/events`);
+    state.eventsWs = ws;
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "auth", token: state.token }));
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "projects_updated") loadProjects().catch(() => {});
+        if (msg.type === "conversations_updated" || msg.type === "session_created" || msg.type === "session_closed") {
+          loadConversations().catch(() => {});
+        }
+      } catch {}
+    };
+    ws.onclose = () => {
+      if (state.token) setTimeout(() => { if (state.token) connectEventsWs(); }, 3000);
+    };
   }
 
   function renderWelcome() {
@@ -246,6 +303,8 @@
       pairErr.classList.remove("hidden");
       return;
     }
+    const btn = $("pair-btn");
+    setBtnSpin(btn, true, t().connecting);
     try {
       state.baseUrl = url;
       const data = await api("/api/pair", {
@@ -257,6 +316,8 @@
     } catch (e) {
       pairErr.textContent = e.message;
       pairErr.classList.remove("hidden");
+    } finally {
+      setBtnSpin(btn, false);
     }
   });
 
@@ -296,10 +357,17 @@
 
   async function patchConfig() {
     if (!state.sessionId) return;
-    await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ model: $("sel-model").value, mode: $("sel-mode").value }),
-    });
+    $("sel-model").disabled = true;
+    $("sel-mode").disabled = true;
+    try {
+      await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ model: $("sel-model").value, mode: $("sel-mode").value }),
+      });
+    } finally {
+      $("sel-model").disabled = false;
+      $("sel-mode").disabled = false;
+    }
   }
   $("sel-model").addEventListener("change", patchConfig);
   $("sel-mode").addEventListener("change", patchConfig);
@@ -310,44 +378,231 @@
     renderConversations();
   }
 
+  document.querySelectorAll(".drawer-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === state.drawerViewMode);
+    btn.onclick = () => {
+      state.drawerViewMode = btn.dataset.mode;
+      localStorage.setItem("gr_drawer_mode", state.drawerViewMode);
+      document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      renderConversations();
+    };
+  });
+
+  function makeConvRow(c, showProjectPill) {
+    const tr = t();
+    const item = document.createElement("div");
+    const isRunning = c.status === "running" || c.status === "initializing";
+    item.className = "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : "");
+    const srcLabel = c.source === "desktop" ? tr.srcDesktop : (c.source === "cli" ? tr.srcCli : tr.srcMobile);
+    const meta = showProjectPill ? `${esc(c.project_name)} · ${srcLabel}` : srcLabel;
+    item.innerHTML = `<div class="conv-title">${isRunning ? '<span class="live-dot" style="margin-right:6px;"></span>' : ""}${esc(c.title || c.project_name)}</div>
+      <div class="conv-meta">${meta}</div>`;
+    item.onclick = async () => {
+      item.style.opacity = "0.65";
+      item.insertAdjacentHTML("beforeend", '<span class="spinner" style="margin-top:4px;"></span>');
+      try {
+        const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
+        state.sessionId = res.session_id;
+        state.lastEventId = 0;
+        localStorage.setItem("gr_session", state.sessionId);
+        $("chat-title").textContent = res.title || c.title || "Antigravity";
+        $("chat-feed").innerHTML = "";
+        state.activityRow = null;
+        state.assistantBubble = null;
+        state.assistantRawText = "";
+        connectWs(state.sessionId);
+        setDrawerOpen(false);
+        showPanel("chat");
+      } catch (err) {
+        setDrawerOpen(false);
+        showPanel("chat");
+        handleEvent({ type: "error", message: err.message || "Error" });
+      }
+    };
+    return item;
+  }
+
   function renderConversations() {
     const tr = t();
     const q = ($("history-search").value || "").trim().toLowerCase();
-    const list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
+    let list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
     const el = $("conversations-list");
     el.innerHTML = "";
+
+    if (state.drawerViewMode === "running") {
+      const activeList = list.filter((c) => c.status === "running" || c.status === "initializing" || c.status === "idle");
+      if (activeList.length === 0) {
+        el.innerHTML = `<div class="muted" style="padding:12px;">${esc(tr.noRunning)}</div>`;
+        return;
+      }
+      for (const c of activeList) el.appendChild(makeConvRow(c, true));
+      return;
+    }
+
+    if (state.drawerViewMode === "recent") {
+      const sorted = [...list].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      for (const c of sorted) el.appendChild(makeConvRow(c, true));
+      return;
+    }
+
+    // Group by project with Expand/Collapse
+    const groups = new Map();
     for (const c of list) {
-      const item = document.createElement("div");
-      item.className = "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : "");
-      const srcLabel = c.source === "desktop" ? tr.srcDesktop : (c.source === "cli" ? tr.srcCli : tr.srcMobile);
-      item.innerHTML = `<div class="conv-title">${esc(c.title || c.project_name)}</div>
-        <div class="conv-meta">${esc(c.project_name)} · ${srcLabel}</div>`;
-      item.onclick = async () => {
-        try {
-          const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
-          state.sessionId = res.session_id;
-          state.lastEventId = 0;
-          localStorage.setItem("gr_session", state.sessionId);
-          $("chat-title").textContent = res.title || c.title || "Antigravity";
-          $("chat-feed").innerHTML = "";
-          state.activityRow = null;
-          state.assistantBubble = null;
-          connectWs(state.sessionId);
-          setDrawerOpen(false);
-          showPanel("chat");
-        } catch (err) {
-          setDrawerOpen(false);
-          showPanel("chat");
-          handleEvent({ type: "error", message: err.message || "Error" });
-        }
+      const pid = c.project_id || c.project_name || "other";
+      if (!groups.has(pid)) groups.set(pid, { id: pid, name: c.project_name || "Other", items: [] });
+      groups.get(pid).items.push(c);
+    }
+    for (const g of groups.values()) {
+      const hasRunning = g.items.some((i) => i.status === "running" || i.status === "initializing");
+      const collapsed = !q && !hasRunning && state.collapsedProjects.has(g.id);
+      const hdr = document.createElement("div");
+      hdr.className = "proj-group-hdr";
+      hdr.innerHTML = `<div class="proj-group-left">
+        <span class="proj-chevron ${collapsed ? "" : "open"}">▶</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
+        ${hasRunning ? '<span class="live-dot"></span>' : ""}
+      </div><span>${g.items.length}</span>`;
+      hdr.onclick = () => {
+        if (state.collapsedProjects.has(g.id)) state.collapsedProjects.delete(g.id);
+        else state.collapsedProjects.add(g.id);
+        localStorage.setItem("gr_collapsed_projs", JSON.stringify([...state.collapsedProjects]));
+        renderConversations();
       };
-      el.appendChild(item);
+      el.appendChild(hdr);
+      if (!collapsed) {
+        for (const c of g.items) el.appendChild(makeConvRow(c, false));
+      }
     }
   }
   $("history-search").addEventListener("input", renderConversations);
 
   function esc(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function renderInlineMd(raw) {
+    let s = esc(raw);
+    s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
+      const url = src.startsWith("http") || src.startsWith("/")
+        ? src
+        : `${state.baseUrl}/api/media?path=${encodeURIComponent(src)}&token=${encodeURIComponent(state.token)}`;
+      return `<img class="md-img" src="${esc(url)}" alt="${alt}" loading="lazy" />`;
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+      if (/^https?:\/\//i.test(href)) {
+        return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      }
+      if (/^file:\/\//i.test(href)) {
+        return `<span class="md-file-chip" title="${esc(href)}">📄 ${label}</span>`;
+      }
+      return label;
+    });
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+    return s;
+  }
+
+  function renderMarkdownSafe(md) {
+    const tr = t();
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    let html = "";
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim().startsWith("```")) {
+        const lang = line.trim().slice(3).trim();
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        const code = codeLines.join("\n");
+        html += `<div class="md-code-wrap"><div class="md-code-hdr"><span>${esc(lang || "code")}</span><button type="button" class="md-copy-btn">${esc(tr.copy)}</button></div><pre><code>${esc(code)}</code></pre></div>`;
+        continue;
+      }
+      // GFM Table
+      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const splitRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const headers = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+          rows.push(splitRow(lines[i]));
+          i++;
+        }
+        html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${headers.map((_, idx) => `<td>${renderInlineMd(r[idx] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+        continue;
+      }
+      // Callout
+      const calloutMatch = line.match(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+      if (calloutMatch) {
+        const kind = calloutMatch[1].toUpperCase();
+        const cls = (kind === "WARNING") ? "warn" : (kind === "CAUTION" ? "err" : "");
+        const body = [calloutMatch[2]];
+        i++;
+        while (i < lines.length && lines[i].startsWith(">")) {
+          body.push(lines[i].replace(/^>\s?/, ""));
+          i++;
+        }
+        html += `<div class="md-callout ${cls}"><strong>${esc(kind)}</strong><br/>${renderInlineMd(body.join("\n")).replace(/\n/g, "<br/>")}</div>`;
+        continue;
+      }
+      if (/^#{1,3}\s+/.test(line)) {
+        const lvl = line.match(/^(#{1,3})/)[1].length;
+        html += `<h${lvl}>${renderInlineMd(line.replace(/^#{1,3}\s+/, ""))}</h${lvl}>`;
+        i++;
+        continue;
+      }
+      if (/^\s*[-*]\s+\[[ xX]\]\s+/.test(line)) {
+        html += "<ul>";
+        while (i < lines.length && /^\s*[-*]\s+\[[ xX]\]\s+/.test(lines[i])) {
+          const checked = /\[[xX]\]/.test(lines[i]);
+          const txt = lines[i].replace(/^\s*[-*]\s+\[[ xX]\]\s+/, "");
+          html += `<li>${checked ? "☑" : "☐"} ${renderInlineMd(txt)}</li>`;
+          i++;
+        }
+        html += "</ul>";
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(line)) {
+        html += "<ul>";
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          html += `<li>${renderInlineMd(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`;
+          i++;
+        }
+        html += "</ul>";
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(line)) {
+        html += "<ol>";
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          html += `<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`;
+          i++;
+        }
+        html += "</ol>";
+        continue;
+      }
+      if (line.trim() === "") { i++; continue; }
+      html += `<p>${renderInlineMd(line)}</p>`;
+      i++;
+    }
+    return html;
+  }
+
+  function wireCopyButtons(root) {
+    root.querySelectorAll(".md-copy-btn").forEach((b) => {
+      b.onclick = () => {
+        const code = b.closest(".md-code-wrap")?.querySelector("code")?.textContent || "";
+        navigator.clipboard?.writeText(code);
+        b.textContent = t().copied;
+        setTimeout(() => { b.textContent = t().copy; }, 1400);
+      };
+    });
   }
 
   async function createSession(projectId) {
@@ -479,13 +734,30 @@
         finalizeActivityRow();
         if (!state.assistantBubble) {
           const b = document.createElement("div");
-          b.className = "msg assistant";
+          b.className = "msg assistant md-body";
           $("chat-feed").appendChild(b);
           state.assistantBubble = b;
+          state.assistantRawText = "";
         }
-        state.assistantBubble.textContent += ev.text || "";
+        state.assistantRawText += ev.text || "";
+        state.assistantBubble.innerHTML = renderMarkdownSafe(state.assistantRawText);
+        wireCopyButtons(state.assistantBubble);
         scrollFeed();
         break;
+      case "media_block": {
+        const url = ev.url && ev.url.startsWith("/")
+          ? `${state.baseUrl}${ev.url}?token=${encodeURIComponent(state.token)}`
+          : (ev.url || "");
+        if (url) {
+          const img = document.createElement("img");
+          img.className = "md-img";
+          img.src = url;
+          img.alt = ev.alt || "Image";
+          $("chat-feed").appendChild(img);
+          scrollFeed();
+        }
+        break;
+      }
       case "approval_required":
         showApproval(ev);
         break;
@@ -496,6 +768,7 @@
         setRunning(false);
         finalizeActivityRow();
         state.assistantBubble = null;
+        state.assistantRawText = "";
         break;
       case "error":
         setRunning(false);
@@ -510,9 +783,37 @@
   }
 
   function showApproval(ev) {
+    const tr = t();
     state.pendingApproval = ev.request_id;
     $("approval-title").textContent = ev.title || "";
     $("approval-detail").textContent = ev.detail || "";
+    const actionsEl = document.querySelector(".approval-actions");
+    actionsEl.innerHTML = "";
+    const opts = Array.isArray(ev.options) && ev.options.length > 0
+      ? ev.options.map((o) => typeof o === "string"
+        ? { optionId: o, name: o === "allow_once" ? tr.allowOnce : (o === "allow_always" ? tr.allowAlways : (o === "deny" ? tr.deny : o)), kind: o }
+        : { optionId: o.optionId || o.kind || "allow_once", name: o.name || o.optionId || "Option", kind: o.kind || "" })
+      : [
+          { optionId: "allow_once", name: tr.allowOnce, kind: "allow_once" },
+          { optionId: "allow_always", name: tr.allowAlways, kind: "allow_always" },
+          { optionId: "deny", name: tr.deny, kind: "reject_once" },
+        ];
+    for (const opt of opts) {
+      const btn = document.createElement("button");
+      const k = (opt.kind || "").toLowerCase();
+      btn.className = "btn " + (k.includes("reject") || k === "deny" ? "btn-deny" : (k.includes("always") ? "btn-always" : "btn-allow"));
+      btn.textContent = opt.name;
+      btn.onclick = () => {
+        if (!state.ws || !state.pendingApproval) return;
+        state.ws.send(JSON.stringify({
+          type: "approval_response",
+          request_id: state.pendingApproval,
+          decision: opt.optionId,
+        }));
+        hideApproval();
+      };
+      actionsEl.appendChild(btn);
+    }
     $("approval-card").classList.remove("hidden");
     let left = ev.timeout_seconds || 300;
     $("approval-timer").textContent = left + "s";
@@ -529,18 +830,6 @@
     if (state.approvalTimerId) { clearInterval(state.approvalTimerId); state.approvalTimerId = null; }
     $("approval-card").classList.add("hidden");
   }
-
-  document.querySelectorAll(".approval-actions button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (!state.ws || !state.pendingApproval) return;
-      state.ws.send(JSON.stringify({
-        type: "approval_response",
-        request_id: state.pendingApproval,
-        decision: btn.dataset.decision,
-      }));
-      hideApproval();
-    });
-  });
 
   $("prompt-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -578,46 +867,58 @@
   async function loadDiff() {
     const pid = $("sel-project").value;
     if (!pid) return;
-    const data = await api(`/api/projects/${encodeURIComponent(pid)}/diff`);
-    $("diff-branch").textContent = t().branch + " " + (data.branch || "-");
-    const filesEl = $("diff-files");
-    filesEl.innerHTML = "";
-    for (const f of data.files || []) {
-      const chip = document.createElement("div");
-      chip.className = "card";
-      chip.textContent = `${f.status}  ${f.path}`;
-      filesEl.appendChild(chip);
+    const btn = $("btn-refresh-diff");
+    setBtnSpin(btn, true);
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(pid)}/diff`);
+      $("diff-branch").textContent = t().branch + " " + (data.branch || "-");
+      const filesEl = $("diff-files");
+      filesEl.innerHTML = "";
+      for (const f of data.files || []) {
+        const chip = document.createElement("div");
+        chip.className = "card";
+        chip.textContent = `${f.status}  ${f.path}`;
+        filesEl.appendChild(chip);
+      }
+      $("diff-view").textContent = data.diff_text || t().noChanges;
+    } finally {
+      setBtnSpin(btn, false);
     }
-    $("diff-view").textContent = data.diff_text || t().noChanges;
   }
 
   async function loadUsage() {
-    const data = await api("/api/usage");
-    const container = $("usage-cards");
-    container.innerHTML = "";
-    const groups = data.parsed?.groups || [];
-    if (groups.length === 0) {
-      const pre = document.createElement("pre");
-      pre.className = "card";
-      pre.textContent = data.raw_text || t().noUsage;
-      container.appendChild(pre);
-      return;
-    }
-    for (const g of groups) {
-      const card = document.createElement("div");
-      card.className = "card";
-      let html = `<strong>${esc(g.name)}</strong>`;
-      for (const b of g.buckets || []) {
-        const pct = Math.round((b.remaining_fraction || 0) * 100);
-        html += `<div style="margin-top:8px;">
-          <div style="display:flex;justify-content:space-between;font-size:12px;">
-            <span>${esc(b.name)}</span><span>${b.disabled ? "disabled" : pct + "%"}</span>
-          </div>
-          <div class="progress"><div style="width:${b.disabled ? 0 : pct}%"></div></div>
-        </div>`;
+    const btn = $("btn-refresh-usage");
+    setBtnSpin(btn, true);
+    try {
+      const data = await api("/api/usage");
+      const container = $("usage-cards");
+      container.innerHTML = "";
+      const groups = data.parsed?.groups || [];
+      if (groups.length === 0) {
+        const pre = document.createElement("pre");
+        pre.className = "card";
+        pre.textContent = data.raw_text || t().noUsage;
+        container.appendChild(pre);
+        return;
       }
-      card.innerHTML = html;
-      container.appendChild(card);
+      for (const g of groups) {
+        const card = document.createElement("div");
+        card.className = "card";
+        let html = `<strong>${esc(g.name)}</strong>`;
+        for (const b of g.buckets || []) {
+          const pct = Math.round((b.remaining_fraction || 0) * 100);
+          html += `<div style="margin-top:8px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span>${esc(b.name)}</span><span>${b.disabled ? "disabled" : pct + "%"}</span>
+            </div>
+            <div class="progress"><div style="width:${b.disabled ? 0 : pct}%"></div></div>
+          </div>`;
+        }
+        card.innerHTML = html;
+        container.appendChild(card);
+      }
+    } finally {
+      setBtnSpin(btn, false);
     }
   }
 

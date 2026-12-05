@@ -57,15 +57,16 @@ class AgentMonitorService : Service() {
                 val activeCount = sessions.values.count {
                     it.wsState == com.gravity.remote.data.remote.WsConnectionState.ONLINE
                 } + pcs.values.count { it.isOnline && it.profile.hasValidToken }
-                Triple(activeCount.coerceAtLeast(0), alerts.size, settings.language)
+                Quad(activeCount.coerceAtLeast(0), alerts.size, settings.language, alerts.singleOrNull())
             }
                 .distinctUntilChanged()
-                .collect { (activeCount, pendingCount, lang) ->
+                .collect { (activeCount, pendingCount, lang, singleAlert) ->
                 val notif = ApprovalNotifier.buildMonitorNotification(
                     this@AgentMonitorService,
                     activeCount,
                     pendingCount,
                     AppStrings.resolve(lang),
+                    singleAlert = singleAlert,
                 )
                 nm?.notify(ApprovalNotifier.MONITOR_NOTIFICATION_ID, notif)
             }
@@ -89,6 +90,7 @@ class AgentMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
         private const val ACTION_STOP = "com.gravity.remote.STOP_MONITOR"
 
         fun syncRunningState(context: Context, shouldRun: Boolean) {

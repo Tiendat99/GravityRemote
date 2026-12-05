@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,7 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -26,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.ui.i18n.GravityStrings
@@ -54,13 +61,15 @@ fun GravityPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val effectiveEnabled = enabled && !loading
     Button(
         onClick = onClick,
-        enabled = enabled,
+        enabled = effectiveEnabled,
         shape = RoundedCornerShape(99.dp),
         contentPadding = contentPadding,
         colors = ButtonDefaults.buttonColors(
@@ -71,8 +80,16 @@ fun GravityPrimaryButton(
         ),
         modifier = modifier.heightIn(min = 42.dp),
     ) {
-        val fg = if (enabled) palette.primaryButtonText else palette.textMuted
+        val fg = if (effectiveEnabled) palette.primaryButtonText else palette.textMuted
         CompositionLocalProvider(LocalContentColor provides fg) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = fg,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             content()
         }
     }
@@ -83,13 +100,15 @@ fun GravityTonalButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val effectiveEnabled = enabled && !loading
     Button(
         onClick = onClick,
-        enabled = enabled,
+        enabled = effectiveEnabled,
         shape = RoundedCornerShape(99.dp),
         contentPadding = contentPadding,
         colors = ButtonDefaults.buttonColors(
@@ -100,8 +119,16 @@ fun GravityTonalButton(
         ),
         modifier = modifier.heightIn(min = 42.dp),
     ) {
-        val fg = if (enabled) palette.textPrimary else palette.textMuted
+        val fg = if (effectiveEnabled) palette.textPrimary else palette.textMuted
         CompositionLocalProvider(LocalContentColor provides fg) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = fg,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             content()
         }
     }
@@ -112,13 +139,15 @@ fun GravityOutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val effectiveEnabled = enabled && !loading
     OutlinedButton(
         onClick = onClick,
-        enabled = enabled,
+        enabled = effectiveEnabled,
         shape = RoundedCornerShape(99.dp),
         contentPadding = contentPadding,
         border = BorderStroke(1.dp, palette.border),
@@ -129,8 +158,16 @@ fun GravityOutlinedButton(
         ),
         modifier = modifier.heightIn(min = 42.dp),
     ) {
-        val fg = if (enabled) palette.textPrimary else palette.textMuted
+        val fg = if (effectiveEnabled) palette.textPrimary else palette.textMuted
         CompositionLocalProvider(LocalContentColor provides fg) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = fg,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             content()
         }
     }
@@ -141,13 +178,15 @@ fun GravityDangerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = GravityTheme.colors
+    val effectiveEnabled = enabled && !loading
     OutlinedButton(
         onClick = onClick,
-        enabled = enabled,
+        enabled = effectiveEnabled,
         shape = RoundedCornerShape(99.dp),
         contentPadding = contentPadding,
         border = BorderStroke(1.dp, palette.dangerBorder),
@@ -158,9 +197,96 @@ fun GravityDangerButton(
         modifier = modifier.heightIn(min = 42.dp),
     ) {
         CompositionLocalProvider(LocalContentColor provides palette.onDangerContainer) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.onDangerContainer,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             content()
         }
     }
+}
+
+@Composable
+fun GravityIconLoadingButton(
+    loading: Boolean,
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = GravityTheme.colors.textSecondary,
+    iconSize: Dp = 18.dp,
+) {
+    val palette = GravityTheme.colors
+    IconButton(
+        onClick = onClick,
+        enabled = !loading,
+        modifier = modifier,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(iconSize),
+                strokeWidth = 2.dp,
+                color = palette.accent,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+@Composable
+fun InlineLoadingBanner(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = GravityTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.panelElevated)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = palette.accent,
+        )
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun ShimmerPlaceholder(
+    modifier: Modifier = Modifier,
+    height: Dp = 54.dp,
+) {
+    val palette = GravityTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.panelElevated.copy(alpha = 0.7f)),
+    )
 }
 
 enum class SemanticTone {

@@ -2,6 +2,8 @@ package com.gravity.remote.data.remote
 
 import android.os.Build
 import com.gravity.remote.data.model.ApiErrorResponse
+import com.gravity.remote.data.model.ApprovalDecisionRequest
+import com.gravity.remote.data.model.ApprovalDecisionResponse
 import com.gravity.remote.data.model.ConversationsResponse
 import com.gravity.remote.data.model.CreateProjectRequest
 import com.gravity.remote.data.model.CreateSessionRequest
@@ -10,9 +12,15 @@ import com.gravity.remote.data.model.DeleteProjectResponse
 import com.gravity.remote.data.model.DeleteSessionResponse
 import com.gravity.remote.data.model.DesktopProjectsResponse
 import com.gravity.remote.data.model.DevicesResponse
+import com.gravity.remote.data.model.GamingModeRequest
+import com.gravity.remote.data.model.GamingModeResponse
 import com.gravity.remote.data.model.GitActionResponse
+import com.gravity.remote.data.model.GitBranchesResponse
+import com.gravity.remote.data.model.GitCheckoutRequest
+import com.gravity.remote.data.model.GitCheckoutResponse
 import com.gravity.remote.data.model.GitCommitRequest
 import com.gravity.remote.data.model.GitStageRequest
+import com.gravity.remote.data.model.GitSuggestCommitResponse
 import com.gravity.remote.data.model.HealthResponse
 import com.gravity.remote.data.model.ModelsResponse
 import com.gravity.remote.data.model.OpenConversationResponse
@@ -24,9 +32,12 @@ import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDiffResponse
 import com.gravity.remote.data.model.ProjectFileResponse
 import com.gravity.remote.data.model.ProjectMutationResponse
+import com.gravity.remote.data.model.ProjectTasksResponse
 import com.gravity.remote.data.model.ProjectTreeResponse
 import com.gravity.remote.data.model.ProjectsResponse
 import com.gravity.remote.data.model.RevokeDeviceResponse
+import com.gravity.remote.data.model.RunTaskRequest
+import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.model.SessionHistoryResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.SessionsResponse
@@ -39,6 +50,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -354,6 +367,123 @@ class GravityApiClient(
         return executeJson(baseUrl, "/api/sessions/$enc", "DELETE", token) {
             json.decodeFromString<DeleteSessionResponse>(it)
         }
+    }
+
+    suspend fun resolveApprovalRest(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        requestId: String,
+        decision: String,
+    ): ApprovalDecisionResponse {
+        val encSess = encSeg(sessionId)
+        val encReq = encSeg(requestId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$encSess/approvals/$encReq",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(ApprovalDecisionRequest(decision)),
+        ) { json.decodeFromString<ApprovalDecisionResponse>(it) }
+    }
+
+    suspend fun setGamingMode(
+        baseUrl: String,
+        token: String,
+        enabled: Boolean,
+    ): GamingModeResponse = executeJson(
+        baseUrl = baseUrl,
+        path = "/api/gaming-mode",
+        method = "POST",
+        token = token,
+        bodyJson = json.encodeToString(GamingModeRequest(enabled)),
+    ) { json.decodeFromString<GamingModeResponse>(it) }
+
+    suspend fun getGitBranches(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): GitBranchesResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc/git/branches", "GET", token) {
+            json.decodeFromString<GitBranchesResponse>(it)
+        }
+    }
+
+    suspend fun gitCheckout(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        branch: String,
+    ): GitCheckoutResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl,
+            "/api/projects/$enc/git/checkout",
+            "POST",
+            token,
+            json.encodeToString(GitCheckoutRequest(branch)),
+        ) { json.decodeFromString<GitCheckoutResponse>(it) }
+    }
+
+    suspend fun gitSuggestCommit(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): GitSuggestCommitResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc/git/suggest-commit", "POST", token, "{}") {
+            json.decodeFromString<GitSuggestCommitResponse>(it)
+        }
+    }
+
+    suspend fun getProjectTasks(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): ProjectTasksResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc/tasks", "GET", token) {
+            json.decodeFromString<ProjectTasksResponse>(it)
+        }
+    }
+
+    suspend fun runProjectTask(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        taskId: String,
+    ): RunTaskResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl,
+            "/api/projects/$enc/tasks/run",
+            "POST",
+            token,
+            json.encodeToString(RunTaskRequest(taskId)),
+        ) { json.decodeFromString<RunTaskResponse>(it) }
+    }
+
+    fun openTaskStreamWebSocket(
+        baseUrl: String,
+        projectId: String,
+        listener: WebSocketListener,
+    ): WebSocket {
+        val enc = encSeg(projectId)
+        val clean = cleanBase(baseUrl)
+        val wsBase = when {
+            clean.startsWith("https://", ignoreCase = true) -> "wss://" + clean.substring(8)
+            clean.startsWith("http://", ignoreCase = true) -> "ws://" + clean.substring(7)
+            else -> "ws://$clean"
+        }
+        val streamClient = baseClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+        val req = Request.Builder()
+            .url("$wsBase/ws/projects/$enc/tasks/stream")
+            .build()
+        return streamClient.newWebSocket(req, listener)
     }
 
     private suspend fun <T> executeJson(

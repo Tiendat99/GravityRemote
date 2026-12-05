@@ -54,6 +54,8 @@ class WsSessionClient(
     @Volatile
     private var activeSocket: WebSocket? = null
 
+    val currentBaseUrl: String get() = baseUrl
+
     fun currentLastEventId(): Long = lastEventId.get()
 
     fun setLastEventId(value: Long) {
@@ -85,6 +87,18 @@ class WsSessionClient(
 
     fun sendCancel(): Boolean =
         activeSocket?.send(WsProtocol.encodeCancel()) == true
+
+    fun sendPing(): Boolean =
+        activeSocket?.send(WsProtocol.encodePing()) == true
+
+    fun sendSyncHello(
+        projectsV: Long,
+        conversationsV: Long,
+        sessionsV: Long,
+        configV: Long,
+    ): Boolean = activeSocket?.send(
+        WsProtocol.encodeSyncHello(projectsV, conversationsV, sessionsV, configV)
+    ) == true
 
     private fun openSocket(isReconnect: Boolean) {
         if (intentionallyClosed.get()) return

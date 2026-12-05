@@ -18,11 +18,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,10 +50,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.ProjectDiffResponse
 import com.gravity.remote.data.model.ProjectFileResponse
+import com.gravity.remote.data.model.ProjectTaskDto
+import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.ui.components.DesktopIdentityBadge
+import com.gravity.remote.ui.components.GravityDangerButton
+import com.gravity.remote.ui.components.GravityIconLoadingButton
 import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
+import com.gravity.remote.ui.components.GravityTonalButton
+import com.gravity.remote.ui.components.InlineLoadingBanner
+import com.gravity.remote.ui.components.parseAnsiAnnotatedString
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
@@ -96,6 +106,12 @@ fun DiffScreen(
     var openedFile by remember { mutableStateOf<ProjectFileResponse?>(null) }
     var showCommitDialog by remember { mutableStateOf(false) }
     var showPushConfirm by remember { mutableStateOf(false) }
+    var gitBusyAction by remember { mutableStateOf<String?>(null) }
+    var showBranchesDialog by remember { mutableStateOf(false) }
+    var branchesList by remember { mutableStateOf<List<String>>(emptyList()) }
+    var branchesLoading by remember { mutableStateOf(false) }
+    var projectTasks by remember { mutableStateOf<List<ProjectTaskDto>>(emptyList()) }
+    val terminalState by coordinator.taskTerminalState.collectAsState()
 
     val scope = rememberCoroutineScope()
     val diffListState = rememberLazyListState()
@@ -162,9 +178,22 @@ fun DiffScreen(
                     )
                 }
                 Text(
-                    text = strings.branchLabel(diffResp?.branch?.ifBlank { project?.git_branch ?: "-" } ?: "-"),
+                    text = strings.branchLabel(diffResp?.branch?.ifBlank { project?.git_branch ?: "-" } ?: "-") + " ▾",
                     fontSize = 12.sp,
                     color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = activePcId != null && project != null) {
+                            showBranchesDialog = true
+                            branchesLoading = true
+                            scope.launch {
+                                coordinator.fetchGitBranches(activePcId!!, project!!.id)
+                                    .onSuccess { branchesList = it.branches }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                                branchesLoading = false
+                            }
+                        }
+                        .padding(vertical = 2.dp),
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -176,9 +205,13 @@ fun DiffScreen(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(onClick = { reloadDiff() }) {
-                    Icon(Icons.Outlined.Refresh, strings.refreshCd, tint = palette.textPrimary)
-                }
+                GravityIconLoadingButton(
+                    loading = loading,
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = strings.refreshCd,
+                    tint = palette.textPrimary,
+                    onClick = { reloadDiff() },
+                )
             }
         }
 
@@ -193,6 +226,15 @@ fun DiffScreen(
             SubTabPill(strings.tabFiles(filesList.size), selected = subTab == 1) {
                 subTab = 1
             }
+            SubTabPill(if (strings.isVietnamese) "Tác vụ" else "Tasks", selected = subTab == 2) {
+                subTab = 2
+                if (activePcId != null && project != null) {
+                    scope.launch {
+                        coordinator.fetchProjectTasks(activePcId!!, project.id)
+                            .onSuccess { projectTasks = it }
+                    }
+                }
+            }
         }
 
         if (subTab == 0) {
@@ -204,22 +246,44 @@ fun DiffScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SmallGitBtn(strings.gitStageAll) {
+                    SmallGitBtn(
+                        label = strings.gitStageAll,
+                        loading = gitBusyAction == "stage",
+                        enabled = gitBusyAction == null,
+                    ) {
+                        gitBusyAction = "stage"
                         scope.launch {
-                            coordinator.gitStage(activePcId!!, project.id)
-                                .onSuccess { coordinator.showToast(it); reloadDiff() }
-                                .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                            try {
+                                coordinator.gitStage(activePcId!!, project.id)
+                                    .onSuccess { coordinator.showToast(it); reloadDiff() }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                            } finally { gitBusyAction = null }
                         }
                     }
-                    SmallGitBtn(strings.gitCommitBtn) { showCommitDialog = true }
-                    SmallGitBtn(strings.gitPullBtn) {
+                    SmallGitBtn(
+                        label = strings.gitCommitBtn,
+                        loading = gitBusyAction == "commit",
+                        enabled = gitBusyAction == null,
+                    ) { showCommitDialog = true }
+                    SmallGitBtn(
+                        label = strings.gitPullBtn,
+                        loading = gitBusyAction == "pull",
+                        enabled = gitBusyAction == null,
+                    ) {
+                        gitBusyAction = "pull"
                         scope.launch {
-                            coordinator.gitPull(activePcId!!, project.id)
-                                .onSuccess { coordinator.showToast(it.ifBlank { strings.pullDoneToast }); reloadDiff() }
-                                .onFailure { coordinator.showToast(it.message ?: strings.pullErrorToast) }
+                            try {
+                                coordinator.gitPull(activePcId!!, project.id)
+                                    .onSuccess { coordinator.showToast(it.ifBlank { strings.pullDoneToast }); reloadDiff() }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.pullErrorToast) }
+                            } finally { gitBusyAction = null }
                         }
                     }
-                    SmallGitBtn(strings.gitPushBtn) { showPushConfirm = true }
+                    SmallGitBtn(
+                        label = strings.gitPushBtn,
+                        loading = gitBusyAction == "push",
+                        enabled = gitBusyAction == null,
+                    ) { showPushConfirm = true }
                 }
             }
 
@@ -288,7 +352,10 @@ fun DiffScreen(
 
             when {
                 loading -> {
-                    Text(strings.loadingDiff, color = palette.textMuted, modifier = Modifier.padding(16.dp))
+                    InlineLoadingBanner(
+                        text = strings.loadingDiff,
+                        modifier = Modifier.padding(16.dp),
+                    )
                 }
                 errorMsg != null -> {
                     Text(errorMsg ?: "", color = palette.danger, modifier = Modifier.padding(16.dp))
@@ -451,32 +518,196 @@ fun DiffScreen(
         }
     }
 
+    if (subTab == 2 && activePcId != null && project != null) {
+        val term = terminalState
+        val isTaskRunning = term?.isRunning == true
+        val termVScroll = rememberScrollState()
+        val termHScroll = rememberScrollState()
+        LaunchedEffect(term?.output?.length) {
+            if (term != null && term.isRunning) {
+                termVScroll.animateScrollTo(termVScroll.maxValue)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                projectTasks.forEach { task ->
+                    GravityTonalButton(
+                        loading = isTaskRunning && term?.taskId == task.id,
+                        enabled = !isTaskRunning,
+                        onClick = {
+                            coordinator.startProjectTaskStream(activePcId!!, project.id, task)
+                        },
+                    ) {
+                        Text(task.label, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (isTaskRunning) {
+                    GravityDangerButton(
+                        onClick = { coordinator.stopProjectTaskStream() },
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Ctrl+C", modifier = Modifier.size(15.dp))
+                        Text(
+                            text = if (strings.isVietnamese) "Dừng (Ctrl+C)" else "Stop (Ctrl+C)",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            if (isTaskRunning) {
+                InlineLoadingBanner(
+                    if (strings.isVietnamese) "Đang stream log: ${term?.command?.ifBlank { term.taskLabel }}"
+                    else "Streaming: ${term?.command?.ifBlank { term.taskLabel }}",
+                )
+            }
+            if (term != null) {
+                val ansiRendered = remember(term.output, palette.isDark, palette.textPrimary) {
+                    parseAnsiAnnotatedString(
+                        raw = term.output.ifBlank { if (term.isRunning) "" else "(no output)" },
+                        isDark = palette.isDark,
+                        defaultColor = palette.textPrimary,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.codeBg)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val statusLine = when {
+                        term.isRunning -> "$ ${term.command.ifBlank { term.taskId }} · LIVE"
+                        term.cancelled -> "${term.taskId} · ${if (strings.isVietnamese) "Đã dừng (Ctrl+C)" else "Stopped (Ctrl+C)"} · ${term.durationMs}ms"
+                        term.error != null -> "${term.taskId} · ${term.error}"
+                        else -> "${term.taskId} · exit ${term.exitCode ?: 0} · ${term.durationMs}ms"
+                    }
+                    Text(
+                        text = statusLine,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            term.isRunning -> palette.accent
+                            term.cancelled -> palette.warn
+                            term.success -> palette.ok
+                            else -> palette.danger
+                        },
+                    )
+                    Text(
+                        text = ansiRendered,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(termVScroll)
+                            .horizontalScroll(termHScroll),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showBranchesDialog && activePcId != null && project != null) {
+        AlertDialog(
+            onDismissRequest = { showBranchesDialog = false },
+            containerColor = palette.panelSurface,
+            title = { Text(if (strings.isVietnamese) "Chuyển nhánh Git" else "Switch Git Branch", fontSize = 16.sp, color = palette.textPrimary) },
+            text = {
+                if (branchesLoading) {
+                    InlineLoadingBanner(if (strings.isVietnamese) "Đang tải danh sách nhánh..." else "Loading branches...")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        branchesList.forEach { br ->
+                            Text(
+                                text = br,
+                                fontSize = 13.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textPrimary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.panelElevated)
+                                    .clickable {
+                                        showBranchesDialog = false
+                                        scope.launch {
+                                            coordinator.gitCheckout(activePcId!!, project.id, br)
+                                                .onSuccess { coordinator.showToast(it); reloadDiff() }
+                                                .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                GravityOutlinedButton(onClick = { showBranchesDialog = false }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
     if (showCommitDialog && activePcId != null && project != null) {
         var commitMsg by remember { mutableStateOf("") }
+        var suggesting by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showCommitDialog = false },
             containerColor = palette.panelSurface,
             title = { Text(strings.gitCommitTitle(project.name), fontSize = 16.sp, color = palette.textPrimary) },
             text = {
-                OutlinedTextField(
-                    value = commitMsg,
-                    onValueChange = { commitMsg = it },
-                    label = { Text(strings.commitMessageLabel) },
-                    minLines = 2,
-                    colors = GravityTheme.textFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = commitMsg,
+                        onValueChange = { commitMsg = it },
+                        label = { Text(strings.commitMessageLabel) },
+                        minLines = 2,
+                        colors = GravityTheme.textFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GravityTonalButton(
+                        loading = suggesting,
+                        onClick = {
+                            suggesting = true
+                            scope.launch {
+                                try {
+                                    coordinator.suggestCommitMessage(activePcId!!, project.id)
+                                        .onSuccess { commitMsg = it }
+                                } finally { suggesting = false }
+                            }
+                        },
+                    ) {
+                        Text(if (strings.isVietnamese) "✨ Gợi ý nội dung Commit" else "✨ Suggest Commit Message", fontSize = 12.sp)
+                    }
+                }
             },
             confirmButton = {
                 GravityPrimaryButton(
-                    enabled = commitMsg.isNotBlank(),
+                    enabled = commitMsg.isNotBlank() && gitBusyAction == null,
+                    loading = gitBusyAction == "commit",
                     onClick = {
                         val msg = commitMsg
                         showCommitDialog = false
+                        gitBusyAction = "commit"
                         scope.launch {
-                            coordinator.gitCommit(activePcId!!, project.id, msg)
-                                .onSuccess { coordinator.showToast(strings.commitSuccessToast); reloadDiff() }
-                                .onFailure { coordinator.showToast(it.message ?: strings.commitErrorToast) }
+                            try {
+                                coordinator.gitCommit(activePcId!!, project.id, msg)
+                                    .onSuccess { coordinator.showToast(strings.commitSuccessToast); reloadDiff() }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.commitErrorToast) }
+                            } finally { gitBusyAction = null }
                         }
                     },
                 ) { Text("Commit", maxLines = 1, softWrap = false) }
@@ -497,12 +728,16 @@ fun DiffScreen(
             text = { Text(strings.gitPushConfirmBody(project.name), fontSize = 13.5.sp, color = palette.textSecondary) },
             confirmButton = {
                 GravityPrimaryButton(
+                    loading = gitBusyAction == "push",
                     onClick = {
                         showPushConfirm = false
+                        gitBusyAction = "push"
                         scope.launch {
-                            coordinator.gitPush(activePcId!!, project.id)
-                                .onSuccess { coordinator.showToast(it.ifBlank { strings.pushSuccessToast }) }
-                                .onFailure { coordinator.showToast(it.message ?: strings.pushErrorToast) }
+                            try {
+                                coordinator.gitPush(activePcId!!, project.id)
+                                    .onSuccess { coordinator.showToast(it.ifBlank { strings.pushSuccessToast }) }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.pushErrorToast) }
+                            } finally { gitBusyAction = null }
                         }
                     },
                 ) { Text("Push", maxLines = 1, softWrap = false) }
@@ -533,19 +768,36 @@ private fun SubTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SmallGitBtn(label: String, onClick: () -> Unit) {
+private fun SmallGitBtn(
+    label: String,
+    loading: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val palette = GravityTheme.colors
-    Text(
-        text = label,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        color = palette.textPrimary,
-        maxLines = 1,
-        softWrap = false,
+    Row(
         modifier = Modifier
             .clip(RoundedCornerShape(99.dp))
             .background(palette.panelSurface)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled && !loading, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 2.dp,
+                color = palette.accent,
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled && !loading) palette.textPrimary else palette.textMuted,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }

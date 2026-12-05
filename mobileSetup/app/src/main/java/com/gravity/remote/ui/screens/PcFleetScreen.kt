@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -486,7 +487,13 @@ private fun PcDeviceCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (isOnline && dev.latencyMs > 0) {
+                if (runtime?.isLoading == true) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                } else if (isOnline && dev.latencyMs > 0) {
                     Text(
                         text = "${dev.latencyMs}ms",
                         fontSize = 11.5.sp,
@@ -571,6 +578,9 @@ private fun PcDeviceCard(
         if (runtime != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SemanticBadge(strings.pcProjectsCount(runtime.projects.size), SemanticTone.NEUTRAL)
+                if (runtime.gamingMode) {
+                    SemanticBadge(if (strings.isVietnamese) "Chế độ Game" else "Gaming Mode", SemanticTone.INFO)
+                }
                 if (pendingAlerts > 0) {
                     SemanticBadge(strings.pcPendingAlerts(pendingAlerts), SemanticTone.WARN)
                 }
@@ -670,6 +680,7 @@ private fun PairPinDialog(
         confirmButton = {
             GravityPrimaryButton(
                 enabled = !busy && pin.length == 6,
+                loading = busy,
                 onClick = {
                     busy = true
                     err = null
@@ -743,6 +754,7 @@ private fun ManualPcDialog(
         confirmButton = {
             GravityPrimaryButton(
                 enabled = !busy && pin.length == 6 && url.isNotBlank(),
+                loading = busy,
                 onClick = {
                     busy = true
                     err = null

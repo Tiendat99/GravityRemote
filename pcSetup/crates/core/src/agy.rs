@@ -11,6 +11,11 @@ use crate::win::{
 
 pub const AGY_INSTALL_PS: &str = "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072 } catch { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }; irm https://antigravity.google/cli/install.ps1 | iex";
 pub const AGY_DISABLE_AUTO_UPDATE_ENV: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+pub const AGY_QUIET_ENVS: [(&str, &str); 3] = [
+    ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
+    ("ANTIGRAVITY_DISABLE_TELEMETRY", "1"),
+    ("DO_NOT_TRACK", "1"),
+];
 
 fn run_agy_hidden(agy_exe: &str, args: &[&str], timeout: Duration) -> Result<CmdResult, String> {
     let neutral_cwd = env::temp_dir();
@@ -18,7 +23,7 @@ fn run_agy_hidden(agy_exe: &str, args: &[&str], timeout: Duration) -> Result<Cmd
         agy_exe,
         args,
         Some(&neutral_cwd),
-        &[AGY_DISABLE_AUTO_UPDATE_ENV],
+        &AGY_QUIET_ENVS,
         timeout,
     )
 }
@@ -226,15 +231,19 @@ pub fn fetch_models(agy_exe: &str) -> Result<Vec<ModelInfo>, String> {
     Ok(models)
 }
 
-/// Runs `agy --print /usage --output-format json` and extracts `command.data` if present.
+/// Runs lightweight `agy usage --json` (zero agent/MCP/hooks startup) and extracts `command.data`.
+/// Falls back to legacy `agy --print /usage --output-format json` only if `usage --json` fails.
 pub fn fetch_usage(agy_exe: &str) -> Result<UsageResponse, String> {
-    let res = run_agy_hidden(
-        agy_exe,
-        &["--print", "/usage", "--output-format", "json"],
-        Duration::from_secs(25),
-    )?;
+    let res = match run_agy_hidden(agy_exe, &["usage", "--json"], Duration::from_secs(15)) {
+        Ok(r) if r.success() && !r.stdout.trim().is_empty() => r,
+        _ => run_agy_hidden(
+            agy_exe,
+            &["--print", "/usage", "--output-format", "json"],
+            Duration::from_secs(25),
+        )?,
+    };
     if !res.success() {
-        return Err(format!("agy /usage failed: {}", res.first_line()));
+        return Err(format!("agy usage failed: {}", res.first_line()));
     }
 
     let raw_trimmed = res.stdout.trim();

@@ -196,6 +196,30 @@
       max-height: 200px; overflow-y: auto; white-space: pre-wrap; user-select: text; color: var(--muted);
     }
     details > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent); }
+
+    @keyframes gr-spin { to { transform: rotate(360deg); } }
+    .gr-spinner {
+      display: inline-block; width: 14px; height: 14px; border-radius: 50%;
+      border: 2px solid currentColor; border-right-color: transparent;
+      animation: gr-spin 0.72s linear infinite; flex-shrink: 0;
+    }
+    .gr-spinner.lg { width: 18px; height: 18px; border-width: 2.5px; }
+    .btn.is-loading { pointer-events: none; opacity: 0.78; }
+    .init-banner {
+      display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+      border-radius: 14px; background: var(--elevated); color: var(--accent-fg);
+      font-size: 13px; font-weight: 600; margin-bottom: 14px; border: 1px solid var(--border);
+    }
+    .gr-toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 999;
+      padding: 11px 16px; border-radius: 14px; font-size: 13px; font-weight: 600;
+      background: var(--elevated); color: var(--text); border: 1px solid var(--border);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45); opacity: 0; transform: translateY(10px);
+      pointer-events: none; transition: opacity .18s ease, transform .18s ease; max-width: 380px;
+    }
+    .gr-toast.show { opacity: 1; transform: translateY(0); }
+    .gr-toast.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok); }
+    .gr-toast.err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err); }
   </style>
 </head>
 <body>
@@ -229,6 +253,10 @@
     </header>
 
     <div class="content">
+      <div id="init-loading-banner" class="init-banner">
+        <span class="gr-spinner lg"></span>
+        <span id="init-loading-text">Đang kiểm tra trạng thái hệ thống...</span>
+      </div>
       <div id="auto-upgrade-banner" class="card" style="display:none;background:var(--ok-bg);margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
           <div id="auto-upgrade-banner-text" style="color:var(--ok-fg);font-size:13px;font-weight:600;"></div>
@@ -352,6 +380,14 @@
             <span id="lbl-keepawake">Không tự ngủ khi cắm nguồn điện</span>
             <input id="cfg-keepawake" type="checkbox" />
           </label>
+          <label class="toggle">
+            <span id="lbl-gaming-auto">Tự bật Chế độ Chơi game khi chạy toàn màn hình (DirectX)</span>
+            <input id="cfg-gaming-auto" type="checkbox" checked />
+          </label>
+          <label class="toggle">
+            <span id="lbl-gaming-manual">Bật thủ công Chế độ Chơi game (tiết kiệm tối đa CPU/GPU)</span>
+            <input id="cfg-gaming-manual" type="checkbox" />
+          </label>
           <div class="btn-row">
             <button class="btn btn-primary" id="btn-save-install" type="button">Lưu &amp; Áp dụng</button>
             <button class="btn btn-tonal" id="btn-rerun-setup" type="button">Chạy lại thiết lập tự động</button>
@@ -401,6 +437,7 @@
     </div>
   </section>
 </div>
+<div id="gr-toast" class="gr-toast"></div>
 
 <script>
 (() => {
@@ -635,6 +672,15 @@
     $("btn-gen-pin").textContent = tr.btnGenPin;
     $("lbl-autostart").textContent = tr.lblAutostart;
     $("lbl-keepawake").textContent = tr.lblKeepAwake;
+    $("lbl-gaming-auto").textContent = curLang === "en"
+      ? "Auto-enable Gaming Mode in fullscreen DirectX apps"
+      : "Tự bật Chế độ Chơi game khi chạy toàn màn hình (DirectX)";
+    $("lbl-gaming-manual").textContent = curLang === "en"
+      ? "Force Gaming Mode manually (zero background scans)"
+      : "Bật thủ công Chế độ Chơi game (tiết kiệm tối đa CPU/GPU)";
+    $("init-loading-text").textContent = curLang === "en"
+      ? "Checking system status..."
+      : "Đang kiểm tra trạng thái hệ thống...";
     $("btn-save-install").textContent = tr.btnSave;
     $("btn-rerun-setup").textContent = tr.btnRerun;
 
@@ -672,7 +718,42 @@
     b.addEventListener("click", () => activatePage(b.dataset.page));
   });
 
-  function send(action, payload = {}) {
+  const activeActionButtons = new Map();
+  let toastTimer = null;
+
+  function showToast(msg, kind = "ok") {
+    if (!msg) return;
+    const el = $("gr-toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `gr-toast show ${kind}`;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = "gr-toast"; }, 3400);
+  }
+
+  function setButtonLoading(btn, isLoading, loadingLabel) {
+    if (!btn) return;
+    if (isLoading) {
+      if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      const txt = loadingLabel || btn.textContent.trim();
+      btn.innerHTML = `<span class="gr-spinner"></span><span>${esc(txt)}</span>`;
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      if (btn.dataset.origHtml) {
+        btn.innerHTML = btn.dataset.origHtml;
+        delete btn.dataset.origHtml;
+      }
+    }
+  }
+
+  function send(action, payload = {}, btn = null, loadingLabel = null) {
+    if (btn) {
+      setButtonLoading(btn, true, loadingLabel);
+      activeActionButtons.set(action, btn);
+    }
     window.ipc.postMessage(JSON.stringify({ action, ...payload }));
   }
 
@@ -698,9 +779,12 @@
       const badgeTxt = st.status === "done" ? tr.done : (st.status === "warn" ? tr.warn : (st.status === "error" ? tr.err : (st.status === "running" ? tr.checking : tr.waiting)));
       const row = document.createElement("div");
       row.className = "setup-step";
+      const indicatorHtml = st.status === "running"
+        ? `<span class="gr-spinner" style="color:var(--accent);"></span>`
+        : `<span class="dot ${esc(st.status)}"></span>`;
       row.innerHTML = `
         <div class="setup-step-left">
-          <span class="dot ${esc(st.status)}"></span>
+          ${indicatorHtml}
           <div>
             <div class="setup-step-title">${esc(st.title || d.title)}</div>
             ${st.detail ? `<div class="setup-step-detail">${esc(st.detail)}</div>` : ""}
@@ -824,7 +908,7 @@
       const submitRename = () => {
         const nextName = renameInput.value.trim();
         if (nextName && nextName !== p.name) {
-          send("edit_project", { id: p.id, name: nextName });
+          send("edit_project", { id: p.id, name: nextName }, row.querySelector('[data-action="save-rename"]'));
         } else {
           renameBox.style.display = "none";
           actionsBox.style.display = "flex";
@@ -846,8 +930,8 @@
         if (ev.key === "Enter") { ev.preventDefault(); submitRename(); }
         if (ev.key === "Escape") { renameBox.style.display = "none"; actionsBox.style.display = "flex"; }
       });
-      row.querySelector('[data-action="remove"]').onclick = () => {
-        send("remove_project", { id: p.id });
+      row.querySelector('[data-action="remove"]').onclick = (e) => {
+        send("remove_project", { id: p.id }, e.currentTarget);
       };
       root.appendChild(row);
     }
@@ -872,8 +956,8 @@
         </div>
         <button class="btn ${d.is_managed ? 'btn-tonal' : 'btn-primary'}" type="button" ${d.is_managed ? 'disabled' : ''} style="padding:6px 12px;font-size:12px;">${d.is_managed ? esc(tr.added) : esc(tr.importBtn)}</button>`;
       if (!d.is_managed) {
-        row.querySelector("button").onclick = () => {
-          send("add_project", { path: d.path, name: d.name, source: "desktop" });
+        row.querySelector("button").onclick = (e) => {
+          send("add_project", { path: d.path, name: d.name, source: "desktop" }, e.currentTarget);
           d.is_managed = true;
           renderDesktopProjects(items);
         };
@@ -889,6 +973,8 @@
       allowed_roots: $("cfg-roots").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
       auto_start: $("cfg-autostart").checked,
       keep_awake: $("cfg-keepawake").checked,
+      gaming_mode_auto: $("cfg-gaming-auto").checked,
+      gaming_mode_manual: $("cfg-gaming-manual").checked,
       language: curLang,
     };
   }
@@ -912,24 +998,25 @@
     const notesEl = $("upd-notes");
 
     if (ev.status === "checking") {
-      checkBtn.disabled = true;
+      setButtonLoading(checkBtn, true, tr.checking);
       pill.className = "pill idle";
       pill.textContent = tr.checking;
       msg.textContent = ev.message || tr.checking;
     } else if (ev.status === "downloading" || ev.status === "installing") {
       checkBtn.disabled = true;
-      applyBtn.disabled = true;
+      setButtonLoading(applyBtn, true, ev.status === "downloading" ? tr.downloading : tr.installing);
       pill.className = "pill warn";
       pill.textContent = ev.status === "downloading" ? tr.downloading : tr.installing;
       msg.textContent = ev.message || "";
     } else if (ev.status === "error") {
-      checkBtn.disabled = false;
-      applyBtn.disabled = false;
+      setButtonLoading(checkBtn, false);
+      setButtonLoading(applyBtn, false);
       pill.className = "pill fail";
       pill.textContent = tr.updErr;
       msg.textContent = ev.error || tr.updErr;
     } else if (ev.status === "checked" && ev.result) {
-      checkBtn.disabled = false;
+      setButtonLoading(checkBtn, false);
+      setButtonLoading(applyBtn, false);
       const r = ev.result;
       $("upd-cur-ver").textContent = "v" + (r.current_version || "-");
       latestEl.textContent = "v" + (r.latest_version || "-");
@@ -967,7 +1054,26 @@
   $("qr-tab-ts").onclick = () => { activeQrMode = "ts"; renderActiveQr(); };
 
   window.__onRustEvent = (ev) => {
+    if (ev.type === "action_status") {
+      if (ev.status === "done" || ev.status === "error") {
+        const btn = activeActionButtons.get(ev.action);
+        if (btn) {
+          setButtonLoading(btn, false);
+          activeActionButtons.delete(ev.action);
+        }
+        if (ev.action === "init") {
+          const initBanner = $("init-loading-banner");
+          if (initBanner) initBanner.style.display = "none";
+        }
+        if (ev.message) {
+          showToast(ev.message, ev.status === "error" ? "err" : "ok");
+        }
+      }
+      return;
+    }
     if (ev.type === "state") {
+      const initBanner = $("init-loading-banner");
+      if (initBanner) initBanner.style.display = "none";
       lastState = ev;
       if (ev.config && ev.config.language) {
         curLang = ev.config.language === "en" ? "en" : "vi";
@@ -991,6 +1097,8 @@
         $("cfg-roots").value = (ev.config.allowed_roots || []).join("\n");
         $("cfg-autostart").checked = !!ev.config.auto_start;
         $("cfg-keepawake").checked = !!ev.config.keep_awake;
+        $("cfg-gaming-auto").checked = ev.config.gaming_mode_auto !== false;
+        $("cfg-gaming-manual").checked = !!ev.config.gaming_mode_manual;
       }
       if (ev.checks) renderChecks(ev.checks);
       if (ev.tests) renderTests(ev.tests);
@@ -1012,16 +1120,15 @@
     } else if (ev.type === "setup_step" && ev.step) {
       setupBusy = true;
       stepStates[ev.step.step_id] = ev.step;
-      $("btn-one-click-setup").disabled = true;
-      $("btn-one-click-setup").textContent = t().btnSettingUp;
+      setButtonLoading($("btn-one-click-setup"), true, t().btnSettingUp);
       $("setup-log-details").style.display = "block";
       renderSetupSteps();
     } else if (ev.type === "setup_finished") {
       setupBusy = false;
-      $("btn-one-click-setup").disabled = false;
+      setButtonLoading($("btn-one-click-setup"), false);
       $("btn-one-click-setup").textContent = t().btnOneClick;
     } else if (ev.type === "login_finished") {
-      $("btn-agy-login").disabled = false;
+      setButtonLoading($("btn-agy-login"), false);
     } else if (ev.type === "update_status") {
       renderUpdateStatus(ev);
     } else if (ev.type === "folder_picked" && ev.path) {
@@ -1067,29 +1174,24 @@
   $("btn-one-click-setup").onclick = () => {
     if (setupBusy) return;
     setupBusy = true;
-    $("btn-one-click-setup").disabled = true;
-    $("btn-one-click-setup").textContent = t().btnSettingUp;
     stepStates = {};
     $("install-log").textContent = "";
     renderSetupSteps();
-    send("one_click_setup", readConfigForm());
+    send("one_click_setup", readConfigForm(), $("btn-one-click-setup"), t().btnSettingUp);
   };
   $("btn-rerun-setup").onclick = () => {
     if (setupBusy) return;
     activatePage("home");
     setupBusy = true;
-    $("btn-one-click-setup").disabled = true;
-    $("btn-one-click-setup").textContent = t().btnSettingUp;
     stepStates = {};
     $("install-log").textContent = "";
     renderSetupSteps();
-    send("one_click_setup", readConfigForm());
+    send("one_click_setup", readConfigForm(), $("btn-one-click-setup"), t().btnSettingUp);
   };
   $("btn-agy-login").onclick = () => {
-    $("btn-agy-login").disabled = true;
-    send("agy_login");
+    send("agy_login", {}, $("btn-agy-login"));
   };
-  $("btn-recheck-login").onclick = () => send("init");
+  $("btn-recheck-login").onclick = () => send("init", {}, $("btn-recheck-login"));
   $("btn-copy-pin").onclick = () => {
     const pin = $("pair-pin-val").textContent.trim();
     if (pin && pin !== "-") {
@@ -1099,23 +1201,28 @@
     }
   };
 
-  $("btn-check-update").onclick = () => send("check_update");
-  $("btn-apply-update").onclick = () => send("apply_update");
+  $("btn-check-update").onclick = () => send("check_update", {}, $("btn-check-update"));
+  $("btn-apply-update").onclick = () => send("apply_update", {}, $("btn-apply-update"));
   $("btn-open-releases").onclick = () => send("open_release_url", { url: currentReleaseUrl });
-  $("btn-run-checks").onclick = () => send("run_checks");
-  $("btn-save-install").onclick = () => send("install_all", readConfigForm());
-  $("btn-uninstall").onclick = () => send("uninstall");
-  $("btn-run-tests").onclick = () => send("run_tests", readConfigForm());
-  $("btn-export-report").onclick = () => send("export_report");
-  $("btn-start-agent").onclick = () => send("restart_agent");
-  $("btn-min-tray").onclick = () => send("minimize_to_tray");
-  $("btn-browse-proj").onclick = () => send("browse_folder");
-  $("btn-discover-desktop").onclick = () => send("discover_desktop_projects");
+  $("btn-run-checks").onclick = () => send("run_checks", {}, $("btn-run-checks"));
+  $("btn-save-install").onclick = () => send("install_all", readConfigForm(), $("btn-save-install"));
+  $("btn-uninstall").onclick = () => send("uninstall", {}, $("btn-uninstall"));
+  $("btn-run-tests").onclick = () => send("run_tests", readConfigForm(), $("btn-run-tests"));
+  $("btn-export-report").onclick = () => send("export_report", {}, $("btn-export-report"));
+  $("btn-start-agent").onclick = () => send("restart_agent", {}, $("btn-start-agent"));
+  $("btn-min-tray").onclick = () => send("minimize_to_tray", {}, $("btn-min-tray"));
+  $("btn-browse-proj").onclick = () => send(
+    "browse_folder",
+    {},
+    $("btn-browse-proj"),
+    curLang === "en" ? "Opening Windows dialog..." : "Đang mở hộp thoại Windows..."
+  );
+  $("btn-discover-desktop").onclick = () => send("discover_desktop_projects", {}, $("btn-discover-desktop"));
   $("btn-add-proj").onclick = () => {
     const p = $("new-proj-path").value.trim();
     const n = $("new-proj-name").value.trim();
     if (!p) return;
-    send("add_project", { path: p, name: n || null, source: "custom" });
+    send("add_project", { path: p, name: n || null, source: "custom" }, $("btn-add-proj"));
     $("new-proj-path").value = "";
     $("new-proj-name").value = "";
   };

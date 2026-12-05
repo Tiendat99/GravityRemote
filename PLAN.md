@@ -1,10 +1,10 @@
 # KẾ HOẠCH TỐI ƯU & MỞ RỘNG DỰ ÁN: **REMOTE-ANTIGRAVITY (GRAVITY REMOTE v2)**
 
-> **Trạng thái hiện tại (v1.2.0 — đã triển khai và kiểm chứng đầy đủ):**
-> - **Repository chính thức (`Tiendat99/GravityRemote`):** Toàn bộ kế hoạch tối ưu Sprint 1–4 đã hoàn thành, bổ sung CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), bộ kiểm thử đơn vị + tích hợp tự động và cơ chế phát hành OTA qua GitHub Releases.
-> - **PC (`pcSetup/` — Rust Workspace):** 3 crates `crates/core` (bao gồm `i18n.rs`, `updater.rs`, `config.rs` hot-reload & Desktop sync), `crates/agent` (Axum HTTP/WS, ReplayBuffer, mDNS, Git Stage/Commit/Pull/Push, File Explorer, Tray) và `crates/setup` (WebView2 Dashboard song ngữ VI/EN 3 trang + nâng cấp in-place an toàn).
-> - **Mobile (`mobileSetup/` — Native Kotlin + Jetpack Compose):** Ứng dụng `Gravity Remote` (`com.gravity.remote`) hỗ trợ song ngữ **VI/EN**, 5 màn hình chính + `QuickSwitcherSheet` + `ProjectManagerSheet`, khám phá LAN/mDNS/QR/Tailscale + Wake-on-LAN, đính kèm ảnh/giọng nói/tệp `@file`, `ForegroundService` duyệt lệnh từ thông báo và mã hóa token bằng Android Keystore.
-> - *(Nội dung bên dưới lưu giữ phân tích kiến trúc & lộ trình tối ưu gốc làm tài liệu tham chiếu kỹ thuật).*
+> **Trạng thái hiện tại (v1.4.0 — đã triển khai và kiểm chứng đầy đủ toàn bộ Giai đoạn 1–5 / Sprint 1–9):**
+> - **Repository chính thức (`Tiendat99/GravityRemote`):** Toàn bộ Sprint 1–9 đã hoàn thành, bổ sung CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), bộ kiểm thử đơn vị + tích hợp tự động (`cargo test --workspace`: 33/33 đạt; `gradlew testDebugUnitTest`: 36/36 đạt) và cơ chế phát hành OTA qua GitHub Releases.
+> - **PC (`pcSetup/` — Rust Workspace):** 3 crates `crates/core` (`i18n.rs`, `updater.rs`, `config.rs`, `win.rs` với Job Object + Named Mutex + `SHQueryUserNotificationState`, `network.rs` Win32 native IP/MAC), `crates/agent` (Axum HTTP/WS, ReplayBuffer, mDNS native, Win32 FileWatcher `watcher.rs`, `/ws/events` SyncClock + `sync_hello`, `/ws/projects/{id}/tasks/stream` ANSI + `Ctrl+C`, `/api/media`, Git Stage/Commit/Pull/Push/Branches/SuggestCommit, Idle ACP Reaper + Game Mode, Tray) và `crates/setup` (WebView2 Dashboard song ngữ VI/EN 3 trang + Loading Spinner/Toast + nâng cấp in-place an toàn).
+> - **Mobile (`mobileSetup/` — Native Kotlin + Jetpack Compose):** Ứng dụng `Gravity Remote` (`com.gravity.remote`) hỗ trợ song ngữ **VI/EN**, Rich Chat Engine (GFM tables, callouts, task lists, `https://` & `file:///` Code Viewer highlight dòng, ảnh inline + Lightbox, Interactive Choice & dynamic Approval, Quick Reply chips, In-Chat Search, Copy Plain/MD, Edit & Resend, Export `.md`, thống kê Turn), Nav Bar thông minh (`HistoryDrawer.kt` Expand/Collapse + 3 chế độ lọc), ghi nhớ trọn vẹn `WorkspaceSessionState` + Deep-Link thông báo, Terminal tác vụ stream ANSI + `Ctrl+C`, Khóa Sinh trắc học (`BiometricLockHelper`), và Home Screen Widget (`GravityStatusWidgetProvider`).
+> - *(Mục 1–7 bên dưới lưu giữ phân tích kiến trúc & lộ trình v1.0–v1.4 làm tài liệu tham chiếu kỹ thuật).*
 
 ---
 
@@ -196,3 +196,331 @@ Qua đối chiếu trực tiếp mã nguồn `pcSetup/` và `mobileSetup/`, các
   - `NsdHelper`: Tuần tự hóa `nsd.resolveService` bằng queue an toàn, tránh drop sự kiện `FAILURE_ALREADY_ACTIVE`.
   - `WorkspaceScreen` & `MarkdownCodeView`: Cô lập trạng thái nhập liệu vào `WorkspaceComposer`, bật `shouldAutoScroll` thông minh (không giằng cuộn khi người dùng đọc tin cũ) + nút `"Xuống cuối"`, tắt `SelectionContainer` trong lúc `isStreaming = true` và `key()` theo segment.
   - `PcFleetScreen`, `DiffScreen`, `SetupScreen`: Chỉ chạy `rememberInfiniteTransition` khi `scanState.isScanning`, pre-classify `DiffLine` kèm `key` ổn định trong `LazyColumn`, và debounce `Slider` xuống `onValueChangeFinished`.
+
+---
+
+## 7. Giai đoạn 5 — Kế hoạch Cải thiện Toàn diện (v1.4.0+ Roadmap)
+
+> **Trạng thái:** Đã triển khai hoàn tất toàn bộ 5 Sprint (Sprint 5–9) trên PC (`pcSetup/`) và Android (`mobileSetup/`) + Fallback Web UI. Kiểm thử tự động đạt 100% (`cargo test --workspace`: 33/33 đạt; `gradlew testDebugUnitTest`: 36/36 đạt). Còn lại bước kiểm thử thực tế trên thiết bị thật (game fullscreen DirectX & chuyển mạng Wi-Fi/4G trên điện thoại).
+
+### 7.1. Chẩn đoán Nguyên nhân Gốc rễ (Evidence-Based Audit)
+
+| Vấn đề người dùng gặp phải | Nguyên nhân gốc rễ xác định trực tiếp trong mã nguồn | Mức độ |
+| :--- | :--- | :--- |
+| **Chat thiếu định dạng** (ảnh, hyperlink, option lựa chọn, bảng, v.v.) | 1. `MarkdownCodeView.kt` chỉ tách ` ``` ` code block + prose cơ bản (`#`, `>`, `-`, `**bold**`, `` `code` ``), **chưa parse** `[label](url)` / `file:///` (hiển thị thô `[CHANGELOG.md](file:///...)`), chưa có GFM Table, chưa có ảnh `![alt](src)`, italic, strikethrough, ordered/task list, callout `[!NOTE]`.<br/>2. `session_manager.rs` (`collect_history_update`, `translate_session_update`) chỉ đọc `content.text`, **bỏ rơi hoàn toàn** ACP content blocks kiểu `image`, `resource_link`, `embedded_resource`, cũng như `locations`, `diff`, `rawOutput` của `tool_call_update`.<br/>3. `ApprovalBannerCard.kt` **hardcode 3 nút cố định** (`allow_once`, `allow_always`, `deny`), bỏ qua mảng `approval.options` động; chưa có thẻ lựa chọn tương tác cho `ask_question` / multiple-choice.<br/>4. `UserMessage` chỉ hiện dòng chữ `"Ảnh đính kèm"` thay vì thumbnail ảnh thực.<br/>5. `web_ui/app.js` gán thẳng `textContent +=`, hoàn toàn không render Markdown. | **P0** |
+| **App PC & Android thiếu Loading Spinner (cảm giác bị đơ)** | 1. **PC Setup UI (`setup_ui/index.html` + `gui.rs`)**: Không có CSS spinner; toàn bộ nút IPC (`Lưu & Áp dụng`, `Khởi động lại dịch vụ`, `Kiểm tra lại`, `Đồng bộ từ Antigravity`, `Thêm/Đổi tên/Gỡ dự án`, `Quét chẩn đoán`, `Chạy kiểm thử`, `Xuất báo cáo`, `Gỡ cài đặt`, `Chọn thư mục`) không khóa nút / không xoay spinner trong lúc chờ Rust xử lý 3–15s; màn hình khởi động (`send("init")`) gọi đồng bộ `agy` + PowerShell mà không có skeleton/loader.<br/>2. **Android (`mobileSetup/`)**: `PcRuntimeState.isLoading` đã có trong model nhưng **chưa hiển thị ở bất kỳ UI nào**; mở hội thoại (`openConversation`), tạo phiên mới (`createSession`), đổi Model/Mode (`SessionControlSheet`), nút Sync trong `HistoryDrawer`, các nút Git (`Stage`/`Commit`/`Pull`/`Push`) & mở tệp trong `DiffScreen`, làm mới Quota/Models & đóng phiên trong `QuotaSessionsScreen`, quét Desktop Workspace / ghim / nhập / xóa dự án trong `ProjectManagerSheet`, Wake-on-LAN / xóa thiết bị / ghép đôi QR trong `PcFleetScreen` đều thiếu `CircularProgressIndicator` và thiếu trạng thái disabled chống bấm đúp. | **P0** |
+| **PC vẫn mở cửa sổ / giật lag khi đang chơi game mà mở app Android** | 1. **`mdns.rs` chạy PowerShell ngầm mỗi 30 giây 24/7**: `discover_lan_ipv4s()` gọi `network::inspect_network()` -> spawn `powershell.exe` chạy 5 lệnh WMI/CIM (`Get-NetIPAddress`, `Get-NetFirewallRule`, `Get-NetAdapter`...) định kỳ 30s một lần!<br/>2. **Cơn bão tiến trình khi Android vừa mở (`MultiPcCoordinator.refreshPcWorkspace`)**: Gọi song song `/api/projects` (spawn `2×N` tiến trình `git.exe` tuần tự), `/api/models` (spawn `agy models`), `/api/usage` (spawn `agy --print /usage` khởi động **cả phiên agent + toàn bộ MCP/hooks** thay vì dùng `agy usage --json`), và `/api/conversations` (spawn **2 tiến trình `agy.exe acp --stdio` song song** mỗi khi hết cache 15s!).<br/>3. **Mỗi `agy.exe acp --stdio` kéo theo cả cụm tiến trình con + `conhost.exe`**: Kiểm tra thực tế `Win32_Process` ghi nhận **4 tiến trình `agy.exe`** cùng tồn tại dưới `GravityRemoteAgent.exe`, mỗi tiến trình lại mở `conhost.exe`, `cadcraft-cli.exe mcp`, `node.exe` (`agy-fast`), và PowerShell `SessionStart` hook — các tiến trình con này **không kế thừa `CREATE_NO_WINDOW`**, gây chớp cửa sổ console/mất focus game fullscreen (DirectX) và ăn CPU/RAM.<br/>4. **Không có Idle Session Reaper & Game Mode**: `SessionManager` giữ phiên `agy.exe` sống mãi mãi không tự ngủ khi nhàn rỗi; chưa phát hiện trạng thái game toàn màn hình (`SHQueryUserNotificationState`). | **P0** |
+| **Nav Bar bên trái (`HistoryDrawer.kt`) thiếu tổ chức & bộ lọc nhanh** | 1. Hiện `HistoryDrawer.kt` trải phẳng toàn bộ hội thoại dưới mỗi nhóm Project mà **không thể thu gọn/mở rộng (Expand/Collapse)** từng Project, khiến danh sách dài khó cuộn khi có nhiều dự án.<br/>2. Chưa có chế độ lọc nhanh **Chỉ hiển thị phiên đang chạy (`Đang chạy`)** hay sắp xếp phẳng **Theo lần tương tác cuối (`Gần đây`)**.<br/>3. Chưa có nút tạo chat nhanh trực tiếp trong từng Project và nút xóa hội thoại thực thi ngay lập tức không có Undo/xác nhận an toàn. | **P0** |
+| **Đồng bộ PC <-> Android chưa hoàn toàn tự động (vẫn phải bấm Sync thủ công)** | 1. Kênh `/ws/events` hiện chỉ đẩy một số sự kiện phiên ACP (`approval_required`, `turn_complete`, `session_state`, `projects_updated`), **không đẩy** thay đổi khi Antigravity Desktop/CLI trên PC tạo/cập nhật/đổi tên hội thoại mới, khi PC Setup GUI sửa `config.json` (chỉ kiểm tra `config_mtime` thụ động khi có HTTP call), khi trạng thái Git/Diff thay đổi, hay khi phiên bị đóng từ thiết bị khác.<br/>2. **Lỗi dead-code ở `MultiPcCoordinator.kt:1366`:** Chỉ xử lý `ev is WsEvent.PcEventEnvelope` nên sự kiện top-level `WsEvent.ProjectsUpdated` bị nuốt mất hoàn toàn; ngoài ra `ensurePcEventsSocketConnected()` (`:1352`) return sớm nếu đã có key `pcId` mà **không tạo lại socket khi `baseUrl` đổi** (LAN <-> Tailscale/DHCP IP mới).<br/>3. Khi Android quay lại foreground (`ON_RESUME`) hoặc đổi mạng, chưa có cơ chế `sync_hello` (version cursor) để tự bắt kịp delta. | **P0** |
+| **Android quên PC / Project / Conversation / Model cuối khi tắt mở lại app** | 1. **Race condition trong `MultiPcCoordinator.init` (`:197-218`):** `profilesFlow` và `activePcIdFlow` collect trên 2 coroutine tách rời; nếu `activePcIdFlow` phát trước khi `_pcStates` được nạp -> `containsKey(savedActive)` trả `false` và rớt mất, sau đó `profilesFlow` ép `_activePcId = profiles.firstOrNull()?.id` (luôn quay về PC đầu tiên!).<br/>2. `openConversation`, `selectProject`, `selectSession`, `createSession` **không lưu** `activePcId` xuống DataStore (chỉ duy nhất `selectPc` gọi `setActivePcId`).<br/>3. `lastSessionByScope` (`:173`) chỉ nằm trong RAM (`ConcurrentHashMap`), mất sạch khi tắt app -> mở lại luôn rơi vào màn hình New Chat trống thay vì cuộc trò chuyện cuối; `activeProjectId` & `model`/`mode` cuối chưa được khôi phục tức thì từ storage trước khi mạng phản hồi. | **P0** |
+| **Bấm vào thông báo chỉ mở app, không nhảy đúng PC & Conversation** | 1. **`ApprovalNotifier.notifyTurnComplete()` (`:157-177`)** không nhận `pcId`/`sessionId`/`projectId` và **không gọi `.setContentIntent(...)`**, lại dùng hash `(pcName + projectName)` gây đè thông báo giữa các hội thoại cùng project.<br/>2. **`MainActivity.handleNotificationIntent()` (`:171-175`):** Không chuyển `currentView = SecondaryView.CHAT` và không đóng `drawerOpen`/`projectManagerPcId` khi đang ở màn hình phụ.<br/>3. **Lỗi Cold-Start Deep-Link:** Khi app bị tắt rồi mới bấm thông báo, `onCreate()` gọi `selectSession()` trước khi `profilesFlow`/`pcStates` kịp nạp -> `st` và `summary` đều `null` nên bị bỏ qua, sau đó `profilesFlow` ghi đè về PC #1!<br/>4. Nếu phiên đến từ `/ws/events` chưa nằm trong `sessionStates`, `selectSession()` không fallback sang `openConversation()`; xoay màn hình có thể kích hoạt lại `intent` cũ; nút duyệt nhanh trên thông báo (`ApprovalActionReceiver`) thất bại im lặng nếu WS đang ngắt. | **P0** |
+
+---
+
+### 7.2. Trụ cột 1 (P0) — Nâng cấp Toàn diện Bộ Hiển thị Chat Giàu Định dạng (Rich Chat Engine)
+
+#### A. Lớp Protocol & Backend PC (`pcSetup/crates/agent/src/session_manager.rs`, `server.rs`)
+1. **Bảo toàn đầy đủ ACP Content Blocks (chuẩn `agentclientprotocol`):**
+   - Mở rộng `collect_history_update` và `translate_session_update` để xử lý mảng/đối tượng `content` theo trường `type`:
+     - `"text"` -> `text_delta` / `thought_delta` / `user_message`.
+     - `"image"` (`data` base64, `mimeType`, `uri`) -> lưu file tạm vào `attachments/<session_id>/` (tránh phình JSONL/WS frame nhiều MB) và phát sự kiện `media_block` kèm `media_id`, `url: "/api/sessions/{id}/media/{media_id}"`, `mime_type`, `alt`, `width`/`height` (giữ `thumbnail_base64` nhỏ <= 24 KB nếu cần preview tức thì).
+     - `"resource_link"` / `"resource"` -> phát sự kiện `resource_card` (`uri`, `name`, `mime_type`, `preview_text`).
+   - Lưu kèm `attachments` (danh sách `media_id` + `filename`) trong sự kiện `user_message` để ảnh người dùng gửi lên hiển thị được **thumbnail thật** cả lúc mới gửi lẫn khi tải lại lịch sử.
+2. **Endpoint phục vụ ảnh & tệp an toàn (`GET /api/media` & `GET /api/sessions/{id}/media/{media_id}`):**
+   - Cho phép Mobile tải ảnh nhúng trong Markdown dạng `![alt](file:///...)` hoặc đường dẫn tuyệt đối nằm trong `allowed_roots`, `attachments_dir`, hoặc `~/.gemini/antigravity*/brain/<conv_id>/` (artifact ảnh do AI chụp/tạo).
+   - Bảo mật nghiêm ngặt: xác thực Bearer token, canonicalize đường dẫn, chặn path traversal/symlink escape, whitelist MIME ảnh (`image/png`, `image/jpeg`, `image/webp`, `image/gif`), giới hạn kích thước tối đa (10 MB) và hỗ trợ query `?max_width=1080` (hoặc nén nhẹ) để tiết kiệm băng thông 4G/Tailscale.
+3. **Mở rộng `tool_call` / `tool_call_update` & Tùy chọn tương tác (`ask_question` / `request_permission`):**
+   - Bổ sung các trường `kind` (`read`, `edit`, `execute`, `search`, `think`), `locations` (đường dẫn file + dòng), `diff` (`oldText`/`newText`), và `output_preview` vào sự kiện WS `tool_call`.
+   - Khi nhận `session/request_permission`, truyền nguyên vẹn danh sách `options` (`optionId`, `name`, `kind`, `description`) sang Mobile; cập nhật `map_decision_to_acp_outcome()` ưu tiên khớp trực tiếp `optionId` trước khi fallback theo `kind`.
+   - Hỗ trợ nhận diện `tool_call` dạng `update_steps` (trích xuất danh sách `steps` để phát sự kiện `plan_updated`) và `ask_question` / interactive choice request (phát sự kiện `choice_prompt` với câu hỏi, chế độ `single`/`multi`, danh sách lựa chọn, cho phép trả lời tự do).
+
+#### B. Lớp Render Chat trên Android (`mobileSetup/`)
+1. **Kiến trúc Markdown Renderer thế hệ mới (`MarkdownCodeView.kt` + `RichChatComponents.kt`):**
+   - **Đánh giá 2 phương án kỹ thuật:**
+     - *Phương án khuyến nghị:* Tích hợp **`com.mikepenz:multiplatform-markdown-renderer-m3`** (thuần Jetpack Compose, parser GFM chuẩn AST bằng `jetbrains/markdown`, hỗ trợ `rememberMarkdownState` parse bất đồng bộ trên background thread chống jank khi streaming, cho phép ghi đè từng `MarkdownComponents` cho Table, CodeBlock, Image, Link) + **`io.coil-kt.coil3:coil-compose`** (tải ảnh bất đồng bộ kèm `OkHttp` Bearer token + disk/memory cache).
+     - *Phương án dự phòng (zero extra dependency nếu muốn APK siêu nhẹ):* Nâng cấp bộ tách block nội bộ `MarkdownBlock` gồm `Heading`, `Paragraph`, `CodeBlock`, `TableBlock`, `ImageBlock`, `CalloutBlock`, `BulletList`, `OrderedList`, `TaskList`, `Divider`, `QuoteBlock`.
+   - **Chi tiết từng định dạng bắt buộc hỗ trợ:**
+     - **Hyperlink (`[text](url)`, bare `https://...`, và `file:///...`):**
+       - Sử dụng `LinkAnnotation.Clickable` (Compose BOM `2024.12.01`) có gạch chân/màu `palette.accent` rõ ràng, hỗ trợ chạm ngay cả khi bật `SelectionContainer`.
+       - Liên kết `https://` / `http://`: mở bằng Android Custom Tabs / trình duyệt mặc định (có kiểm tra scheme an toàn, chặn `javascript:`).
+       - Liên kết `file:///D:/...#L10-L20` hoặc tên tệp trong project: nhận diện đường dẫn thuộc workspace hiện tại -> mở trực tiếp **In-App Code & File Preview Sheet** (có đánh số dòng, highlight đúng dải dòng `#L10-L20`, nút "Hỏi AI về tệp này", nút "Sao chép đường dẫn"); nếu là tệp ảnh thì mở **Image Lightbox**!
+     - **Hình ảnh (`![alt](src)` + ACP `image` block + ảnh User gửi):**
+       - Hiển thị ảnh bo góc trong bong bóng chat với placeholder shimmer khi đang tải, badge lỗi + nút "Thử lại" nếu mất mạng.
+       - Chạm vào ảnh mở **Fullscreen Pinch-to-Zoom Lightbox** (phóng to/thu nhỏ, hiển thị caption/alt, nút Lưu về thư viện & Chia sẻ).
+       - Bong bóng `UserMessage`: hiển thị hàng thumbnail ngang các ảnh người dùng đã đính kèm (từ cache local hoặc `/api/sessions/{id}/media/...`).
+     - **Bảng dữ liệu (GFM Tables `| Col A | Col B |`):**
+       - Component `MarkdownTableView`: cuộn ngang mượt mà với thanh chỉ báo cuộn khi bảng rộng hơn màn hình điện thoại; hàng tiêu đề có nền nổi bật (`panelElevated`), hỗ trợ căn lề trái/giữa/phải (`:---`, `:---:`, `---:`), đường viền rõ trên cả Light & Dark mode, render đầy đủ inline markdown bên trong ô (bold, inline code, link), kèm nút **"Mở rộng toàn màn hình"** và **"Chép bảng (CSV/MD)"**.
+     - **Option lựa chọn tương tác (`InteractiveChoiceCard` & `ApprovalBannerCard` động):**
+       - **`ApprovalBannerCard.kt`:** Thay thế 3 nút cứng bằng danh sách nút/chip sinh động từ `approval.options` (giữ fallback 3 nút mặc định khi `options` rỗng), gắn màu semantic theo `kind` (`allow*` xanh/accent, `reject*` đỏ, custom trung tính) và gửi đúng `optionId`.
+       - **`InteractiveChoiceCard`:** Khi AI gọi `ask_question` hoặc gửi danh sách lựa chọn cấu trúc, hiển thị thẻ câu hỏi với nút chọn dạng pill/card (hỗ trợ chọn 1 hoặc chọn nhiều + ô `"Nhập lựa chọn khác..."` + nút `"Gửi lựa chọn"`), sau khi gửi chuyển sang trạng thái đã chọn (hiển thị dấu tích xanh, khóa sửa tránh gửi trùng).
+       - **Quick Reply Suggestion Chips:** Khi câu trả lời cuối của AI kết thúc bằng câu hỏi xác nhận hoặc danh sách lựa chọn đánh số ngắn (ví dụ `1. ... / 2. ...` hoặc `Có / Không`), hiển thị tùy chọn các chip gợi ý chạm 1 lần phía trên ô nhập liệu (có thể tắt trong Cài đặt).
+     - **Các định dạng bổ sung ("vv"):**
+       - Callout/Alert chuẩn GitHub (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) với thanh viền màu semantic + icon tương ứng.
+       - Task List (`- [ ]` / `- [x]`), Ordered List (`1.`, `2.`), Nested Lists, Horizontal Rule (`---`), Strikethrough (`~~...~~`), Italic (`*...*`), Bold+Italic (`***...***`).
+       - **Code Block nâng cao:** Nút chuyển đổi *Xuống dòng (Wrap)* / *Cuộn ngang*, nút *Mở toàn màn hình*, nút *Sao chép* đổi icon sang dấu `✓` trong 1.5s, và tô màu cú pháp nhẹ (keyword/string/comment) cho các ngôn ngữ phổ biến (Kotlin, Rust, TypeScript, Python, JSON, Bash, SQL).
+       - **Live Plan / Checklist Card (`update_steps`):** Thẻ thu gọn ghim ở đầu luồng chat hiển thị tiến độ bước (`3/5 bước`, step đang chạy có spinner xoay, chạm để bung toàn bộ danh sách).
+       - **Inline Tool Locations & Diff Preview:** Trong `ActivityDetailsSheet`, hiển thị chip tệp có thể chạm mở File Viewer và diff màu xanh/đỏ ngay trên từng bước `edit`.
+2. **Đồng bộ Fallback Web UI (`pcSetup/assets/web_ui/app.js`, `style.css`):**
+   - Nâng cấp `text_delta` từ `textContent +=` sang bộ render Markdown an toàn (escape HTML trước, hỗ trợ heading, bold/italic/code, code block có nút Copy, bảng GFM có wrapper `overflow-x: auto`, hyperlink `https://` & badge tệp `file:///`, hình ảnh `<img>`, và nút duyệt lệnh động theo `ev.options`).
+
+---
+
+### 7.3. Trụ cột 2 (P0) — Hệ thống Loading Spinner & Trạng thái Đang xử lý (PC + Android)
+
+#### A. Nguyên tắc Thiết kế UX Đồng nhất
+- **Quy tắc 100ms:** Mọi hành động gọi mạng, gọi IPC hoặc chạy lệnh hệ thống đều phải phản hồi thị giác ngay lập tức (`< 100ms`): hiện **spinner xoay**, khóa nút chống bấm đúp (idempotent), và hiển thị trạng thái hoàn tất hoặc lỗi rõ ràng.
+- **Không bao giờ để màn hình trống câm:** Mọi màn hình tải dữ liệu đều dùng Skeleton / Shimmer hoặc `CircularProgressIndicator` kèm nhãn mô tả cụ thể (VD: *"Đang tải lịch sử hội thoại..."*, *"Đang đồng bộ danh sách dự án..."*).
+
+#### B. PC Setup Dashboard & Web UI (`pcSetup/assets/setup_ui/index.html`, `crates/setup/src/gui.rs`, `assets/web_ui/`)
+1. **Hệ thống CSS Spinner & IPC Action Tracking (`gui.rs` + `setup_ui/index.html`):**
+   - Thêm component `.gr-spinner` (`14px` cho nút, `20px` cho thẻ) + lớp `.btn.is-loading` tự động disable và chèn spinner cạnh nhãn nút.
+   - Bổ sung giao thức phản hồi IPC `{ "type": "action_status", "action": "...", "status": "running" | "done" | "error", "message": "..." }` từ `gui.rs` để UI biết chính xác thời điểm tác vụ kết thúc (kể cả khi lỗi).
+   - **Phủ đầy đủ mọi nút/hành động trên PC Setup:**
+     - Khởi động trang (`init`): hiển thị thanh tiến độ/spinner *"Đang kiểm tra trạng thái hệ thống..."* thay vì đứng yên với chữ `"Đang kiểm tra..."` tĩnh.
+     - Trang 1: `Thiết lập tự động` (spinner ở nút + spinner xoay tại bước `running` thay cho chấm tĩnh), `Đăng nhập Google` (spinner chờ trình duyệt), `Kiểm tra lại`, `Khởi động lại dịch vụ`, `Thu nhỏ xuống khay hệ thống`.
+     - Trang 2 (Dự án): `Đồng bộ từ Antigravity` (spinner + disable vì quét ACP mất vài giây), `Chọn thư mục` (spinner trạng thái *"Đang mở hộp thoại Windows..."*), `Thêm`, `Lưu` (đổi tên), `Gỡ`, `+ Nhập` (theo từng hàng dự án).
+     - Trang 3 (Cài đặt): `Lưu & Áp dụng`, `Kiểm tra cập nhật`, `Tải & Cài đặt`, `Quét chẩn đoán hệ thống`, `Chạy bộ kiểm thử`, `Xuất báo cáo JSON`, `Gỡ cài đặt`.
+   - Thêm **Toast notification** gọn ở góc dưới phải PC Setup khi hoàn tất lưu/cài đặt/đồng bộ/lỗi.
+2. **Fallback Web UI (`pcSetup/assets/web_ui/`):**
+   - Bổ sung spinner trên nút `Kết nối (PIN)`, mục hội thoại đang mở trong drawer, nút gửi khi đang tạo phiên mới, tab `Thay đổi (Diff)` và `Hạn mức (Usage)`, và select Model/Mode khi gọi `PATCH /api/sessions/{id}`.
+
+#### C. Ứng dụng Android (`mobileSetup/`)
+1. **Thành phần dùng chung trong `GravityComponents.kt`:**
+   - Nâng cấp `GravityPrimaryButton`, `GravityTonalButton`, `GravityOutlinedButton`, `GravityDangerButton` thêm tham số `loading: Boolean = false` (tự động set `enabled = enabled && !loading` và hiển thị `CircularProgressIndicator(16.dp, strokeWidth = 2.dp)`).
+   - Thêm `GravityIconLoadingButton(loading: Boolean, icon, onClick)` cho các nút icon Refresh / Sync / Delete.
+   - Thêm `InlineLoadingBanner` / `ShimmerPlaceholder` cho danh sách & vùng chat.
+2. **Bản đồ Action Loading State trong `MultiPcCoordinator.kt`:**
+   - Quản lý `StateFlow<Set<String>>` (`busyActions`, ví dụ `"sync_convs:$pcId"`, `"open_conv:$convId"`, `"patch_cfg:$sessionId"`, `"refresh_usage:$pcId"`, `"refresh_models:$pcId"`, `"refresh_desktop_proj:$pcId"`, `"wake:$pcId"`, `"delete_conv:$convId"`, `"close_sess:$sessionId"`, `"pair_qr"`) kết hợp với `SessionLiveState.isHistoryLoading` / `isConnecting` / `isSendingApproval` và `PcRuntimeState.isLoading`.
+3. **Phủ spinner toàn diện trên tất cả màn hình Android:**
+   - **`WorkspaceScreen.kt`:**
+     - Thanh trạng thái kết nối/tải lịch sử ở đầu chat khi `openConversation` đang chờ `POST /open` + `history_replace` (thay vì màn hình trắng).
+     - Hiệu ứng *Đang khởi tạo phiên...* / *Đang chờ phản hồi đầu tiên...* (spinner + 3 chấm nhịp nhẹ) ngay sau khi bấm gửi và trước khi token đầu tiên về.
+     - Spinner ở nút đính kèm ảnh trong lúc nén/mã hóa ảnh từ Camera/Thư viện.
+     - Dialog spinner nhẹ khi đang ghép đôi ngay sau khi quét mã QR.
+   - **`SessionControlSheet.kt`:** Spinner cạnh mục Model / Mode đang áp dụng `PATCH /api/sessions/{id}` (khóa chọn lại cho tới khi PC xác nhận).
+   - **`ApprovalBannerCard.kt`:** Spinner trên nút quyết định vừa bấm + disable các nút khác cho đến khi nhận `approval_resolved`.
+   - **`HistoryDrawer.kt`:**
+     - Xoay mượt icon `Sync` khi đang đồng bộ lịch sử.
+     - Hiển thị spinner nhỏ bên cạnh PC trong Header/Account Switcher khi `pc.isLoading == true`.
+     - Hiển thị spinner thay cho icon thùng rác trên đúng dòng hội thoại đang mở (`openConversation`) hoặc đang xóa (`deleteConversation`).
+   - **`DiffScreen.kt`:**
+     - Thay chữ `"Đang tải diff..."` bằng `CircularProgressIndicator` + nhãn rõ ràng; nút Refresh xoay khi đang tải.
+     - Nâng cấp `SmallGitBtn` hỗ trợ `loading: Boolean` cho `Stage`, `Commit`, `Pull`, `Push` (khóa bấm đúp trong lúc chạy git!).
+     - Spinner khi tải nội dung file trong tab *Tệp* (`fetchProjectFile`).
+   - **`QuotaSessionsScreen.kt`:**
+     - Spinner trên 2 nút Refresh (Quota & Models) và khung skeleton khi chưa có dữ liệu Quota.
+     - Spinner trên nút `Đóng phiên` và `Chat ngay` theo từng item.
+   - **`PcFleetScreen.kt`:**
+     - Hiển thị spinner thật (`CircularProgressIndicator`) trong nút xác nhận của `PairPinDialog`, `ManualPcDialog`, khi quét QR, khi gửi `Wake-on-LAN`, khi tải/thu hồi `Thiết bị đã ghép đôi`, và badge spinner trên `PcDeviceCard` khi `runtime.isLoading == true`.
+   - **`ProjectManagerSheet.kt`:**
+     - Spinner khi đang tải danh sách dự án & quét workspace Antigravity Desktop; spinner trên từng nút `Ghim`, `Xóa`, `+ Nhập`, và trong nút lưu của `AddProjectDialog` / `EditProjectDialog`.
+   - **`SetupScreen.kt`:** Spinner inline bên trong nút `Kiểm tra cập nhật` và nút `Lưu cổng & Quét`.
+
+---
+
+### 7.4. Trụ cột 3 (P0) — Triệt tiêu Mở Cửa sổ & Giật Lag khi Chơi game trên PC (Zero-Impact Background Agent)
+
+#### A. Diệt tận gốc nguồn gây Lag & Chớp Cửa sổ
+1. **Loại bỏ hoàn toàn PowerShell 30 giây/lần trong `mdns.rs` & `network.rs`:**
+   - Thay lời gọi `network::inspect_network()` (spawn `powershell.exe` mỗi 30s!) trong `mdns.rs` và `api_health` bằng **Win32 Native IP Helper API** (`GetAdaptersAddresses` qua `windows-sys` hoặc crate thuần Rust gọn nhẹ `if-addrs`) để lấy danh sách LAN IPv4 + Tailscale IP + MAC Address trực tiếp trong RAM (`< 0.5ms`, **0 subprocess**, **0 PowerShell**, **0 CPU spike**).
+   - Giữ PowerShell chỉ cho các thao tác hiếm khi chạy theo yêu cầu người dùng trong Setup GUI (mở tường lửa UAC, tạo Scheduled Task).
+2. **Cắt bỏ "Cơn bão tiến trình" khi Android vừa mở app (`MultiPcCoordinator.kt`, `server.rs`, `session_manager.rs`, `agy.rs`, `acp.rs`):**
+   - **Thay `agy --print /usage --output-format json` bằng `agy usage --json`:** Tránh khởi chạy cả runtime agent + MCP servers + hooks chỉ để đọc quota; tăng TTL cache usage lên 5 phút và **chỉ gọi lazy khi người dùng mở màn hình Hạn mức** (không gọi sẵn trong `refreshPcWorkspace` mỗi khi mở app Android!).
+   - **Tối ưu `/api/conversations` (hết spawn 2 `agy acp --stdio` mỗi 15 giây):**
+     - Đọc danh sách hội thoại trực tiếp từ kho cục bộ gọn nhẹ (metadata `conversation_summaries.db` / `agy conversations list` + `sessions/*.meta.json` của Gravity Remote) với cache 120s + `in-flight singleflight dedupe` (nhiều request tới cùng lúc chỉ chạy 1 lần, không nhân đôi tiến trình!).
+     - Chỉ dùng `agy acp` khi người dùng **thực sự mở hoặc gửi tin nhắn** vào một hội thoại, hoặc bấm nút *Đồng bộ sâu* (Force Refresh).
+   - **Tối ưu `/api/projects` (0 tiến trình `git.exe` khi mở app):**
+     - Đọc nhánh hiện tại trực tiếp từ file `.git/HEAD` bằng `std::fs::read_to_string` (`< 0.1ms`, 0 subprocess!).
+     - Cache trạng thái `dirty` theo project với TTL 60s (hoặc chỉ kiểm tra `git status` cho project đang active / khi mở màn hình Diff), không chạy `2×N` tiến trình `git.exe` mỗi lần Android mở lên.
+   - **Mobile mở app siêu nhẹ (`MultiPcCoordinator.kt`):**
+     - Khi khởi động app Android và đã có PC đã lưu: ưu tiên **probe trực tiếp PC đã lưu + lắng nghe mDNS thụ động** trước; chỉ chạy quét toàn mạng `/24` (`startLanScan`) khi người dùng mở màn hình *Máy tính & Kết nối* hoặc khi không tìm thấy PC đã lưu nào.
+3. **Cách ly tiến trình con, Ngăn 100% cửa sổ console/focus-steal & Dọn tiến trình mồ côi (`win.rs`, `acp.rs`, `session_manager.rs`):**
+   - **Windows Startup Flags chuẩn tuyệt đối:** Khi spawn mọi tiến trình nền, thiết lập đồng thời `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS` cùng `STARTUPINFOW` có `dwFlags = STARTF_USESHOWWINDOW` và `wShowWindow = SW_HIDE` (để cả tiến trình cha lẫn tiến trình con kế thừa ẩn cửa sổ và không tranh chấp CPU với game!).
+   - **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):** Gắn mỗi `AcpProcess` (và toàn bộ cây con: `agy.exe`, `conhost.exe`, MCP servers, hooks) vào một Job Object riêng — khi đóng phiên hoặc tắt/restart Agent, hệ điều hành đảm bảo **diệt sạch 100% tiến trình con**, không bao giờ để rò rỉ tiến trình zombie.
+   - **Tắt tính năng nặng không cần thiết cho phiên probe ngắn:** Khi buộc phải gọi `agy` chỉ để lấy metadata (`models`, `version`, `usage`), luôn truyền env `AGY_CLI_DISABLE_AUTO_UPDATE=1` + `--disable-telemetry` + cờ hạn chế nạp MCP/plugin nếu CLI hỗ trợ, ngăn tuyệt đối việc kích hoạt `cadcraft-cli.exe` hoặc script hook bên thứ ba khi chỉ liệt kê danh sách.
+   - **Idle ACP Session Reaper & Cap giới hạn:**
+     - Tự động đưa các phiên `agy acp --stdio` không hoạt động quá **10 phút** (cấu hình được, mặc định 10 phút) về trạng thái `dormant` (giải phóng hoàn toàn `agy.exe` + MCP servers khỏi RAM/CPU nhưng vẫn giữ nguyên lịch sử JSONL trên đĩa để mở lại tức thì).
+     - Giới hạn số phiên ACP sống đồng thời tối đa (VD: mặc định `2` phiên theo chính sách LRU — phiên cũ nhất đang `idle` tự ngủ khi mở phiên thứ 3).
+   - **Single-Instance Guard & Zero-GUI Guarantee (`main.rs`, `tray.rs`):**
+     - Dùng Windows Named Mutex (`Local\GravityRemoteAgent_SingleInstance` & `Local\GravityRemoteSetup_SingleInstance`).
+     - Đảm bảo `GravityRemoteAgent.exe` **tuyệt đối không bao giờ** khởi tạo cửa sổ WebView2/Win32 GUI hay kích hoạt `Gravity Remote Setup.exe` tự động khi có kết nối từ Android.
+4. **Chế độ Chơi game / Im lặng Tự động (Gaming / Quiet Mode):**
+   - **Tự nhận diện ứng dụng toàn màn hình DirectX/Game trên Windows:** Gọi Win32 API nhẹ `SHQueryUserNotificationState()` (kiểm tra `QUNS_RUNNING_D3D_FULL_SCREEN` / `QUNS_BUSY`, tốn ~0.05ms, 0 subprocess) kết hợp tùy chọn bật/tắt thủ công **"Chế độ Chơi game (Tiết kiệm CPU/GPU)"** ngay trên menu System Tray & PC Setup Settings.
+   - Khi Game Mode đang kích hoạt:
+     - Trả về dữ liệu cache ngay cho các request đọc thụ động (`/api/health`, `/api/projects`, `/api/conversations`, `/api/models`, `/api/usage`) kèm cờ `"gaming_mode": true` để Mobile hiển thị badge trạng thái nhẹ (VD: *"PC đang ở Chế độ Chơi game — dùng bộ nhớ đệm"*).
+     - Hạ mức ưu tiên tiến trình agent/child xuống `IDLE_PRIORITY_CLASS` / `BELOW_NORMAL_PRIORITY_CLASS` và rút ngắn thời gian tự ngủ phiên ACP nhàn rỗi xuống 3 phút.
+     - Vẫn cho phép người dùng từ Android chủ động gửi prompt nếu cần (chỉ chạy đúng 1 phiên ACP đang chat), nhưng không chạy bất kỳ tác vụ nền thừa nào gây drop FPS.
+
+---
+
+### 7.5. Trụ cột 4 (P0) — Nav Bar Bên Trái Thông minh (Expand/Collapse & Filter) + Đồng bộ Tự động Tức thì PC <-> Android
+
+#### A. Thiết kế lại Nav Bar bên trái (`HistoryDrawer.kt` + `AppSettings` + `web_ui/`)
+1. **Expand / Collapse mượt mà theo từng Project:**
+   - Mỗi nhóm Project hiển thị hàng header rõ nét gồm: mũi tên chevron xoay mượt (`0° -> 90°`), icon thư mục (tô màu `palette.accent` cho project đang active), tên Project, **badge số lượng hội thoại**, **chấm trạng thái xanh/vàng nhấp nháy ngay cả khi đang thu gọn** (nếu bên trong có phiên đang chạy hoặc đang chờ phê duyệt!), và nút `+` nhỏ ở cuối hàng để mở ngay **Cuộc trò chuyện mới đúng trong Project đó**.
+   - Chạm vào header để đóng/mở danh sách hội thoại bằng animation mượt (`AnimatedVisibility` / `animateContentSize`); bổ sung nút nhỏ *"Thu gọn tất cả / Mở rộng tất cả"* khi có nhiều hơn 2 Project.
+   - **Ghi nhớ thông minh:** Lưu `collapsedProjectIds` trong `AppPreferencesRepository` (`AppSettings`); mặc định luôn tự mở sẵn Project đang active và mọi Project đang có phiên `running` hoặc `pendingApproval`.
+2. **Thanh chọn chế độ hiển thị ngay trên Nav Bar (Segmented View Switcher — 3 chế độ gọn đẹp, không rối mắt):**
+   - **`Theo dự án` (`BY_PROJECT`):** Gom nhóm theo Project có **Expand/Collapse**, bên trong mỗi Project sắp xếp theo lần tương tác cuối mới nhất; Project đang active & Project có phiên chạy nổi lên đầu.
+   - **`Đang chạy` (`RUNNING_ONLY`):** Chỉ hiển thị các phiên chat đang thực thi (`running`), đang khởi tạo (`initializing`), đang chờ duyệt (`pendingApproval`), hoặc phiên ACP đang mở hoạt động — kèm **live counter badge** (VD: `Đang chạy · 2`) và chấm xanh/vàng pulsing. Nếu không có phiên nào đang chạy, hiển thị empty state gọn đẹp kèm nút *"Xem tất cả gần đây"*.
+   - **`Gần đây` (`RECENT`):** Sắp xếp phẳng thuần theo **thời điểm tương tác cuối cùng (`lastInteractionAt` / `updatedAt` giảm dần)** trên toàn bộ PC hiện tại, phân nhóm thời gian thông minh (*Hôm nay*, *Hôm qua*, *7 ngày qua*, *Cũ hơn*), mỗi dòng có pill tên Project siêu gọn dưới tiêu đề để nhận diện ngữ cảnh ngay lập tức.
+   - Ghi nhớ chế độ người dùng chọn (`drawerViewMode` trong `AppSettings`) giữa các lần mở app; khi gõ tìm kiếm, tự động mở rộng các Project có kết quả khớp.
+3. **An toàn thao tác & Tương tác 10/10 trong Drawer:**
+   - Thay xóa tức thì không hoàn tác bằng **Undo Snackbar (5 giây)** hoặc hộp thoại xác nhận nhẹ khi xóa phiên đang chạy.
+   - Hiển thị trạng thái live sync tinh tế ngay dưới tên PC (VD: `Trực tuyến · 7ms · Đã đồng bộ`) thay vì bắt người dùng phải bấm nút Sync; giữ thao tác **kéo để làm mới (Pull-to-Refresh)** như phương án dự phòng vô hình.
+   - Đồng bộ đầy đủ tính năng Expand/Collapse theo Project và 3 bộ lọc (`Theo dự án` / `Đang chạy` / `Gần đây`) lên cả **Fallback Web UI (`pcSetup/assets/web_ui/`)**.
+
+#### B. Kiến trúc Đồng bộ Tự động Tức thì PC <-> Android (Zero Manual Sync, Zero Gaming Lag)
+Mục tiêu: **Mọi thay đổi phát sinh từ PC (Antigravity Desktop, CLI, PC Setup GUI, Git, Terminal) hoặc từ điện thoại / thiết bị thứ 2 đều tự động cập nhật sang toàn bộ thiết bị còn lại trong `< 1 giây` mà không bao giờ cần bấm nút Sync thủ công**, đồng thời giữ nguyên tiêu chuẩn **0% CPU lãng phí khi chơi game**.
+
+```mermaid
+flowchart LR
+    subgraph Sources["Nguồn thay đổi trên PC (Event-Driven, 0% CPU Idle)"]
+        FS1["config.json<br/>(Setup GUI / API)"]
+        FS2["~/.gemini/antigravity*/<br/>conversation_summaries.db"]
+        FS3[".git/HEAD & .git/index<br/>(Active Project)"]
+        ACP["SessionManager<br/>(ACP Live Sessions)"]
+    end
+
+    Watch["Native Win32 FileWatcher<br/>(ReadDirectoryChangesW + Debounce)"]
+    Bus["PC State Sync Bus<br/>(Monotonic Version + /ws/events)"]
+    Android["Android MultiPcCoordinator<br/>(Persistent /ws/events + ON_RESUME sync_hello)"]
+    Web["Fallback Web UI & PC Setup UI"]
+
+    FS1 --> Watch
+    FS2 --> Watch
+    FS3 --> Watch
+    Watch --> Bus
+    ACP --> Bus
+    Bus <-->|"Delta Events + sync_hello"| Android
+    Bus <-->|"Live Events"| Web
+```
+
+1. **Event-Driven FileSystem Watcher trên PC (`notify` crate — Win32 `ReadDirectoryChangesW`, ~0% CPU khi idle):**
+   - **Theo dõi `config.json`:** Khi người dùng thêm/sửa/xóa Project, đổi PIN, đổi ngôn ngữ hoặc cài đặt trong **PC Setup GUI**, `GravityRemoteAgent` lập tức nạp lại cấu hình và phát `projects_updated` + `pc_config_updated` qua `/ws/events` tới mọi điện thoại đang kết nối.
+   - **Theo dõi lịch sử Antigravity Desktop & CLI (`~/.gemini/antigravity*/conversation_summaries.db`, `-wal`, `sessions/*.meta.json`):** Debounce `600ms` -> đọc metadata nhẹ trực tiếp (**không spawn `agy acp`**) -> phát sự kiện delta `conversations_updated` (kèm `updated_items` / `removed_ids` / `sync_version`) qua `/ws/events`. Nhờ vậy, vừa mở/nhắn tin trên Antigravity Desktop là trên Android tự nhảy lên đầu danh sách *Gần đây* tức thì!
+   - **Theo dõi `.git/HEAD` & `.git/index` của Project đang mở:** Debounce `1000ms` (tạm hoãn nếu PC đang ở Game Mode) -> phát `project_git_updated` (`project_id`, `branch`, `dirty`, `changed_count`) để dấu chấm thay đổi ở thanh công cụ và màn hình Diff luôn chính xác tuyệt đối.
+2. **Mở rộng Giao thức `/ws/events` với Version Cursor (`sync_hello` / Catch-up Delta):**
+   - PC duy trì bộ đếm phiên bản đơn điệu (`SyncClock { projects_v, conversations_v, sessions_v, config_v }`) và phát đầy đủ các sự kiện realtime:
+     - `conversations_updated`, `session_created`, `session_state`, `session_closed`, `session_config_updated`
+     - `projects_updated`, `project_git_updated`, `pc_status_updated` (kèm `gaming_mode`, `active_sessions_count`), `devices_updated`, `usage_updated`.
+   - Khi Android mở lại từ nền (`ProcessLifecycleOwner` / `ON_RESUME`), vừa kết nối lại WebSocket, hoặc vừa chuyển mạng Wi-Fi <-> 4G/Tailscale: Android gửi frame `{"type": "sync_hello", "versions": {...}}`. PC đối chiếu và **chỉ trả về phần chênh lệch (delta)** ngay lập tức — loại bỏ hoàn toàn trạng thái dữ liệu cũ và không tốn băng thông tải lại toàn bộ!
+3. **Đồng bộ nội dung hội thoại đang mở hai chiều (Desktop <-> Android Continuity):**
+   - Nếu hội thoại người dùng đang mở trên Android nhận thêm tin nhắn mới từ PC Desktop/CLI (nhận biết qua `conversations_updated` hoặc `last_event_id` tăng), `MultiPcCoordinator` tự động nối/cập nhật tin nhắn mới mượt mà vào `LazyColumn` mà **không nhảy mất vị trí đang đọc** và **không làm mất văn bản đang gõ dở** trong Composer.
+   - Khi mở từ nhiều thiết bị (2 điện thoại hoặc điện thoại + Web UI): gửi tin nhắn, đổi Model/Mode, duyệt lệnh (`approval_resolved`), hay đóng phiên ở một máy đều phản chiếu tức thì trên máy kia.
+4. **Cơ chế chống trễ & Heartbeat thông minh trên Android:**
+   - Gắn `ProcessLifecycleOwner` để khi app lên foreground tự kiểm tra socket `/ws/events` (reconnect trong `< 200ms` nếu bị Android Doze đóng ngủ).
+   - Ping/Pong nhẹ (25s khi foreground) để phát hiện kết nối "chết ngầm" (half-open TCP khi đổi Wi-Fi) và failover sang Tailscale ngay lập tức.
+
+---
+
+### 7.6. Trụ cột 5 (P0) — Ghi nhớ Ngữ cảnh Phiên, Deep-Link Thông báo Chuẩn xác & Ma trận Edge Cases
+
+#### A. Ghi nhớ Trọn vẹn Ngữ cảnh Làm việc qua Cold Start (`AppPreferencesRepository.kt` + `MultiPcCoordinator.kt`)
+1. **Schema `WorkspaceSessionState` lưu bền vững trong DataStore:**
+   - Mở rộng `AppPreferencesRepository` lưu nguyên tử (atomic) đối tượng JSON `last_workspace_state`:
+     - `lastActivePcId: String?`
+     - `lastProjectByPc: Map<String, String>` (nhớ Project cuối của **từng PC**)
+     - `lastConversationByScope: Map<String, String>` (`"pcId:projectId"` -> `conversationId` / `sessionId`)
+     - `lastActiveConversationId: String?` (cuộc trò chuyện cuối cùng người dùng đang đứng)
+     - `lastModelByScope: Map<String, String>` & `lastModeByScope: Map<String, String>` (nhớ Model/Mode cuối kể cả ở màn hình New Chat trước khi tạo phiên)
+     - `drawerViewMode: DrawerViewMode` (`BY_PROJECT`, `RUNNING_ONLY`, `RECENT`) & `collapsedProjectIdsByPc: Map<String, Set<String>>`
+     - `composerDraftByScope: Map<String, String>` (giữ văn bản gõ dở).
+2. **Triệt tiêu Race Condition khi Khởi động (`MultiPcCoordinator.init`):**
+   - Hợp nhất `combine(prefs.profilesFlow, prefs.workspaceStateFlow)` thành một luồng khởi tạo **xác định (deterministic)** có cờ `isHydrated: StateFlow<Boolean>`:
+     1. Khôi phục ngay lập tức `activePcId` = `lastActivePcId` (nếu còn tồn tại trong `profiles`), chỉ fallback `profiles.firstOrNull()?.id` khi `lastActivePcId` thực sự null hoặc PC đó đã bị xóa.
+     2. Khôi phục tức thì `activeProjectId`, `selectedModel`, `selectedMode`, và nạp tin nhắn cache cục bộ từ `ConversationCacheRepository` của `lastActiveConversationId` ngay ở frame đầu tiên (kể cả khi đang Offline!).
+     3. Khi PC vừa kết nối Online (`refreshPcWorkspace` hoàn tất), âm thầm đối chiếu và nối lại WebSocket cho `lastActiveConversationId` (nếu không có deep-link thông báo nào đang ưu tiên ghi đè).
+   - Mọi điểm thay đổi ngữ cảnh (`selectPc`, `selectProject`, `openConversation`, `openConversationWithAutoProject`, `selectSession`, `createSession`, `startNewChat`, `updateSessionConfig`, bấm thông báo) đều gọi helper thống nhất `persistCurrentWorkspaceScope()`.
+
+#### B. Kiến trúc Deep-Link Thông báo Chuẩn 100% (`ApprovalNotifier.kt`, `ApprovalActionReceiver.kt`, `MainActivity.kt`, `MultiPcCoordinator.kt`)
+1. **Đầy đủ Payload & `PendingIntent` riêng biệt cho mọi loại thông báo:**
+   - Nâng cấp `notifyTurnComplete()` nhận đủ `(pcId, pcName, sessionId, conversationId, projectId, projectName, title)` và gắn `ContentIntent` trỏ tới `MainActivity` kèm extras: `EXTRA_PC_ID`, `EXTRA_SESSION_ID`, `EXTRA_CONVERSATION_ID`, `EXTRA_PROJECT_ID`, `EXTRA_NAV_NONCE` (UUID duy nhất để chống kích hoạt lại khi xoay màn hình).
+   - Sửa notification ID của `notifyTurnComplete()` từ hash `(pcName + projectName)` sang hash `(pcId + ":" + sessionId)` + `PendingIntent` requestCode duy nhất cho từng hội thoại, nhóm thông báo bằng `setGroup("gravity_events")` để nhiều hội thoại hoàn tất cùng lúc **không ghi đè lẫn nhau**.
+   - Bổ sung `ContentIntent` thông minh cho `AgentMonitorService` notification: nếu có đúng 1 lệnh đang chờ duyệt, bấm vào nhảy thẳng tới PC & hội thoại đó.
+2. **Bộ định tuyến `PendingNotificationTarget` chống lỗi Cold-Start & Warm-Start:**
+   - Trong `MainActivity`: khi `onCreate()` hoặc `onNewIntent()` nhận Intent có `EXTRA_PC_ID` + (`EXTRA_SESSION_ID` / `EXTRA_CONVERSATION_ID`):
+     - Kiểm tra `EXTRA_NAV_NONCE` chưa từng xử lý (tránh nhảy lại khi xoay màn hình / đổi Dark-Light theme), sau đó xóa extra khỏi Intent (`intent.removeExtra(...)`).
+     - Gọi `coordinator.requestDeepLinkNavigation(DeepLinkTarget(...))` phát qua `StateFlow<DeepLinkTarget?>`.
+   - Trong `GravityMainShell` (`MainActivity.kt`): lắng nghe `coordinator.navigationEvents` -> lập tức **đóng `drawerOpen = false`, đóng `projectManagerPcId = null`, đóng mọi sheet/dialog đang mở, chuyển `currentView = SecondaryView.CHAT`**.
+   - Trong `MultiPcCoordinator`:
+     - Chờ `isHydrated == true` (nếu là Cold Start, giữ `pendingDeepLink` trong hàng đợi — **tuyệt đối không để `lastActivePcId` hay `profilesFlow` ghi đè lên target của thông báo!**).
+     - Chuyển `activePcId = target.pcId`, `activeProjectId = target.projectId`, lưu xuống DataStore.
+     - Nạp ngay tin nhắn cache cục bộ (nếu có) -> mở/nối WebSocket phiên theo chuỗi ưu tiên: (1) đã có trong `sessionStates` -> kích hoạt & nối WS; (2) tìm thấy trong `conversations` hoặc `pcState.sessions` -> gọi `openConversation()`; (3) PC vừa online hoặc phiên dormant -> tự `probeSinglePc`/chờ online tối đa 5s rồi gọi `POST /api/conversations/{id}/open` (nếu PC offline, hiển thị tin cache + banner trạng thái offline & nút *Đánh thức PC*).
+3. **Nút Duyệt nhanh trên Thông báo bền vững cả khi WS ngắt (`ApprovalActionReceiver.kt` + PC REST API):**
+   - Thêm endpoint REST dự phòng trên PC: `POST /api/sessions/{id}/approvals/{request_id}` (`{ "decision": "..." }`).
+   - Trong `ApprovalActionReceiver`, dùng `goAsync()`: ưu tiên gửi qua WS nếu đang `ONLINE`; nếu WS ngắt hoặc app vừa khởi động nền, gọi thẳng REST endpoint trên PC để duyệt lệnh thành công 100%, đồng thời cập nhật/hủy thông báo hoặc báo lỗi rõ nếu đã hết hạn.
+
+#### C. Ma trận Kiểm tra Edge Cases Toàn diện (27 Edge Cases Bắt buộc Kiểm chứng)
+
+| Mã | Nhóm | Tình huống Edge Case | Hành vi chuẩn bắt buộc & Cách kiểm chứng |
+| :--- | :--- | :--- | :--- |
+| **EC-01** | State Persist | Tắt hẳn app Android (Force Stop / Swipe Kill) khi đang ở PC #2, Project B, Conversation X, Model M, Mode Plan -> mở lại | Khôi phục chính xác 100% PC #2, Project B, Conversation X, Model M, Mode Plan; không bao giờ nhảy về PC #1 hay New Chat. (Unit + Robolectric test) |
+| **EC-02** | State Persist | PC/Project/Conversation cuối đã bị xóa trên PC trong lúc tắt app Android | Fallback an toàn theo tầng (`Conversation` -> `New Chat trong Project` -> `Project đầu của PC` -> `Danh sách PC`), dọn pointer cũ, không crash, hiện toast nhẹ nếu cần. |
+| **EC-03** | State Persist | Tắt app -> tắt Wi-Fi / PC tắt nguồn -> mở lại app Android | Vẫn mở đúng PC cuối, Project cuối, Model/Mode cuối và **hiện đầy đủ tin nhắn cache** của Conversation cuối ở chế độ xem offline + nút Wake-on-LAN. |
+| **EC-04** | State Persist | Đổi Model/Mode ở màn hình New Chat (chưa gửi tin) rồi tắt mở lại app hoặc có background refresh | Giữ đúng Model/Mode vừa chọn theo ưu tiên `activeSession > scopeSelected > projectDefault > pcPreferred > globalDefault`, không bị background sync reset. |
+| **EC-05** | State Persist | Đổi PC/Conversation từ nhiều lối vào (Drawer, Notification, ProjectManager, QuotaSessions *"Chat ngay"*, Diff *"Hỏi AI về tệp"*) | Mọi lối vào đều ghi bền vững `lastWorkspaceState` xuống DataStore. |
+| **EC-06** | Notification | Bấm thông báo **Turn Complete** hoặc **Approval Required** khi app đã bị tắt hoàn toàn (Cold Start) | Đợi hydrate -> nhảy thẳng vào `CHAT` của đúng PC, đúng Project, đúng Conversation; không bị `profilesFlow` ghi đè sang PC #1. |
+| **EC-07** | Notification | App đang mở ở màn hình `Diff`, `Settings`, `PcFleet` hoặc đang mở `HistoryDrawer` / `ProjectManagerSheet` -> bấm thông báo | Tự đóng toàn bộ Drawer/Sheet, chuyển `currentView = CHAT`, nhảy đúng PC & Conversation của thông báo. |
+| **EC-08** | Notification | Đang xem PC A, nhận thông báo từ PC B (qua `/ws/events`) -> bấm thông báo | Tự đổi tài khoản sang PC B, lưu `lastActivePcId = PC B`, mở đúng Conversation trên PC B và kết nối WS. |
+| **EC-09** | Notification | Sau khi bấm thông báo mở Conversation X, người dùng tự chuyển sang Conversation Y rồi **xoay màn hình** hoặc đổi Dark/Light theme | `EXTRA_NAV_NONCE` đã tiêu thụ -> **không** bị giật ngược về Conversation X. |
+| **EC-10** | Notification | Bấm thông báo cũ sau 10 phút khi lệnh duyệt đã hết hạn hoặc đã duyệt từ máy tính | Vẫn nhảy đúng PC & Conversation, tự xóa thông báo cũ, hiển thị trạng thái mới nhất (không kẹt thẻ Approval giả). |
+| **EC-11** | Notification | Bấm nút `Cho phép` / `Từ chối` trực tiếp trên màn hình khóa khi WS vừa rớt hoặc tiến trình vừa tỉnh dậy | `ApprovalActionReceiver` dùng `goAsync()` fallback sang `POST /api/sessions/{id}/approvals/{reqId}` -> duyệt thành công, báo thông báo lỗi nếu quá hạn. |
+| **EC-12** | Notification | 2 cuộc trò chuyện khác nhau trong cùng 1 Project hoàn tất gần nhau | Hiện **2 thông báo độc lập** (ID theo `pcId:sessionId`), gom nhóm Android Notification Group; bấm thông báo nào nhảy đúng cuộc trò chuyện đó. |
+| **EC-13** | Notification | Bấm vào thông báo nền của `AgentMonitorService` khi có đúng 1 lệnh chờ duyệt | Nhảy thẳng vào PC & Conversation đang chờ duyệt đó thay vì chỉ mở màn hình chung. |
+| **EC-14** | Auto-Sync | PC phát `projects_updated` / `conversations_updated` (top-level trên `/ws/events`) | Sửa bug dead-code `MultiPcCoordinator.kt:1366`; Android nhận cả top-level events lẫn `PcEventEnvelope` và cập nhật UI trong `< 1s`. |
+| **EC-15** | Auto-Sync | Đang stream câu trả lời thì điện thoại rời Wi-Fi sang 4G + Tailscale | `NetworkMonitor` tự failover sang `tailscaleUrl`, reconnect WS kèm `last_event_id` -> phát lại đúng phần thiếu, không lặp tin, không mất approval. |
+| **EC-16** | Auto-Sync | Tắt màn hình 20 phút (Android Doze gây kết nối TCP chết ngầm) -> mở khóa lại | `ProcessLifecycleOwner` (`ON_RESUME`) ping WS (timeout 2s), tự reconnect và gửi `sync_hello` nhận delta ngay lập tức. |
+| **EC-17** | Auto-Sync | Router DHCP cấp IP LAN mới cho PC hoặc đổi giữa LAN <-> Tailscale | Sửa bug `ensurePcEventsSocketConnected()` (`:1352`): so sánh `activeUrl` hiện tại với `newBaseUrl`; nếu khác -> đóng socket cũ và mở socket mới tới URL mới! |
+| **EC-18** | Auto-Sync | Nhắn tin / duyệt lệnh / đổi tên Project từ PC Desktop, Web UI hoặc điện thoại thứ 2 | Điện thoại thứ 1 tự cập nhật tức thì (xóa banner duyệt, hủy notification, nối tin nhắn mới mà không nhảy scroll, không nhân đôi user bubble nhờ `client_msg_id`). |
+| **EC-19** | Security | Đổi mã PIN hoặc thu hồi thiết bị từ PC khi Android đang mở | Nhận `401` -> dừng ngay vòng lặp reconnect (không tốn pin), giữ lịch sử cache ở chế độ đọc và hiện nút 1 chạm *"Ghép đôi lại"*. |
+| **EC-20** | Rich Chat | Markdown chưa đóng khi đang stream (` ``` `, bảng thiếu cột, link đang gõ dở `[file](file:///...`, `**bold`) | Render an toàn không crash, không vỡ khung, không nhảy layout giật khung hình. |
+| **EC-21** | Rich Chat | Bảng 15+ cột, code 500 dòng, ảnh 4K (>5MB), hoặc Diff hàng chục nghìn dòng | Bảng cuộn ngang mượt + nút mở toàn màn hình; PC downsample ảnh (`?max_width=1080`) + Android sample decode chống OOM; Diff cắt ngưỡng + tải từng file. |
+| **EC-22** | Rich Chat | Link `file:///` chứa dấu cách (`%20`), tiếng Việt có dấu, `#L10-L25`, chữ hoa/thường ổ đĩa Windows, hoặc file ngoài `allowed_roots` | Giải mã percent-encoding chuẩn, highlight đúng dòng `#L10-L25` trong Code Viewer, báo rõ khi `403 Forbidden` (ngoài workspace). |
+| **EC-23** | Composer | Bộ gõ tiếng Việt (Telex/VNI) đang composing, bấm đúp nút Gửi, gửi khi session đang `initializing`, đổi tab khi đang gõ dở | Không cắt mất dấu tiếng Việt, khóa chống gửi đúp, hàng đợi prompt chạy tuần tự không rớt, giữ nguyên bản nháp theo từng scope. |
+| **EC-24** | PC Lifecycle | PC Sleep/Hibernate rồi bật lại (hoặc bật bằng Wake-on-LAN) | Win32 native network refresh + FileWatcher tự hồi phục, Android tự kết nối lại trong `< 3s` không cần khởi động lại Agent. |
+| **EC-25** | PC Lifecycle | Agent bị tắt đột ngột / nâng cấp bản mới in-place | Windows Job Object tự diệt sạch toàn bộ tiến trình con `agy.exe` + MCP; không rò rỉ port `8765`, không nhân đôi icon khay hệ thống. |
+| **EC-26** | PC Lifecycle | Mở đúp `Gravity Remote Setup.exe` khi cửa sổ Setup đang mở | Named Mutex tập trung cửa sổ hiện có lên trước thay vì mở 2 cửa sổ WebView2 tốn RAM. |
+| **EC-27** | PC Gaming | Đang chơi game DirectX Fullscreen hoặc Borderless trong lúc người khác mở app Android | Game Mode tự kích hoạt (`SHQueryUserNotificationState`) / nút bật trên Tray: **0 cửa sổ console/GUI**, **0 PowerShell định kỳ**, trả cache tức thì, hạ priority tiến trình nền. |
+
+---
+
+### 7.7. Tiêu chuẩn Chất lượng UX/UI 10/10 (Design Craftsmanship Gate)
+
+Mọi Sprint triển khai phải vượt qua bộ tiêu chí UX/UI 10/10 sau đây trước khi chốt hoàn thành:
+
+| Hạng mục | Tiêu chuẩn bắt buộc (10/10 Bar) |
+| :--- | :--- |
+| **Hệ thống Thiết kế & Thị giác** | Nhịp khoảng cách thống nhất `4/8/12/16dp`, phân cấp bo góc nhất quán (`12dp` nội dung, `16dp` card, `20–24dp` sheet/drawer, `99dp` pill), phân cấp chữ rõ (Title / Body / Mono / Meta), đạt tương phản **WCAG AA >= 4.5:1** trên cả **Light Mode & Dark Mode** (kiểm chứng cả Android & PC Setup). |
+| **Chuyển động & Phản hồi tức thì** | Mọi chuyển trạng thái (Expand/Collapse Project, lọc Drawer, hiện/ẩn Approval, nút Send <-> Stop, hiện ảnh, mở sheet) đều có animation mượt `150–240ms`; **100% hành động > 100ms có Loading Spinner + khóa chống bấm đúp**; dùng Skeleton/Shimmer thay cho màn hình trắng; tích hợp **Haptic Feedback** tinh tế trên Android. |
+| **Công thái học 1 tay (Mobile Ergonomics)** | Vùng bấm tối thiểu `44–48dp`, thao tác chính nằm trong tầm ngón cái, vuốt mép trái mở Drawer tự nhiên, `imePadding()` mượt không giật khung hình khi bật/tắt bàn phím, cuộn chat thông minh không giằng tay người dùng khi đang đọc lại tin cũ. |
+| **Tính dễ đọc của Nội dung AI** | Code dài/Bảng rộng không bao giờ làm vỡ layout hay cắt chữ; link tệp bấm mở trực tiếp Code Viewer đúng số dòng; ảnh hiển thị sắc nét và phóng to/thu nhỏ mượt 60/120fps; lựa chọn tương tác rõ ràng trạng thái *chưa chọn / đang gửi / đã chọn*. |
+| **Trải nghiệm Không gián đoạn (Zero-Friction)** | **0 lần bấm Sync thủ công** trong luồng sử dụng bình thường; giữ nguyên PC/Project/Conversation/Model/Mode cuối sau khi tắt mở lại app; bấm thông báo nhảy trúng đích cả Cold/Warm Start; giữ nguyên bản nháp đang gõ; PC chạy nền vô hình (**0 cửa sổ bật lên, 0 lag game**); thông báo lỗi luôn kèm nút hành động khắc phục (*"Thử lại"*, *"Đánh thức PC"*, *"Ghép đôi lại"*). |
+
+---
+
+### 7.8. Trụ cột 6 (P1–P2) — Các Cải tiến Chọn lọc từ Những Repo Mã nguồn mở Hàng đầu
+
+Tham chiếu kiến trúc và UX từ các dự án dẫn đầu hệ sinh thái AI Agent & Remote Companion (**Zed ACP**, **Happy Coder `slopus/happy`**, **VibeTunnel `amantus-ai/vibetunnel`**, **Open WebUI**, **LobeChat**, **LibreChat**, **RustDesk**):
+
+| Nguồn cảm hứng | Tính năng đề xuất cho Gravity Remote | Giá trị mang lại | Ưu tiên |
+| :--- | :--- | :--- | :--- |
+| **Open WebUI & LobeChat** | **Thanh thao tác tin nhắn & Tìm kiếm trong Chat:** Nút *Chép Markdown*, *Chép văn bản thuần*, *Thử lại (Regenerate)*, *Chỉnh sửa & gửi lại prompt trước*, *Xuất hội thoại ra `.md`*, và thanh **Tìm kiếm nội dung ngay trong cuộc trò chuyện hiện tại**. | Quản lý các phiên debug dài hàng trăm tin nhắn mượt như ứng dụng chat cao cấp. | **P1** |
+| **Open WebUI & LibreChat** | **Artifact / Fullscreen Sheet cho Code, Bảng & Kế hoạch dài:** Nút mở rộng toàn màn hình cho code block dài, bảng rộng hoặc file `.md` artifact (như `PLAN.md`) có thanh cuộn & tìm kiếm riêng. | Khắc phục hạn chế màn hình dọc trên điện thoại khi đọc bảng/code dài. | **P1** |
+| **Happy Coder (`slopus/happy`)** | **Lưu nháp tin nhắn theo từng Scope (`Draft Persistence`) & Haptic Feedback:** Tự động lưu văn bản đang gõ dở theo `pcId:projectId:convId` (chuyển màn hình không mất chữ); phản hồi rung nhẹ (Haptic) khi gửi, khi có yêu cầu duyệt, và khi AI xong bước. | Trải nghiệm gõ và điều khiển 1 tay trên điện thoại cực kỳ tự nhiên, không bao giờ mất prompt dài. | **P1** |
+| **VibeTunnel (`amantus-ai/vibetunnel`)** | **Git Thông minh (AI Commit Message, Branch Switcher, Discard/Stash có xác nhận) & Trạng thái Live Activity:** Nút 1 chạm *"Nhờ AI tạo Commit Message"* từ diff hiện tại; xem lịch sử commit gần đây; hiển thị chấm xanh nhấp nháy cạnh hội thoại đang chạy thật trên PC trong Drawer. | Đẩy trọn vòng lặp *Code -> Review Diff -> Commit -> Push* ngay trên điện thoại. | **P1** |
+| **Happy Coder & Zed ACP** | **Đồng bộ Phiên Desktop trực tiếp (Live Session Mirror) & Thống kê Token/Thời gian Turn:** Hiển thị thời gian phản hồi (`4.2s`), tốc độ stream, và cho phép theo dõi trực tiếp khi phiên đang chạy song song trên Desktop. | Minh bạch hiệu năng model và dễ kiểm soát chi phí/thời gian xử lý. | **P2** |
+| **Open WebUI & VibeTunnel** | **Remote Task Terminal Stream:** Chạy nhanh các lệnh dự án (`cargo test`, `gradlew test`, `npm test`, `git log`) từ menu công cụ với khung log stream thời gian thực hỗ trợ màu ANSI và nút dừng (`Ctrl+C`) mà không cần tốn token LLM cho lệnh đơn giản. | Tiết kiệm quota AI và chạy kiểm thử/build cực nhanh từ xa. | **P2** |
+| **RustDesk & Happy Coder** | **Bảo mật & Tiện ích Hệ sinh thái:** Tùy chọn khóa app Android bằng **Vân tay/Sinh trắc học** (BiometricPrompt), hỗ trợ **TLS/HTTPS (`wss://`)** qua Tailscale Serve / self-signed cert pin trong QR, **Android Home Screen Widget (Glance)** xem trạng thái PC + số lệnh chờ duyệt + nút mở nhanh Voice Prompt. | An toàn hơn khi dùng Wi-Fi công cộng và truy cập 1 chạm từ màn hình chính. | **P2** |
+
+---
+
+### 7.9. Lộ trình Triển khai Đề xuất (Sprint 5 – Sprint 9)
+
+| Sprint | Trọng tâm | Các tệp mục tiêu chính | Tiêu chí kiểm chứng (Verification) |
+| :--- | :--- | :--- | :--- |
+| **Sprint 5 (P0) — Zero-Lag PC & Game Mode** | Thay PowerShell 30s trong `mdns.rs` bằng Win32 native IP/MAC; thay `agy --print /usage` bằng `agy usage --json`; lazy load `/api/usage`; đọc `.git/HEAD` không spawn `git.exe`; tối ưu `/api/conversations` + singleflight cache; Job Object + `SW_HIDE` + `BELOW_NORMAL_PRIORITY_CLASS`; Idle ACP Reaper (10 phút, max 2 phiên); Named Single-Instance Mutex; Auto Fullscreen Game Mode (`SHQueryUserNotificationState`) + toggle trên Tray. | `pcSetup/crates/core/src/{win.rs, network.rs, agy.rs, acp.rs}`, `pcSetup/crates/agent/src/{mdns.rs, server.rs, session_manager.rs, git_service.rs, tray.rs}`, `pcSetup/crates/setup/src/main.rs`, `mobileSetup/.../MultiPcCoordinator.kt` | `cargo test` pass; kiểm chứng **EC-24..EC-27**: mở app Android lúc chơi game fullscreen **0 cửa sổ console/GUI**, **0 PowerShell định kỳ**, `agy.exe` nhàn rỗi tự giải phóng, FPS không tụt. |
+| **Sprint 6 (P0) — Zero-Manual Auto-Sync, State Restore, Notification Deep-Link & Nav Bar 10/10** | PC tích hợp Win32 FileSystem Watcher (`config.json`, `conversation_summaries.db`, active `.git/HEAD`) + Sync Bus `/ws/events` có version cursor `sync_hello` + REST `POST /api/sessions/{id}/approvals/{reqId}`; Android sửa race condition `activePcId` + lưu bền vững `WorkspaceSessionState` (last PC/Project/Conversation/Model/Mode/DrawerMode/CollapsedProjects), sửa bug `ProjectsUpdated` dead-code & reconnect URL đổi, hoàn thiện `PendingNotificationTarget` + `notifyTurnComplete` `ContentIntent` + `ApprovalActionReceiver` REST fallback; nâng cấp `HistoryDrawer.kt` + `web_ui/` (**Expand/Collapse theo Project**, **3 chế độ lọc** `Theo dự án` / `Đang chạy` / `Gần đây`, Undo xóa an toàn, Pull-to-Refresh). | `pcSetup/crates/agent/src/{server.rs, session_manager.rs, watcher.rs}`, `pcSetup/assets/web_ui/{app.js, index.html, style.css}`, `mobileSetup/.../{AppPreferencesRepository.kt, DomainModels.kt, WsModels.kt, MultiPcCoordinator.kt, MainActivity.kt, ApprovalNotifier.kt, ApprovalActionReceiver.kt, HistoryDrawer.kt, AccountDrawerUiTest.kt, StartupAndUiTest.kt}` | `cargo test` + `./gradlew testDebugUnitTest` pass toàn bộ bộ test **EC-01..EC-19**: tắt mở lại app nhớ đúng PC/Project/Conv/Model/Mode; bấm thông báo (cả Cold & Warm Start, cả Turn Complete & Approval) nhảy trúng máy & trúng hội thoại; sửa project/chat trên PC tự đồng bộ Android `< 1s` không cần bấm Sync. |
+| **Sprint 7 (P0) — Rich Chat Engine** | PC chuyển tiếp ACP `image`/`resource_link`/`locations`/`diff`/`update_steps`/dynamic `options` + API `/api/media` an toàn; Android nâng cấp `MarkdownCodeView` (hyperlink `https://` + `file:///` mở Code Viewer đúng dòng, bảng GFM cuộn ngang + copy CSV/MD, ảnh inline + Lightbox pinch-to-zoom, callout, checklist, ordered/task list, code wrap & syntax highlight), `ApprovalBannerCard` nút động, `InteractiveChoiceCard`, thumbnail ảnh `UserMessage`, đồng bộ `web_ui/app.js`. | `pcSetup/crates/agent/src/{session_manager.rs, server.rs}`, `pcSetup/assets/web_ui/{app.js, style.css}`, `mobileSetup/app/build.gradle.kts`, `mobileSetup/.../{WsModels.kt, DomainModels.kt, MarkdownCodeView.kt, ApprovalBannerCard.kt, WorkspaceScreen.kt, MultiPcCoordinator.kt}` | `cargo test` + `./gradlew testDebugUnitTest` pass **EC-20..EC-23**: `[CHANGELOG.md](file:///...)` bấm mở Code Viewer đúng dòng, bảng GFM căn cột đẹp, ảnh hiển thị & zoom mượt, option lựa chọn bấm gửi đúng `optionId`, markdown streaming dở dang không vỡ. |
+| **Sprint 8 (P0) — Unified Loading Spinners & Nghiệm thu UX/UI 10/10 (PC + Android)** | PC Setup thêm CSS `.gr-spinner`, IPC `action_status`, khóa nút & xoay spinner cho mọi thao tác + initial loader + toast; Android thêm `loading: Boolean` cho `Gravity*Button` + `busyActions` trong `MultiPcCoordinator`, gắn spinner & shimmer đầy đủ trên tất cả 8 màn hình/sheet + `web_ui`; nghiệm thu toàn bộ bảng **UX/UI 10/10** (WCAG Light/Dark, Haptics, Animation, Touch Targets). | `pcSetup/assets/setup_ui/index.html`, `pcSetup/crates/setup/src/gui.rs`, `pcSetup/assets/web_ui/app.js`, `mobileSetup/.../{GravityComponents.kt, MultiPcCoordinator.kt, WorkspaceScreen.kt, HistoryDrawer.kt, DiffScreen.kt, QuotaSessionsScreen.kt, PcFleetScreen.kt, ProjectManagerSheet.kt, SessionControlSheet.kt, SetupScreen.kt}` | Kiểm thử toàn bộ hành động chậm (giả lập độ trễ 2s): 100% nút hiển thị spinner ngay lập tức, không thể bấm đúp gửi trùng, không có màn hình trống câm; đạt 100% tiêu chí UX/UI 10/10. |
+| **Sprint 9 (P1–P2) — Top-Repo UX & Power Features** | Message action bar (Copy MD/Plain, Retry, Export `.md`, In-chat Search), Artifact/Table Fullscreen Sheet, Composer Draft Persistence, AI Commit Message & Branch Switcher, Remote Task Terminal Stream, Biometric Lock & Glance Widget. | `pcSetup/crates/agent/src/{server.rs, git_service.rs}`, `mobileSetup/app/src/main/java/com/gravity/remote/...` | Unit/UI tests pass; E2E kiểm chứng draft không mất khi chuyển tab, tìm kiếm trong chat mượt, chạy `cargo test` qua Remote Terminal stream realtime. |

@@ -14,6 +14,47 @@ enum class AppLanguage {
     EN,
 }
 
+@Serializable
+enum class DrawerViewMode {
+    BY_PROJECT,
+    RUNNING_ONLY,
+    RECENT,
+}
+
+@Serializable
+data class WorkspaceSessionState(
+    val lastActivePcId: String? = null,
+    val lastProjectByPc: Map<String, String> = emptyMap(),
+    val lastConversationByScope: Map<String, String> = emptyMap(),
+    val lastActiveConversationId: String? = null,
+    val lastModelByScope: Map<String, String> = emptyMap(),
+    val lastModeByScope: Map<String, String> = emptyMap(),
+    val drawerViewMode: DrawerViewMode = DrawerViewMode.BY_PROJECT,
+    val collapsedProjectIdsByPc: Map<String, Set<String>> = emptyMap(),
+    val composerDraftByScope: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class MediaAttachmentRef(
+    val mediaId: String = "",
+    val url: String = "",
+    val mimeType: String = "image/png",
+    val filename: String = "",
+)
+
+@Serializable
+data class PlanStepItem(
+    val title: String,
+    val status: String = "pending",
+)
+
+@Serializable
+data class InteractiveQuestionItem(
+    val question: String,
+    val options: List<String> = emptyList(),
+    val isMultiSelect: Boolean = false,
+)
+
 enum class AgentMode(
     val cliValue: String,
     val shortLabel: String,
@@ -122,6 +163,8 @@ data class AppSettings(
     val keepScreenAwake: Boolean = true,
     val autoExpandThinking: Boolean = false,
     val codeFontSizeSp: Int = 12,
+    val quickReplySuggestionsEnabled: Boolean = true,
+    val biometricLockEnabled: Boolean = false,
     val rulePresets: List<RulePreset> = defaultRulePresets(),
     val slashTemplates: List<SlashTemplate> = defaultSlashTemplates(),
 )
@@ -193,6 +236,7 @@ sealed class ChatItem {
         val clientMsgId: String? = null,
         val isPending: Boolean = false,
         val hasImages: Boolean = false,
+        val attachments: List<MediaAttachmentRef> = emptyList(),
         val timestampMs: Long = System.currentTimeMillis(),
     ) : ChatItem()
 
@@ -211,6 +255,11 @@ sealed class ChatItem {
         val name: String,
         val argsPretty: String,
         val status: String,
+        val kind: String = "",
+        val locations: List<String> = emptyList(),
+        val diffOld: String? = null,
+        val diffNew: String? = null,
+        val outputPreview: String? = null,
         val timestampMs: Long = System.currentTimeMillis(),
     ) : ChatItem()
 
@@ -219,6 +268,38 @@ sealed class ChatItem {
         override val id: String,
         val text: String,
         val isStreaming: Boolean = true,
+        val timestampMs: Long = System.currentTimeMillis(),
+        val startedAtMs: Long? = null,
+        val completedAtMs: Long? = null,
+        val durationMs: Long? = null,
+    ) : ChatItem()
+
+    @Serializable
+    data class MediaBlock(
+        override val id: String,
+        val url: String,
+        val mimeType: String = "image/png",
+        val alt: String = "",
+        val role: String = "assistant",
+        val timestampMs: Long = System.currentTimeMillis(),
+    ) : ChatItem()
+
+    @Serializable
+    data class ResourceCard(
+        override val id: String,
+        val uri: String,
+        val name: String,
+        val mimeType: String = "",
+        val previewText: String = "",
+        val timestampMs: Long = System.currentTimeMillis(),
+    ) : ChatItem()
+
+    @Serializable
+    data class ChoicePrompt(
+        override val id: String,
+        val callId: String,
+        val questions: List<InteractiveQuestionItem>,
+        val submittedSummary: String? = null,
         val timestampMs: Long = System.currentTimeMillis(),
     ) : ChatItem()
 

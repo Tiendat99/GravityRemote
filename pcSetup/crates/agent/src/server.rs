@@ -23,7 +23,7 @@ use gravity_remote_core::config::{
     save_config, BridgeConfig, ProjectInfo,
 };
 use gravity_remote_core::network;
-use gravity_remote_core::win::run_hidden_cmd;
+use gravity_remote_core::win::{run_hidden_cmd, ProcessJobObject, HIDDEN_BG_CREATION_FLAGS};
 
 use crate::auth::{AuthManager, PairError};
 use crate::git_service;
@@ -114,6 +114,7 @@ impl AppState {
         };
 
         if tokio::runtime::Handle::try_current().is_ok() {
+            state.sessions.start_background_reaper();
             state.trigger_background_health_refresh();
         }
         state
@@ -127,25 +128,27 @@ impl AppState {
         {
             return;
         }
-        let (exe, port) = {
-            let g = self.config.read().unwrap();
-            (g.agy_executable.clone(), g.port)
-        };
+        let exe = self.config.read().unwrap().agy_executable.clone();
         let cache = Arc::clone(&self.health_cache);
         let flag = Arc::clone(&self.health_refreshing);
+        let gaming = self.sessions.is_gaming_mode();
         tokio::spawn(async move {
             let (ver, macs) = tokio::task::spawn_blocking(move || {
-                let ver = agy::agy_version(&exe).unwrap_or_else(|_| "unknown".to_string());
-                let macs = network::inspect_network(port)
-                    .map(|ns| ns.mac_addresses)
-                    .unwrap_or_default();
+                let macs = network::discover_mac_addresses_native();
+                let ver = if gaming {
+                    "cached".to_string()
+                } else {
+                    agy::agy_version(&exe).unwrap_or_else(|_| "unknown".to_string())
+                };
                 (ver, macs)
             })
             .await
             .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
 
             if let Ok(mut guard) = cache.write() {
-                guard.agy_version = ver;
+                if ver != "cached" || !guard.initialized {
+                    guard.agy_version = ver;
+                }
                 guard.mac_addresses = macs;
                 guard.refreshed_at = Instant::now();
                 guard.initialized = true;
@@ -161,6 +164,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/style.css", get(serve_css))
         .route("/app.js", get(serve_js))
         .route("/api/health", get(api_health))
+        .route("/api/gaming-mode", get(api_get_gaming_mode).post(api_set_gaming_mode))
         .route("/api/pair", post(api_pair))
         .route("/api/auth/refresh", post(api_auth_refresh))
         .route("/api/devices", get(api_list_devices))
@@ -179,6 +183,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/{id}/git/commit", post(api_git_commit))
         .route("/api/projects/{id}/git/pull", post(api_git_pull))
         .route("/api/projects/{id}/git/push", post(api_git_push))
+        .route("/api/projects/{id}/git/branches", get(api_git_branches))
+        .route("/api/projects/{id}/git/checkout", post(api_git_checkout))
+        .route("/api/projects/{id}/git/suggest-commit", post(api_git_suggest_commit))
+        .route("/api/projects/{id}/tasks", get(api_project_tasks))
+        .route("/api/projects/{id}/tasks/run", post(api_run_project_task))
+        .route("/ws/projects/{id}/tasks/stream", get(ws_project_task_stream))
+        .route("/api/media", get(api_serve_local_media))
         .route("/api/models", get(api_models))
         .route("/api/usage", get(api_usage))
         .route("/api/conversations", get(api_list_conversations))
@@ -189,6 +200,8 @@ pub fn build_router(state: AppState) -> Router {
             delete(api_delete_session).patch(api_patch_session),
         )
         .route("/api/sessions/{id}/history", get(api_session_history))
+        .route("/api/sessions/{id}/media/{media_id}", get(api_serve_session_media))
+        .route("/api/sessions/{id}/approvals/{request_id}", post(api_resolve_approval))
         .route("/ws/sessions/{id}", get(ws_session))
         .route("/ws/events", get(ws_events))
         .with_state(state)
@@ -257,16 +270,12 @@ async fn api_health(
     Query(q): Query<HealthQuery>,
 ) -> Json<Value> {
     let force_refresh = q.refresh == Some(1);
+    let gaming_mode = state.sessions.is_gaming_mode();
     if force_refresh {
-        let (exe, port) = {
-            let g = state.config.read().unwrap();
-            (g.agy_executable.clone(), g.port)
-        };
+        let exe = state.config.read().unwrap().agy_executable.clone();
         let (ver, macs) = tokio::task::spawn_blocking(move || {
             let ver = agy::agy_version(&exe).unwrap_or_else(|_| "unknown".to_string());
-            let macs = network::inspect_network(port)
-                .map(|ns| ns.mac_addresses)
-                .unwrap_or_default();
+            let macs = network::discover_mac_addresses_native();
             (ver, macs)
         })
         .await
@@ -280,7 +289,8 @@ async fn api_health(
     } else {
         let needs_refresh = {
             let guard = state.health_cache.read().unwrap();
-            !guard.initialized || guard.refreshed_at.elapsed() >= Duration::from_secs(300)
+            !guard.initialized
+                || (!gaming_mode && guard.refreshed_at.elapsed() >= Duration::from_secs(300))
         };
         if needs_refresh {
             state.trigger_background_health_refresh();
@@ -307,6 +317,8 @@ async fn api_health(
         "host_name": host_name,
         "port": state.config.read().unwrap().port,
         "active_sessions": active_sessions,
+        "gaming_mode": gaming_mode,
+        "gaming_mode_manual": state.sessions.gaming_mode_manual(),
         "mac_addresses": mac_addresses,
         "capabilities": [
             "mdns",
@@ -318,9 +330,56 @@ async fn api_health(
             "file_explorer",
             "image_prompt",
             "wol",
-            "git_actions"
+            "git_actions",
+            "gaming_mode",
+            "auto_sync",
+            "rich_chat",
+            "rest_approval"
         ],
     }))
+}
+
+#[derive(Deserialize)]
+struct GamingModeReq {
+    enabled: bool,
+}
+
+async fn api_get_gaming_mode(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    Ok(Json(json!({
+        "gaming_mode": state.sessions.is_gaming_mode(),
+        "gaming_mode_manual": state.sessions.gaming_mode_manual(),
+        "gaming_mode_auto": state.config.read().unwrap().gaming_mode_auto,
+    })))
+}
+
+async fn api_set_gaming_mode(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<GamingModeReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    state.sessions.set_gaming_mode_manual(req.enabled);
+    if state.persist_state {
+        let cfg_clone = {
+            let mut g = state.config.write().unwrap();
+            g.gaming_mode_manual = req.enabled;
+            g.clone()
+        };
+        let _ = save_config(&cfg_clone);
+        state.mark_config_saved();
+    }
+    Ok(Json(json!({
+        "gaming_mode": state.sessions.is_gaming_mode(),
+        "gaming_mode_manual": req.enabled,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -404,9 +463,10 @@ fn serialize_project_json(
     p: ProjectInfo,
     active_session_count: usize,
     conversation_count: usize,
+    allow_git_spawn: bool,
 ) -> Value {
     let (branch, dirty) = if p.is_git {
-        git_service::get_git_status_summary(Path::new(&p.path))
+        git_service::get_git_status_cached(Path::new(&p.path), allow_git_spawn)
     } else {
         (None, false)
     };
@@ -437,6 +497,8 @@ async fn api_projects(
     let sessions = state.sessions.list_sessions();
     let conv_counts = state.sessions.cached_conversation_counts();
 
+    let gaming_mode = state.sessions.is_gaming_mode();
+
     let list = tokio::task::spawn_blocking(move || {
         let projects = discover_projects_with_config(&cfg_snap);
         projects
@@ -447,14 +509,15 @@ async fn api_projects(
                     .filter(|s| s.project_id == p.id && s.status != "closed")
                     .count();
                 let conv_cnt = conv_counts.get(&p.id).copied().unwrap_or(active_cnt);
-                serialize_project_json(p, active_cnt, conv_cnt)
+                // Avoid spawning 2xN git.exe processes when listing projects; branch comes from .git/HEAD!
+                serialize_project_json(p, active_cnt, conv_cnt, false)
             })
             .collect::<Vec<Value>>()
     })
     .await
     .unwrap_or_default();
 
-    Ok(Json(json!({ "projects": list })))
+    Ok(Json(json!({ "projects": list, "gaming_mode": gaming_mode })))
 }
 
 #[derive(Deserialize)]
@@ -539,7 +602,7 @@ async fn api_create_project(
     let proj_json = tokio::task::spawn_blocking(move || {
         let mut updated = proj;
         updated.is_git = Path::new(&updated.path).join(".git").exists();
-        serialize_project_json(updated, 0, 0)
+        serialize_project_json(updated, 0, 0, false)
     })
     .await
     .unwrap_or_else(|_| json!({}));
@@ -623,7 +686,7 @@ async fn api_patch_project(
         .get(&updated.id)
         .copied()
         .unwrap_or(active_cnt);
-    let proj_json = tokio::task::spawn_blocking(move || serialize_project_json(updated, active_cnt, conv_cnt))
+    let proj_json = tokio::task::spawn_blocking(move || serialize_project_json(updated, active_cnt, conv_cnt, false))
         .await
         .unwrap_or_else(|_| json!({}));
 
@@ -947,8 +1010,9 @@ async fn api_list_conversations(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
+    let gaming_mode = state.sessions.is_gaming_mode();
     let list = state.sessions.list_conversations(q.refresh == Some(1)).await;
-    Ok(Json(json!({ "conversations": list })))
+    Ok(Json(json!({ "conversations": list, "gaming_mode": gaming_mode })))
 }
 
 async fn api_open_conversation(
@@ -1080,6 +1144,34 @@ async fn api_session_history(
         )
     })?;
     Ok(Json(json!({ "events": events })))
+}
+
+#[derive(Deserialize)]
+struct ApprovalDecisionReq {
+    decision: String,
+}
+
+async fn api_resolve_approval(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath((session_id, request_id)): AxumPath<(String, String)>,
+    Json(req): Json<ApprovalDecisionReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    match state
+        .sessions
+        .resolve_approval(&session_id, &request_id, req.decision.trim())
+    {
+        Ok(()) => Ok(Json(json!({
+            "resolved": true,
+            "session_id": session_id,
+            "request_id": request_id,
+            "decision": req.decision.trim(),
+        }))),
+        Err(e) => Err((StatusCode::CONFLICT, Json(json!({ "error": e })))),
+    }
 }
 
 async fn api_delete_session(
@@ -1314,27 +1406,113 @@ async fn handle_events_socket(
 
     let mut rx = state.sessions.subscribe_pc_events();
     let (mut sender, mut receiver) = socket.split();
+    let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<Value>(32);
+
+    // Send initial sync_hello snapshot right upon connecting so clients get current versions & gaming mode
+    let init_clock = state.sessions.sync_clock_snapshot();
+    let _ = direct_tx
+        .send(json!({
+            "type": "sync_delta",
+            "versions": {
+                "projects_v": init_clock.projects_v,
+                "conversations_v": init_clock.conversations_v,
+                "sessions_v": init_clock.sessions_v,
+                "config_v": init_clock.config_v,
+            },
+            "projects_changed": false,
+            "conversations_changed": false,
+            "sessions_changed": false,
+            "config_changed": false,
+            "gaming_mode": state.sessions.is_gaming_mode(),
+            "active_sessions_count": state.sessions.live_session_count(),
+        }))
+        .await;
 
     let mut send_task = tokio::spawn(async move {
         loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    if let Ok(txt) = serde_json::to_string(&ev) {
+            tokio::select! {
+                Some(direct_ev) = direct_rx.recv() => {
+                    if let Ok(txt) = serde_json::to_string(&direct_ev) {
                         if sender.send(Message::Text(txt.into())).await.is_err() {
                             break;
                         }
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
+                res = rx.recv() => {
+                    match res {
+                        Ok(ev) => {
+                            if let Ok(txt) = serde_json::to_string(&ev) {
+                                if sender.send(Message::Text(txt.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
             }
         }
     });
 
+    let state_for_recv = state.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
-            if matches!(msg, Message::Close(_)) {
-                break;
+            match msg {
+                Message::Text(txt) => {
+                    if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                        match val.get("type").and_then(|v| v.as_str()) {
+                            Some("ping") => {
+                                let _ = direct_tx
+                                    .send(json!({
+                                        "type": "pong",
+                                        "ts": chrono::Utc::now().timestamp_millis(),
+                                    }))
+                                    .await;
+                            }
+                            Some("sync_hello") => {
+                                let versions = val.get("versions");
+                                let cp = versions
+                                    .and_then(|v| v.get("projects_v"))
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let cc = versions
+                                    .and_then(|v| v.get("conversations_v"))
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let cs = versions
+                                    .and_then(|v| v.get("sessions_v"))
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let cfgv = versions
+                                    .and_then(|v| v.get("config_v"))
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let now = state_for_recv.sessions.sync_clock_snapshot();
+                                let _ = direct_tx
+                                    .send(json!({
+                                        "type": "sync_delta",
+                                        "versions": {
+                                            "projects_v": now.projects_v,
+                                            "conversations_v": now.conversations_v,
+                                            "sessions_v": now.sessions_v,
+                                            "config_v": now.config_v,
+                                        },
+                                        "projects_changed": cp < now.projects_v,
+                                        "conversations_changed": cc < now.conversations_v,
+                                        "sessions_changed": cs < now.sessions_v,
+                                        "config_changed": cfgv < now.config_v,
+                                        "gaming_mode": state_for_recv.sessions.is_gaming_mode(),
+                                        "active_sessions_count": state_for_recv.sessions.live_session_count(),
+                                    }))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
             }
         }
     });
@@ -1343,6 +1521,613 @@ async fn handle_events_socket(
         _ = &mut send_task => recv_task.abort(),
         _ = &mut recv_task => send_task.abort(),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct MediaQuery {
+    path: Option<String>,
+    token: Option<String>,
+}
+
+fn verify_header_or_query_token(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    ip: &str,
+    state: &AppState,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let bearer = extract_bearer_token(headers);
+    if !bearer.is_empty() && state.auth.verify_token_with_ip(bearer, Some(ip)) {
+        return Ok(());
+    }
+    if let Some(tok) = query_token.map(str::trim).filter(|s| !s.is_empty()) {
+        if state.auth.verify_token_with_ip(tok, Some(ip)) {
+            return Ok(());
+        }
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized token" })),
+    ))
+}
+
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn build_image_file_response(path: &Path) -> Response {
+    let Some(mime) = image_mime_for_path(path) else {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({ "error": "Unsupported media type" })),
+        )
+            .into_response();
+    };
+    let Ok(meta) = fs::metadata(path) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Media not found" }))).into_response();
+    };
+    if !meta.is_file() || meta.len() > 10 * 1024 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Media exceeds 10MB limit" })),
+        )
+            .into_response();
+    }
+    match fs::read(path) {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=3600")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Failed reading media" })))
+            .into_response(),
+    }
+}
+
+async fn api_serve_session_media(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath((session_id, media_id)): AxumPath<(String, String)>,
+    Query(q): Query<MediaQuery>,
+) -> Response {
+    let ip = addr.ip().to_string();
+    if let Err(err) = verify_header_or_query_token(&headers, q.token.as_deref(), &ip, &state) {
+        return err.into_response();
+    }
+    if media_id.contains("..")
+        || media_id.contains('/')
+        || media_id.contains('\\')
+        || media_id.contains('\0')
+    {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Invalid media_id" }))).into_response();
+    }
+    let dir = gravity_remote_core::config::attachments_dir(&session_id);
+    let target = dir.join(&media_id);
+    build_image_file_response(&target)
+}
+
+async fn api_serve_local_media(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<MediaQuery>,
+) -> Response {
+    let ip = addr.ip().to_string();
+    if let Err(err) = verify_header_or_query_token(&headers, q.token.as_deref(), &ip, &state) {
+        return err.into_response();
+    }
+    let raw = q.path.unwrap_or_default();
+    let norm = gravity_remote_core::acp::normalize_acp_cwd(&raw);
+    if norm.is_empty() || norm.contains("..") || norm.contains('\0') {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Invalid media path" }))).into_response();
+    }
+    let candidate = Path::new(&norm);
+    let Ok(canon) = fs::canonicalize(candidate).map(|p| gravity_remote_core::win::clean_windows_path(&p)) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Media file not found" }))).into_response();
+    };
+
+    let cfg = state.config_snapshot();
+    let mut allowed_bases: Vec<std::path::PathBuf> = cfg
+        .allowed_roots
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    for mp in &cfg.managed_projects {
+        allowed_bases.push(std::path::PathBuf::from(&mp.path));
+    }
+    allowed_bases.push(gravity_remote_core::config::app_data_dir().join("attachments"));
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let gemini = std::path::PathBuf::from(home).join(".gemini");
+        allowed_bases.push(gemini.join("antigravity").join("brain"));
+        allowed_bases.push(gemini.join("antigravity-cli").join("brain"));
+    }
+
+    let is_allowed = allowed_bases.iter().any(|base| {
+        fs::canonicalize(base)
+            .map(|b| gravity_remote_core::win::clean_windows_path(&b))
+            .map(|b| canon.starts_with(&b))
+            .unwrap_or(false)
+    });
+    if !is_allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Media path is outside allowed roots" })),
+        )
+            .into_response();
+    }
+    build_image_file_response(&canon)
+}
+
+async fn api_git_branches(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let info = tokio::task::spawn_blocking(move || git_service::git_list_branches(Path::new(&proj.path)))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(info).unwrap_or_else(|_| json!({}))))
+}
+
+#[derive(Deserialize)]
+struct GitCheckoutReq {
+    branch: String,
+}
+
+async fn api_git_checkout(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<GitCheckoutReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let branch = req.branch.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        git_service::git_checkout_branch(Path::new(&proj.path), &branch)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    state.sessions.broadcast_pc_event(json!({
+        "type": "project_git_updated",
+        "project_id": id,
+        "branch": req.branch,
+    }));
+    Ok(Json(json!({ "output": out, "branch": req.branch })))
+}
+
+async fn api_git_suggest_commit(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let suggestion = tokio::task::spawn_blocking(move || {
+        git_service::suggest_commit_message(Path::new(&proj.path))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    Ok(Json(json!({ "message": suggestion })))
+}
+
+fn discover_project_tasks(project_dir: &Path) -> Vec<Value> {
+    let mut tasks = Vec::new();
+    if project_dir.join("Cargo.toml").is_file() || project_dir.join("pcSetup").join("Cargo.toml").is_file() {
+        tasks.push(json!({ "id": "cargo_check", "label": "Cargo Check", "command": "cargo check" }));
+        tasks.push(json!({ "id": "cargo_test", "label": "Cargo Test", "command": "cargo test" }));
+    }
+    if project_dir.join("gradlew.bat").is_file() || project_dir.join("mobileSetup").join("gradlew.bat").is_file() {
+        tasks.push(json!({ "id": "gradle_test", "label": "Android Unit Tests", "command": "gradlew testDebugUnitTest" }));
+    }
+    if project_dir.join("package.json").is_file() {
+        tasks.push(json!({ "id": "npm_test", "label": "NPM Test", "command": "npm test" }));
+    }
+    if project_dir.join("pyproject.toml").is_file() || project_dir.join("pytest.ini").is_file() {
+        tasks.push(json!({ "id": "pytest", "label": "Pytest", "command": "pytest" }));
+    }
+    if project_dir.join(".git").exists() {
+        tasks.push(json!({ "id": "git_status", "label": "Git Status", "command": "git status -sb" }));
+        tasks.push(json!({ "id": "git_log", "label": "Recent Commits", "command": "git log -n 10 --oneline" }));
+    }
+    tasks
+}
+
+async fn api_project_tasks(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let tasks = discover_project_tasks(Path::new(&proj.path));
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+#[derive(Deserialize)]
+struct RunTaskReq {
+    task_id: String,
+}
+
+fn resolve_project_task_command(
+    base_dir: &Path,
+    task_id: &str,
+) -> Result<(&'static str, Vec<&'static str>, std::path::PathBuf), String> {
+    match task_id.trim() {
+        "cargo_check" => {
+            let wd = if base_dir.join("Cargo.toml").is_file() {
+                base_dir.to_path_buf()
+            } else {
+                base_dir.join("pcSetup")
+            };
+            Ok(("cargo", vec!["check"], wd))
+        }
+        "cargo_test" => {
+            let wd = if base_dir.join("Cargo.toml").is_file() {
+                base_dir.to_path_buf()
+            } else {
+                base_dir.join("pcSetup")
+            };
+            Ok(("cargo", vec!["test"], wd))
+        }
+        "gradle_test" => {
+            let wd = if base_dir.join("gradlew.bat").is_file() {
+                base_dir.to_path_buf()
+            } else {
+                base_dir.join("mobileSetup")
+            };
+            Ok(("cmd.exe", vec!["/C", "gradlew.bat", "testDebugUnitTest"], wd))
+        }
+        "npm_test" => Ok(("npm.cmd", vec!["test"], base_dir.to_path_buf())),
+        "pytest" => Ok(("pytest", vec![], base_dir.to_path_buf())),
+        "git_status" => Ok(("git.exe", vec!["status", "-sb"], base_dir.to_path_buf())),
+        "git_log" => Ok(("git.exe", vec!["log", "-n", "10", "--oneline"], base_dir.to_path_buf())),
+        other => Err(format!("Unsupported task_id '{}'", other)),
+    }
+}
+
+async fn api_run_project_task(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RunTaskReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let task_id = req.task_id.trim().to_string();
+    let base_dir = std::path::PathBuf::from(&proj.path);
+
+    let result = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let start = Instant::now();
+        let (prog, args, workdir) = resolve_project_task_command(&base_dir, &task_id)?;
+
+        let res = run_hidden_cmd(prog, &args, Some(&workdir), Duration::from_secs(90))?;
+        let combined = if res.stderr.trim().is_empty() {
+            res.stdout
+        } else if res.stdout.trim().is_empty() {
+            res.stderr
+        } else {
+            format!("{}\n{}", res.stdout.trim_end(), res.stderr.trim_end())
+        };
+        let clipped: String = combined.chars().take(16_000).collect();
+        Ok(json!({
+            "task_id": task_id,
+            "exit_code": res.code,
+            "success": !res.timed_out && res.code == 0,
+            "timed_out": res.timed_out,
+            "duration_ms": start.elapsed().as_millis(),
+            "output": clipped,
+        }))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+struct TaskStreamQuery {
+    token: Option<String>,
+    task_id: Option<String>,
+}
+
+async fn ws_project_task_stream(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<TaskStreamQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ip = addr.ip().to_string();
+    let tok = q.token.unwrap_or_default();
+    let already_authed = if !tok.is_empty() {
+        if !state.auth.verify_token_with_ip(&tok, Some(&ip)) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized WebSocket token" })),
+            )
+                .into_response();
+        }
+        true
+    } else {
+        false
+    };
+
+    let initial_task = q.task_id;
+    ws.on_upgrade(move |socket| {
+        handle_project_task_stream_socket(socket, state, project_id, ip, already_authed, initial_task)
+    })
+}
+
+async fn handle_project_task_stream_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    project_id: String,
+    client_ip: String,
+    already_authed: bool,
+    initial_task_id: Option<String>,
+) {
+    use tokio::io::AsyncReadExt;
+
+    if !already_authed {
+        let auth_result = tokio::time::timeout(Duration::from_secs(6), socket.next()).await;
+        let Some((token, _)) = parse_ws_auth_frame(auth_result) else {
+            let _ = socket.close().await;
+            return;
+        };
+        if !state.auth.verify_token_with_ip(&token, Some(&client_ip)) {
+            let _ = socket.close().await;
+            return;
+        }
+    }
+
+    let cfg = state.config_snapshot();
+    let proj = match resolve_project_with_config(&cfg, &project_id) {
+        Ok(p) => p,
+        Err(err) => {
+            let _ = socket
+                .send(Message::Text(json!({ "type": "error", "message": err }).to_string().into()))
+                .await;
+            let _ = socket.close().await;
+            return;
+        }
+    };
+
+    let task_id = if let Some(tid) = initial_task_id.filter(|s| !s.trim().is_empty()) {
+        tid.trim().to_string()
+    } else {
+        match tokio::time::timeout(Duration::from_secs(10), socket.next()).await {
+            Ok(Some(Ok(Message::Text(txt)))) => serde_json::from_str::<Value>(&txt)
+                .ok()
+                .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("start"))
+                .and_then(|v| v.get("task_id").and_then(|t| t.as_str()).map(|s| s.trim().to_string()))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    };
+
+    if task_id.is_empty() {
+        let _ = socket
+            .send(Message::Text(
+                json!({ "type": "error", "message": "Missing task_id" }).to_string().into(),
+            ))
+            .await;
+        let _ = socket.close().await;
+        return;
+    }
+
+    let base_dir = std::path::PathBuf::from(&proj.path);
+    let (prog, args, workdir) = match resolve_project_task_command(&base_dir, &task_id) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            let _ = socket
+                .send(Message::Text(json!({ "type": "error", "message": err }).to_string().into()))
+                .await;
+            let _ = socket.close().await;
+            return;
+        }
+    };
+
+    let lower = prog.to_ascii_lowercase();
+    let mut cmd = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        let mut c = tokio::process::Command::new("cmd.exe");
+        c.arg("/C").arg(prog).args(&args);
+        c
+    } else {
+        let mut c = tokio::process::Command::new(prog);
+        c.args(&args);
+        c
+    };
+    cmd.current_dir(&workdir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("CLICOLOR_FORCE", "1")
+        .env("FORCE_COLOR", "1")
+        .env("CARGO_TERM_COLOR", "always");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(HIDDEN_BG_CREATION_FLAGS);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(
+                    json!({ "type": "error", "message": format!("Failed spawning '{}': {}", prog, e) })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            let _ = socket.close().await;
+            return;
+        }
+    };
+
+    let job = ProcessJobObject::new();
+    if let (Some(ref j), Some(pid)) = (&job, child.id()) {
+        let _ = j.assign_pid(pid);
+    }
+
+    let start_ts = Instant::now();
+    let cmd_preview = if args.is_empty() {
+        prog.to_string()
+    } else {
+        format!("{} {}", prog, args.join(" "))
+    };
+    let _ = socket
+        .send(Message::Text(
+            json!({
+                "type": "started",
+                "task_id": task_id,
+                "command": cmd_preview,
+            })
+            .to_string()
+            .into(),
+        ))
+        .await;
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(128);
+    if let Some(mut stdout) = child.stdout.take() {
+        let tx_out = tx.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok(n) = stdout.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                if tx_out
+                    .send(json!({ "type": "chunk", "stream": "stdout", "data": text }))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let tx_err = tx.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                if tx_err
+                    .send(json!({ "type": "chunk", "stream": "stderr", "data": text }))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    drop(tx);
+
+    let (mut sender, mut receiver) = socket.split();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut exit_code: i32 = -1;
+    let mut child_done = false;
+    let mut rx_closed = false;
+
+    loop {
+        if child_done && rx_closed {
+            break;
+        }
+        tokio::select! {
+            chunk_opt = rx.recv(), if !rx_closed => {
+                match chunk_opt {
+                    Some(ev) => {
+                        if sender.send(Message::Text(ev.to_string().into())).await.is_err() {
+                            cancelled.store(true, Ordering::SeqCst);
+                            if let Some(ref j) = job { j.terminate_all(); }
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    None => {
+                        rx_closed = true;
+                    }
+                }
+            }
+            wait_res = child.wait(), if !child_done => {
+                child_done = true;
+                exit_code = wait_res.ok().and_then(|s| s.code()).unwrap_or(-1);
+            }
+            ws_msg = receiver.next() => {
+                match ws_msg {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                            let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            if kind == "stop" || kind == "cancel" {
+                                cancelled.store(true, Ordering::SeqCst);
+                                if let Some(ref j) = job { j.terminate_all(); }
+                                let _ = child.kill().await;
+                            } else if kind == "ping" {
+                                let _ = sender.send(Message::Text(json!({ "type": "pong" }).to_string().into())).await;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                        cancelled.store(true, Ordering::SeqCst);
+                        if let Some(ref j) = job { j.terminate_all(); }
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let _ = sender
+        .send(Message::Text(
+            json!({
+                "type": "done",
+                "task_id": task_id,
+                "exit_code": exit_code,
+                "success": !was_cancelled && exit_code == 0,
+                "cancelled": was_cancelled,
+                "duration_ms": start_ts.elapsed().as_millis(),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await;
+    let _ = sender.close().await;
 }
 
 fn parse_ws_auth_frame(
@@ -1375,4 +2160,33 @@ fn map_project_lookup<T>(res: Result<T, String>) -> Result<T, (StatusCode, Json<
         };
         (code, Json(json!({ "error": e })))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_project_task_command_whitelists_and_blocks_arbitrary() {
+        let tmp = std::env::temp_dir().join("gr_task_resolve_test");
+        let _ = fs::create_dir_all(&tmp);
+        let (prog, args, wd) = resolve_project_task_command(&tmp, "git_status").unwrap();
+        assert_eq!(prog, "git.exe");
+        assert_eq!(args, vec!["status", "-sb"]);
+        assert_eq!(wd, tmp);
+
+        let err = resolve_project_task_command(&tmp, "rm -rf / && calc").unwrap_err();
+        assert!(err.contains("Unsupported task_id"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_parse_ws_auth_frame_valid_and_invalid() {
+        let ok_msg = Message::Text(r#"{"type":"auth","token":"abc123","last_event_id":42}"#.into());
+        let parsed = parse_ws_auth_frame(Ok(Some(Ok(ok_msg))));
+        assert_eq!(parsed, Some(("abc123".to_string(), 42)));
+
+        let bad_msg = Message::Text(r#"{"type":"other","token":"abc123"}"#.into());
+        assert_eq!(parse_ws_auth_frame(Ok(Some(Ok(bad_msg)))), None);
+    }
 }

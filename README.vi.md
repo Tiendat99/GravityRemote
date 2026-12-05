@@ -41,21 +41,21 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 <td width="50%" valign="top">
 
 ### Ứng dụng PC Windows (`pcSetup/`)
-- **Cài đặt & Chạy nền 1 chạm**: Bảng điều khiển WebView2 song ngữ (`VI` / `EN`) 3 trang (**Bắt đầu & Kết nối**, **Dự án**, **Cài đặt**) với 3 bước hướng dẫn trực quan, System Tray và Windows Scheduled Task.
-- **Cầu nối ACP (`agy acp --stdio`)**: Quản lý phiên JSON-RPC 2.0 qua HTTP & WebSocket (cổng mặc định `8765`), hot-reload `config.json` và đồng bộ workspace từ Antigravity Desktop.
-- **Tự động phát hiện không cần cấu hình**: Tích hợp phát sóng mDNS (`_gravity-remote._tcp.local.`), mã QR ghép đôi và quy tắc Windows Firewall chỉ cho phép mạng Private.
-- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) hỗ trợ Light/Dark tại `assets/web_ui/`, tự ghép đôi nhanh qua `?pin=`.
-- **Nâng cấp an toàn**: Khi chạy `Gravity Remote Setup.exe` bản mới hơn, trình cài đặt sẽ dừng gọn các listener đang chạy, giữ nguyên `config.json` & `tokens.json`, cập nhật tệp thực thi và khởi động lại agent.
+- **Cài đặt & Chạy nền 1 chạm**: Bảng điều khiển WebView2 song ngữ (`VI` / `EN`) 3 trang (**Bắt đầu & Kết nối**, **Dự án**, **Cài đặt**) với Loading Spinner đồng nhất, Toast phản hồi, 3 bước hướng dẫn trực quan, System Tray và Windows Scheduled Task.
+- **Chạy nền Không Lag & Chế độ Chơi game Tự động**: Lấy IP/MAC bằng Win32 native (không gọi PowerShell định kỳ), đọc `.git/HEAD` trực tiếp, Windows Job Object diệt sạch tiến trình con, tự ngủ phiên ACP nhàn rỗi, khóa chạy đơn (Named Mutex) và tự kích hoạt **Chế độ Chơi game** khi chạy game DirectX toàn màn hình (`SHQueryUserNotificationState`) + nút bật/tắt trên Tray.
+- **Đồng bộ Tự động Tức thì & Cầu nối ACP (`agy acp --stdio`)**: Win32 FileSystem Watcher theo dõi `config.json`, lịch sử Antigravity và `.git/HEAD`, đẩy delta realtime qua `/ws/events` (`sync_hello`), stream terminal tác vụ dự án hỗ trợ ANSI & dừng `Ctrl+C` (`/ws/projects/{id}/tasks/stream`) và phục vụ ảnh `/api/media` an toàn.
+- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) Sáng/Tối tại `assets/web_ui/` hỗ trợ render Markdown/bảng an toàn, Drawer thu gọn/mở rộng kèm 3 bộ lọc, nút duyệt lệnh động và ghép đôi nhanh qua `?pin=`.
+- **Nâng cấp an toàn**: Khi chạy `Gravity Remote Setup.exe` bản mới hơn, trình cài đặt dừng gọn các listener đang chạy, giữ nguyên `config.json` & `tokens.json`, cập nhật tệp thực thi và khởi động lại agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Ứng dụng Android (`mobileSetup/`)
-- **Tìm PC tức thì & WoL**: Quét song song subnet Wi-Fi `/24`, lắng nghe mDNS (`NsdHelper`), quét mã QR offline (CameraX + ZXing, không cần Google Play Services), Tailscale và đánh thức PC qua Wake-on-LAN (`WoL`).
-- **Điều khiển đa PC & Chuyển nhanh**: Quản lý nhiều máy tính, CRUD dự án + nhập từ Antigravity Desktop (`git init`) qua `ProjectManagerSheet` và nhảy nhanh giữa Desktop / Project / Conversation bằng `QuickSwitcherSheet` (`⚡`).
-- **Chat Streaming, Duyệt tệp & Duyệt lệnh**: Giao diện song ngữ (`VI` / `EN`), suy nghĩ thu gọn, code block tô màu kèm nút Copy, duyệt cây tệp & gợi ý `@file`, gửi ảnh từ Camera/Thư viện, nhập giọng nói và thông báo `ForegroundService` với 3 nút **Allow Once / Allow Always / Deny**.
-- **Thao tác Git, Diff & Quota**: Xem tệp sửa/thêm/xóa, đọc code đánh số dòng, xem Git diff tô màu, thực hiện **Stage / Commit / Pull / Push**, đổi Model/Mode và theo dõi hạn mức quota.
-- **Tương phản WCAG & Bảo mật Keystore**: Bảng màu semantic Sáng/Tối (`GravitySwitch`) và mã hóa token bằng Android Keystore (`AES-256-GCM`).
+- **Tìm PC tức thì, Ghi nhớ Ngữ cảnh & Deep-Link**: Quét Wi-Fi `/24`, mDNS (`NsdHelper`), quét QR offline (CameraX + ZXing), chuyển mạng Tailscale tự động, Wake-on-LAN (`WoL`), khôi phục trọn vẹn PC/Project/Hội thoại/Model/Mode/Bản nháp sau Cold Start và bấm thông báo nhảy đúng máy & hội thoại.
+- **Nav Bar Thông minh & Quản lý Đa PC**: Quản lý nhiều máy tính, CRUD dự án qua `ProjectManagerSheet` (nhập từ Desktop, `git init`), và `HistoryDrawer` hỗ trợ **Thu gọn/Mở rộng theo Dự án** cùng 3 chế độ lọc (**Theo dự án**, **Đang chạy**, **Gần đây**).
+- **Bộ Render Chat Giàu Định dạng**: Bảng GFM (cuộn ngang + toàn màn hình + chép CSV/MD), Callout GitHub, Task List, liên kết `https://` & `file:///` bấm mở Code Viewer highlight đúng dòng, ảnh inline + Lightbox phóng to/thu nhỏ, thẻ lựa chọn tương tác & duyệt lệnh động, Quick Reply chips, Tìm trong chat, Chép văn bản thuần, Chỉnh sửa & gửi lại, Xuất `.md` và thống kê thời gian Turn.
+- **Git Thông minh & Terminal Tác vụ Stream**: Xem diff tô màu, thực hiện **Stage / Commit (gợi ý Commit Message) / Pull / Push / Chuyển nhánh Git**, và chạy tác vụ dự án với log ANSI thời gian thực + nút **Dừng (Ctrl+C)**.
+- **Bảo mật & Hệ sinh thái**: Tương phản chuẩn WCAG Sáng/Tối, mã hóa token bằng Android Keystore (`AES-256-GCM`), **Khóa ứng dụng bằng Sinh trắc học / Mã khóa**, và **Widget Màn hình chính Android** (trạng thái PC, lệnh chờ duyệt, % Quota, mở nhanh Workspace & Giọng nói).
 
 </td>
 </tr>

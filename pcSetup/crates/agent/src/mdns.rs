@@ -31,14 +31,14 @@ pub fn spawn_mdns_broadcaster(host_name: String, port: u16) -> MdnsHandle {
         let _ = sock.set_read_timeout(Some(Duration::from_millis(400)));
 
         let mut last_announce = Instant::now() - Duration::from_secs(60);
-        let mut cached_ips = discover_lan_ipv4s(port);
+        let mut cached_ips = discover_lan_ipv4s();
         let mut last_ip_refresh = Instant::now();
         let mut buf = [0u8; 2048];
         let dest = SocketAddrV4::new(MDNS_ADDR, MDNS_PORT);
 
         while !stop_flag.load(Ordering::SeqCst) {
             if last_ip_refresh.elapsed() >= Duration::from_secs(30) {
-                cached_ips = discover_lan_ipv4s(port);
+                cached_ips = discover_lan_ipv4s();
                 last_ip_refresh = Instant::now();
             }
 
@@ -79,15 +79,8 @@ fn bind_mdns_socket() -> std::io::Result<UdpSocket> {
     Ok(sock)
 }
 
-fn discover_lan_ipv4s(port: u16) -> Vec<Ipv4Addr> {
-    let Ok(snap) = network::inspect_network(port) else {
-        return Vec::new();
-    };
-    snap.ips
-        .into_iter()
-        .filter(|e| !e.is_virtual && !e.is_tailscale)
-        .filter_map(|e| e.ip.parse::<Ipv4Addr>().ok())
-        .collect()
+fn discover_lan_ipv4s() -> Vec<Ipv4Addr> {
+    network::discover_lan_ipv4s_native()
 }
 
 pub fn sanitize_dns_label(raw: &str) -> String {

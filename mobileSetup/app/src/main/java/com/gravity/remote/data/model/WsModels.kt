@@ -41,6 +41,7 @@ sealed class WsEvent {
         override val eventId: Long,
         val text: String,
         val hasImages: Boolean = false,
+        val attachments: List<MediaAttachmentRef> = emptyList(),
         val clientMsgId: String? = null,
     ) : WsEvent()
 
@@ -60,6 +61,40 @@ sealed class WsEvent {
         val name: String,
         val argsPretty: String,
         val status: String,
+        val kind: String = "",
+        val locations: List<String> = emptyList(),
+        val diffOld: String? = null,
+        val diffNew: String? = null,
+        val outputPreview: String? = null,
+    ) : WsEvent()
+
+    data class MediaBlockEvent(
+        override val eventId: Long,
+        val role: String = "assistant",
+        val mediaId: String = "",
+        val url: String = "",
+        val mimeType: String = "image/png",
+        val alt: String = "",
+    ) : WsEvent()
+
+    data class ResourceCardEvent(
+        override val eventId: Long,
+        val role: String = "assistant",
+        val uri: String = "",
+        val name: String = "",
+        val mimeType: String = "",
+        val previewText: String = "",
+    ) : WsEvent()
+
+    data class PlanUpdated(
+        override val eventId: Long,
+        val steps: List<PlanStepItem>,
+    ) : WsEvent()
+
+    data class ChoicePromptEvent(
+        override val eventId: Long,
+        val callId: String,
+        val questions: List<InteractiveQuestionItem>,
     ) : WsEvent()
 
     data class ApprovalRequired(
@@ -107,6 +142,63 @@ sealed class WsEvent {
 
     data class ProjectsUpdated(
         override val eventId: Long,
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class ConversationsUpdated(
+        override val eventId: Long = 0L,
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class SessionCreated(
+        override val eventId: Long = 0L,
+        val sessionId: String = "",
+        val projectId: String = "",
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class SessionClosed(
+        override val eventId: Long = 0L,
+        val sessionId: String = "",
+        val projectId: String = "",
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class ProjectGitUpdated(
+        override val eventId: Long = 0L,
+        val projectId: String = "",
+        val branch: String = "",
+    ) : WsEvent()
+
+    data class PcStatusUpdated(
+        override val eventId: Long = 0L,
+        val gamingMode: Boolean = false,
+        val gamingModeManual: Boolean = false,
+        val activeSessionsCount: Int = 0,
+    ) : WsEvent()
+
+    data class PcConfigUpdated(
+        override val eventId: Long = 0L,
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class SyncDelta(
+        override val eventId: Long = 0L,
+        val projectsV: Long = 0L,
+        val conversationsV: Long = 0L,
+        val sessionsV: Long = 0L,
+        val configV: Long = 0L,
+        val projectsChanged: Boolean = false,
+        val conversationsChanged: Boolean = false,
+        val sessionsChanged: Boolean = false,
+        val configChanged: Boolean = false,
+        val gamingMode: Boolean = false,
+        val activeSessionsCount: Int = 0,
+    ) : WsEvent()
+
+    data class Pong(
+        override val eventId: Long = 0L,
+        val ts: Long = 0L,
     ) : WsEvent()
 
     data class PcEventEnvelope(
@@ -178,6 +270,25 @@ object WsProtocol {
     fun encodePing(): String =
         JsonObject(mapOf("type" to JsonPrimitive("ping"))).toString()
 
+    fun encodeSyncHello(
+        projectsV: Long,
+        conversationsV: Long,
+        sessionsV: Long,
+        configV: Long,
+    ): String = JsonObject(
+        mapOf(
+            "type" to JsonPrimitive("sync_hello"),
+            "versions" to JsonObject(
+                mapOf(
+                    "projects_v" to JsonPrimitive(projectsV),
+                    "conversations_v" to JsonPrimitive(conversationsV),
+                    "sessions_v" to JsonPrimitive(sessionsV),
+                    "config_v" to JsonPrimitive(configV),
+                )
+            ),
+        )
+    ).toString()
+
     fun parseIncoming(raw: String, nowMs: Long = System.currentTimeMillis()): WsEvent? {
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
         return parseObject(obj, nowMs)
@@ -201,12 +312,25 @@ object WsProtocol {
                 model = obj.str("model"),
                 mode = obj.str("mode").ifBlank { "default" },
             )
-            "user_message" -> WsEvent.UserMessageEvent(
-                eventId = eventId,
-                text = obj.str("text"),
-                hasImages = obj["has_images"]?.jsonPrimitive?.booleanOrNull == true,
-                clientMsgId = obj.str("client_msg_id").ifBlank { null },
-            )
+            "user_message" -> {
+                val atts = (obj["attachments"] as? JsonArray)?.mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val url = o.str("url").ifBlank { return@mapNotNull null }
+                    MediaAttachmentRef(
+                        mediaId = o.str("media_id"),
+                        url = url,
+                        mimeType = o.str("mime_type").ifBlank { "image/png" },
+                        filename = o.str("filename"),
+                    )
+                }.orEmpty()
+                WsEvent.UserMessageEvent(
+                    eventId = eventId,
+                    text = obj.str("text"),
+                    hasImages = obj["has_images"]?.jsonPrimitive?.booleanOrNull == true || atts.isNotEmpty(),
+                    attachments = atts,
+                    clientMsgId = obj.str("client_msg_id").ifBlank { null },
+                )
+            }
             "thought_delta" -> WsEvent.ThoughtDelta(
                 eventId = eventId,
                 text = obj.str("text"),
@@ -218,12 +342,73 @@ object WsProtocol {
             "tool_call" -> {
                 val argsEl = obj["args"]
                 val argsPretty = formatJsonElement(argsEl)
+                val locs = (obj["locations"] as? JsonArray)?.mapNotNull { el ->
+                    when (el) {
+                        is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+                        is JsonObject -> {
+                            val p = el.str("path").ifBlank { el.str("uri") }
+                            val line = el["line"]?.jsonPrimitive?.longOrNull
+                            if (p.isBlank()) null else if (line != null) "$p:$line" else p
+                        }
+                        else -> null
+                    }
+                }.orEmpty()
+                val diffObj = obj["diff"] as? JsonObject
                 WsEvent.ToolCall(
                     eventId = eventId,
                     callId = obj.str("call_id"),
                     name = obj.str("name").ifBlank { "tool" },
                     argsPretty = argsPretty,
                     status = obj.str("status").ifBlank { "running" },
+                    kind = obj.str("kind"),
+                    locations = locs,
+                    diffOld = diffObj?.str("oldText")?.ifBlank { null },
+                    diffNew = diffObj?.str("newText")?.ifBlank { null },
+                    outputPreview = obj.str("output_preview").ifBlank { null },
+                )
+            }
+            "media_block" -> WsEvent.MediaBlockEvent(
+                eventId = eventId,
+                role = obj.str("role").ifBlank { "assistant" },
+                mediaId = obj.str("media_id"),
+                url = obj.str("url"),
+                mimeType = obj.str("mime_type").ifBlank { "image/png" },
+                alt = obj.str("alt"),
+            )
+            "resource_card" -> WsEvent.ResourceCardEvent(
+                eventId = eventId,
+                role = obj.str("role").ifBlank { "assistant" },
+                uri = obj.str("uri"),
+                name = obj.str("name").ifBlank { obj.str("uri") },
+                mimeType = obj.str("mime_type"),
+                previewText = obj.str("preview_text"),
+            )
+            "plan_updated" -> {
+                val steps = (obj["steps"] as? JsonArray)?.mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val title = o.str("title").ifBlank { return@mapNotNull null }
+                    PlanStepItem(title = title, status = o.str("status").ifBlank { "pending" })
+                }.orEmpty()
+                WsEvent.PlanUpdated(eventId = eventId, steps = steps)
+            }
+            "choice_prompt" -> {
+                val questions = (obj["questions"] as? JsonArray)?.mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val qText = o.str("question").ifBlank { return@mapNotNull null }
+                    val opts = (o["options"] as? JsonArray)?.mapNotNull { opt ->
+                        (opt as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    }.orEmpty()
+                    InteractiveQuestionItem(
+                        question = qText,
+                        options = opts,
+                        isMultiSelect = o["is_multi_select"]?.jsonPrimitive?.booleanOrNull == true,
+                    )
+                }.orEmpty()
+                if (questions.isEmpty()) null
+                else WsEvent.ChoicePromptEvent(
+                    eventId = eventId,
+                    callId = obj.str("call_id"),
+                    questions = questions,
                 )
             }
             "approval_required" -> parseApprovalObject(obj, nowMs)
@@ -261,7 +446,61 @@ object WsProtocol {
                 }.orEmpty()
                 WsEvent.HistoryReplace(eventId = eventId, events = list)
             }
-            "projects_updated" -> WsEvent.ProjectsUpdated(eventId = eventId)
+            "projects_updated" -> WsEvent.ProjectsUpdated(
+                eventId = eventId,
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "conversations_updated" -> WsEvent.ConversationsUpdated(
+                eventId = eventId,
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "session_created" -> WsEvent.SessionCreated(
+                eventId = eventId,
+                sessionId = obj.str("session_id"),
+                projectId = obj.str("project_id"),
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "session_closed" -> WsEvent.SessionClosed(
+                eventId = eventId,
+                sessionId = obj.str("session_id"),
+                projectId = obj.str("project_id"),
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "project_git_updated" -> WsEvent.ProjectGitUpdated(
+                eventId = eventId,
+                projectId = obj.str("project_id"),
+                branch = obj.str("branch"),
+            )
+            "pc_status_updated" -> WsEvent.PcStatusUpdated(
+                eventId = eventId,
+                gamingMode = obj["gaming_mode"]?.jsonPrimitive?.booleanOrNull == true,
+                gamingModeManual = obj["gaming_mode_manual"]?.jsonPrimitive?.booleanOrNull == true,
+                activeSessionsCount = obj["active_sessions_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+            )
+            "pc_config_updated" -> WsEvent.PcConfigUpdated(
+                eventId = eventId,
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "sync_delta" -> {
+                val v = obj["versions"] as? JsonObject
+                WsEvent.SyncDelta(
+                    eventId = eventId,
+                    projectsV = v?.get("projects_v")?.jsonPrimitive?.longOrNull ?: 0L,
+                    conversationsV = v?.get("conversations_v")?.jsonPrimitive?.longOrNull ?: 0L,
+                    sessionsV = v?.get("sessions_v")?.jsonPrimitive?.longOrNull ?: 0L,
+                    configV = v?.get("config_v")?.jsonPrimitive?.longOrNull ?: 0L,
+                    projectsChanged = obj["projects_changed"]?.jsonPrimitive?.booleanOrNull == true,
+                    conversationsChanged = obj["conversations_changed"]?.jsonPrimitive?.booleanOrNull == true,
+                    sessionsChanged = obj["sessions_changed"]?.jsonPrimitive?.booleanOrNull == true,
+                    configChanged = obj["config_changed"]?.jsonPrimitive?.booleanOrNull == true,
+                    gamingMode = obj["gaming_mode"]?.jsonPrimitive?.booleanOrNull == true,
+                    activeSessionsCount = obj["active_sessions_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+                )
+            }
+            "pong" -> WsEvent.Pong(
+                eventId = eventId,
+                ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
             "pc_event" -> {
                 val innerObj = obj["event"] as? JsonObject ?: return null
                 val inner = parseObject(innerObj, nowMs) ?: return null

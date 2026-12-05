@@ -117,6 +117,7 @@ enum SessionCommand {
         reply: oneshot::Sender<Result<(), String>>,
     },
     Cancel,
+    Sleep,
     Close,
 }
 
@@ -139,6 +140,7 @@ struct SessionInner {
     source: Mutex<String>,
     app_data_dir: Mutex<String>,
     updated_at: Mutex<String>,
+    last_activity: Mutex<Instant>,
     context_used: Mutex<Option<u64>>,
     context_size: Mutex<Option<u64>>,
     is_test: bool,
@@ -157,6 +159,7 @@ struct SessionInner {
 impl SessionInner {
     fn touch_updated(&self) {
         *self.updated_at.lock().unwrap() = chrono::Utc::now().to_rfc3339();
+        *self.last_activity.lock().unwrap() = Instant::now();
     }
 
     fn emit(&self, payload: Value) -> Value {
@@ -392,6 +395,40 @@ impl SessionInner {
     }
 }
 
+pub struct SyncClockSnapshot {
+    pub projects_v: u64,
+    pub conversations_v: u64,
+    pub sessions_v: u64,
+    pub config_v: u64,
+}
+
+struct SyncClock {
+    projects_v: AtomicU64,
+    conversations_v: AtomicU64,
+    sessions_v: AtomicU64,
+    config_v: AtomicU64,
+}
+
+impl SyncClock {
+    fn new() -> Self {
+        Self {
+            projects_v: AtomicU64::new(1),
+            conversations_v: AtomicU64::new(1),
+            sessions_v: AtomicU64::new(1),
+            config_v: AtomicU64::new(1),
+        }
+    }
+
+    fn snapshot(&self) -> SyncClockSnapshot {
+        SyncClockSnapshot {
+            projects_v: self.projects_v.load(Ordering::Relaxed),
+            conversations_v: self.conversations_v.load(Ordering::Relaxed),
+            sessions_v: self.sessions_v.load(Ordering::Relaxed),
+            config_v: self.config_v.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct SessionManager {
     config: Arc<RwLock<BridgeConfig>>,
     persist_sessions: bool,
@@ -400,8 +437,12 @@ pub struct SessionManager {
     usage_cache: Mutex<Option<(Instant, UsageResponse)>>,
     models_cache: Mutex<Option<(Instant, Vec<ModelInfo>)>>,
     conversations_cache: Mutex<Option<(Instant, Vec<AcpConversationSummary>)>>,
+    conversations_disk_fp: Mutex<u64>,
+    conversations_inflight: tokio::sync::Mutex<()>,
     shared_commands: Arc<Mutex<Vec<SlashCommandInfo>>>,
     pc_events_tx: broadcast::Sender<Value>,
+    gaming_mode_override: AtomicBool,
+    sync_clock: SyncClock,
 }
 
 impl SessionManager {
@@ -411,6 +452,7 @@ impl SessionManager {
 
     pub fn new_with_persistence(config: Arc<RwLock<BridgeConfig>>, persist_sessions: bool) -> Self {
         let (pc_events_tx, _) = broadcast::channel(512);
+        let manual_gaming = config.read().unwrap().gaming_mode_manual;
         let mgr = Self {
             config,
             persist_sessions,
@@ -419,13 +461,157 @@ impl SessionManager {
             usage_cache: Mutex::new(None),
             models_cache: Mutex::new(None),
             conversations_cache: Mutex::new(None),
+            conversations_disk_fp: Mutex::new(0),
+            conversations_inflight: tokio::sync::Mutex::new(()),
             shared_commands: Arc::new(Mutex::new(Vec::new())),
             pc_events_tx,
+            gaming_mode_override: AtomicBool::new(manual_gaming),
+            sync_clock: SyncClock::new(),
         };
         if persist_sessions {
             mgr.load_persisted_sessions();
         }
         mgr
+    }
+
+    pub fn sync_clock_snapshot(&self) -> SyncClockSnapshot {
+        self.sync_clock.snapshot()
+    }
+
+    pub fn bump_projects_and_config_version(&self) -> u64 {
+        self.sync_clock.config_v.fetch_add(1, Ordering::SeqCst);
+        self.sync_clock.projects_v.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn bump_conversations_version(&self) -> u64 {
+        self.sync_clock.conversations_v.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn bump_sessions_version(&self) -> u64 {
+        self.sync_clock.sessions_v.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn is_gaming_mode(&self) -> bool {
+        if self.gaming_mode_override.load(Ordering::Relaxed) {
+            return true;
+        }
+        let auto_enabled = self.config.read().unwrap().gaming_mode_auto;
+        auto_enabled && gravity_remote_core::win::is_fullscreen_gaming_active()
+    }
+
+    pub fn gaming_mode_manual(&self) -> bool {
+        self.gaming_mode_override.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gaming_mode_manual(&self, enabled: bool) {
+        self.gaming_mode_override.store(enabled, Ordering::SeqCst);
+        gravity_remote_core::win::set_current_process_priority(enabled);
+        let active_sessions = self.live_session_count();
+        self.broadcast_pc_event(json!({
+            "type": "pc_status_updated",
+            "gaming_mode": self.is_gaming_mode(),
+            "gaming_mode_manual": enabled,
+            "active_sessions_count": active_sessions,
+        }));
+    }
+
+    pub fn live_session_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.live_loop_running.load(Ordering::Relaxed) && !s.is_test)
+            .count()
+    }
+
+    pub fn broadcast_pc_event(&self, event: Value) {
+        let _ = self.pc_events_tx.send(event);
+    }
+
+    pub fn start_background_reaper(self: &Arc<Self>) {
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut last_gaming = mgr.is_gaming_mode();
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let now_gaming = mgr.is_gaming_mode();
+                if now_gaming != last_gaming {
+                    last_gaming = now_gaming;
+                    gravity_remote_core::win::set_current_process_priority(now_gaming);
+                    mgr.broadcast_pc_event(json!({
+                        "type": "pc_status_updated",
+                        "gaming_mode": now_gaming,
+                        "gaming_mode_manual": mgr.gaming_mode_manual(),
+                        "active_sessions_count": mgr.live_session_count(),
+                    }));
+                }
+                mgr.reap_idle_sessions();
+            }
+        });
+    }
+
+    /// Puts idle ACP sessions to sleep (dormant) once they exceed idle TTL (3m in Gaming Mode,
+    /// otherwise `idle_session_timeout_minutes`, default 10m), releasing `agy.exe` + MCP processes.
+    pub fn reap_idle_sessions(&self) {
+        let gaming = self.is_gaming_mode();
+        let cfg_mins = self.config.read().unwrap().idle_session_timeout_minutes.max(1);
+        let ttl = if gaming {
+            Duration::from_secs(3 * 60)
+        } else {
+            Duration::from_secs(cfg_mins * 60)
+        };
+
+        let to_sleep: Vec<Arc<SessionInner>> = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .values()
+                .filter(|s| {
+                    !s.is_test
+                        && s.live_loop_running.load(Ordering::Relaxed)
+                        && *s.status.lock().unwrap() == "idle"
+                        && s.pending_approval.lock().unwrap().is_none()
+                        && s.last_activity.lock().unwrap().elapsed() >= ttl
+                })
+                .cloned()
+                .collect()
+        };
+
+        for s in to_sleep {
+            let tx = s.cmd_tx.lock().unwrap().clone();
+            let _ = tx.try_send(SessionCommand::Sleep);
+        }
+    }
+
+    /// Enforces `max_live_acp_sessions` (default 2) by sleeping the least-recently-used idle session.
+    fn enforce_live_session_cap(&self, except_session_id: &str) {
+        let max_live = self.config.read().unwrap().max_live_acp_sessions.max(1);
+        let mut live_idle: Vec<(Instant, Arc<SessionInner>)> = Vec::new();
+        let mut live_total = 0usize;
+        {
+            let guard = self.sessions.lock().unwrap();
+            for s in guard.values() {
+                if s.is_test || !s.live_loop_running.load(Ordering::Relaxed) {
+                    continue;
+                }
+                live_total += 1;
+                if s.id == except_session_id {
+                    continue;
+                }
+                if *s.status.lock().unwrap() == "idle" && s.pending_approval.lock().unwrap().is_none() {
+                    let last = *s.last_activity.lock().unwrap();
+                    live_idle.push((last, Arc::clone(s)));
+                }
+            }
+        }
+        if live_total >= max_live && !live_idle.is_empty() {
+            live_idle.sort_by_key(|(at, _)| *at);
+            let excess = (live_total + 1).saturating_sub(max_live);
+            for (_, s) in live_idle.into_iter().take(excess) {
+                let tx = s.cmd_tx.lock().unwrap().clone();
+                let _ = tx.try_send(SessionCommand::Sleep);
+            }
+        }
     }
 
     pub fn subscribe_pc_events(&self) -> broadcast::Receiver<Value> {
@@ -438,8 +624,10 @@ impl SessionManager {
 
     pub fn notify_projects_updated(&self) {
         self.invalidate_conversations_cache();
+        let v = self.bump_projects_and_config_version();
         let _ = self.pc_events_tx.send(json!({
             "type": "projects_updated",
+            "sync_version": v,
         }));
     }
 
@@ -531,6 +719,7 @@ impl SessionManager {
                     meta.app_data_dir
                 }),
                 updated_at: Mutex::new(meta.updated_at),
+                last_activity: Mutex::new(Instant::now()),
                 context_used: Mutex::new(None),
                 context_size: Mutex::new(None),
                 is_test: false,
@@ -617,6 +806,7 @@ impl SessionManager {
             source: Mutex::new("mobile".to_string()),
             app_data_dir: Mutex::new(app_dir.clone()),
             updated_at: Mutex::new(now),
+            last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
             is_test: false,
@@ -632,6 +822,7 @@ impl SessionManager {
             cmd_tx: Mutex::new(cmd_tx),
         });
         inner.persist_meta();
+        self.enforce_live_session_cap(&session_id);
 
         let agy_exe = cfg_snap.agy_executable.clone();
         let cwd = PathBuf::from(&project.path);
@@ -654,17 +845,46 @@ impl SessionManager {
         self.sessions
             .lock()
             .unwrap()
-            .insert(session_id, Arc::clone(&inner));
+            .insert(session_id.clone(), Arc::clone(&inner));
         *self.conversations_cache.lock().unwrap() = None;
+        let sv = self.bump_sessions_version();
+        let _ = self.pc_events_tx.send(json!({
+            "type": "session_created",
+            "session_id": session_id,
+            "project_id": project.id,
+            "sync_version": sv,
+        }));
 
         Ok(inner.to_summary())
     }
 
     async fn fetch_acp_conversations_cached(&self, force_refresh: bool) -> Option<Vec<AcpConversationSummary>> {
+        let gaming = self.is_gaming_mode();
+        let disk_fp = acp::local_conversations_fingerprint();
+
         if !force_refresh {
             let guard = self.conversations_cache.lock().unwrap();
+            let last_fp = *self.conversations_disk_fp.lock().unwrap();
             if let Some((at, ref list)) = *guard {
-                if at.elapsed() < Duration::from_secs(15) {
+                if gaming {
+                    return Some(list.clone());
+                }
+                if (disk_fp != 0 && disk_fp == last_fp) || at.elapsed() < Duration::from_secs(120) {
+                    return Some(list.clone());
+                }
+            } else if gaming {
+                return Some(Vec::new());
+            }
+        }
+
+        // Singleflight dedupe: only one ACP discovery process runs at a time even under burst requests
+        let _inflight = self.conversations_inflight.lock().await;
+        let fresh_fp = acp::local_conversations_fingerprint();
+        if !force_refresh {
+            let guard = self.conversations_cache.lock().unwrap();
+            let last_fp = *self.conversations_disk_fp.lock().unwrap();
+            if let Some((at, ref list)) = *guard {
+                if (fresh_fp != 0 && fresh_fp == last_fp) || at.elapsed() < Duration::from_secs(120) {
                     return Some(list.clone());
                 }
             }
@@ -677,9 +897,14 @@ impl SessionManager {
         .await
         {
             *self.conversations_cache.lock().unwrap() = Some((Instant::now(), list.clone()));
+            *self.conversations_disk_fp.lock().unwrap() = fresh_fp;
             Some(list)
         } else {
-            None
+            self.conversations_cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(_, list)| list.clone())
         }
     }
 
@@ -910,6 +1135,7 @@ impl SessionManager {
             source: Mutex::new(conv.source.clone()),
             app_data_dir: Mutex::new(app_dir.clone()),
             updated_at: Mutex::new(conv.updated_at.clone()),
+            last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
             is_test: false,
@@ -925,6 +1151,8 @@ impl SessionManager {
             cmd_tx: Mutex::new(cmd_tx),
         });
         inner.persist_meta();
+
+        self.enforce_live_session_cap(&conv.id);
 
         let agy_exe = cfg_snap.agy_executable.clone();
         let approval_timeout = cfg_snap.approval_timeout_seconds;
@@ -961,6 +1189,8 @@ impl SessionManager {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
+            self.enforce_live_session_cap(&inner.id);
+            inner.touch_updated();
             let cfg_snap = self.config.read().unwrap().clone();
             let (cmd_tx, cmd_rx) = mpsc::channel(32);
             *inner.cmd_tx.lock().unwrap() = cmd_tx;
@@ -1006,6 +1236,7 @@ impl SessionManager {
             source: Mutex::new("mobile".to_string()),
             app_data_dir: Mutex::new("antigravity-cli".to_string()),
             updated_at: Mutex::new(chrono::Utc::now().to_rfc3339()),
+            last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
             is_test: true,
@@ -1089,6 +1320,7 @@ impl SessionManager {
                     SessionCommand::Cancel => {
                         inner_clone.set_status("idle");
                     }
+                    SessionCommand::Sleep => break,
                     SessionCommand::Close => break,
                 }
             }
@@ -1111,6 +1343,13 @@ impl SessionManager {
                 let _ = fs::remove_file(dir.join(format!("{}.jsonl", stem)));
             }
             *self.conversations_cache.lock().unwrap() = None;
+            let sv = self.bump_sessions_version();
+            let _ = self.pc_events_tx.send(json!({
+                "type": "session_closed",
+                "session_id": s.id,
+                "project_id": s.project_id,
+                "sync_version": sv,
+            }));
             true
         } else {
             false
@@ -1213,13 +1452,34 @@ impl SessionManager {
     }
 
     pub async fn get_models(&self) -> Vec<ModelInfo> {
+        let gaming = self.is_gaming_mode();
         {
             let guard = self.models_cache.lock().unwrap();
             if let Some((at, ref list)) = *guard {
-                if at.elapsed() < Duration::from_secs(120) {
+                if gaming || at.elapsed() < Duration::from_secs(300) {
                     return list.clone();
                 }
             }
+        }
+        if gaming {
+            return vec![
+                ModelInfo {
+                    id: "gemini-4-hydrogen-high".to_string(),
+                    name: "Gemini 4 Hydrogen (High)".to_string(),
+                },
+                ModelInfo {
+                    id: "gemini-4-hydrogen-xhigh".to_string(),
+                    name: "Gemini 4 Hydrogen (XHigh)".to_string(),
+                },
+                ModelInfo {
+                    id: "gemini-4-hydrogen-medium".to_string(),
+                    name: "Gemini 4 Hydrogen (Medium)".to_string(),
+                },
+                ModelInfo {
+                    id: "gemini-4-hydrogen-low".to_string(),
+                    name: "Gemini 4 Hydrogen (Low)".to_string(),
+                },
+            ];
         }
         let exe = self.config.read().unwrap().agy_executable.clone();
         let fetched = tokio::task::spawn_blocking(move || agy::fetch_models(&exe))
@@ -1251,14 +1511,22 @@ impl SessionManager {
     }
 
     pub async fn get_usage(&self) -> Result<UsageResponse, String> {
-        let cache_ttl = Duration::from_secs(self.config.read().unwrap().usage_cache_seconds);
+        let gaming = self.is_gaming_mode();
+        let cache_ttl = Duration::from_secs(self.config.read().unwrap().usage_cache_seconds.max(60));
         {
             let guard = self.usage_cache.lock().unwrap();
             if let Some((at, ref cached)) = *guard {
-                if at.elapsed() < cache_ttl {
+                if gaming || at.elapsed() < cache_ttl {
                     return Ok(cached.clone());
                 }
             }
+        }
+        if gaming {
+            return Ok(UsageResponse {
+                cached_at: chrono::Utc::now().to_rfc3339(),
+                parsed: None,
+                raw_text: "PC is in Gaming Mode (cached quota unavailable yet)".to_string(),
+            });
         }
         let exe = self.config.read().unwrap().agy_executable.clone();
         let res = tokio::task::spawn_blocking(move || agy::fetch_usage(&exe))
@@ -1305,7 +1573,22 @@ impl HistoryAccumulator {
         self.events.push(json!({ "type": kind, "text": text }));
     }
 
-    fn push_tool_call(&mut self, call_id: &str, name: &str, args: Value, status: &str) {
+    fn push_event(&mut self, event: Value) {
+        self.events.push(event);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_tool_call_rich(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        args: Value,
+        status: &str,
+        kind: Option<&str>,
+        locations: Option<Value>,
+        diff: Option<Value>,
+        output_preview: Option<String>,
+    ) {
         if !call_id.is_empty() {
             if let Some(existing) = self.events.iter_mut().rev().find(|ev| {
                 ev.get("type").and_then(|v| v.as_str()) == Some("tool_call")
@@ -1319,18 +1602,112 @@ impl HistoryAccumulator {
                         obj.insert("args".to_string(), args);
                     }
                     obj.insert("status".to_string(), json!(status));
+                    if let Some(k) = kind.filter(|s| !s.is_empty()) {
+                        obj.insert("kind".to_string(), json!(k));
+                    }
+                    if let Some(locs) = locations {
+                        obj.insert("locations".to_string(), locs);
+                    }
+                    if let Some(d) = diff {
+                        obj.insert("diff".to_string(), d);
+                    }
+                    if let Some(out) = output_preview {
+                        obj.insert("output_preview".to_string(), json!(out));
+                    }
                 }
                 return;
             }
         }
-        self.events.push(json!({
+        let mut ev = json!({
             "type": "tool_call",
             "call_id": call_id,
             "name": name,
             "args": args,
             "status": status,
-        }));
+        });
+        if let Some(obj) = ev.as_object_mut() {
+            if let Some(k) = kind.filter(|s| !s.is_empty()) {
+                obj.insert("kind".to_string(), json!(k));
+            }
+            if let Some(locs) = locations {
+                obj.insert("locations".to_string(), locs);
+            }
+            if let Some(d) = diff {
+                obj.insert("diff".to_string(), d);
+            }
+            if let Some(out) = output_preview {
+                obj.insert("output_preview".to_string(), json!(out));
+            }
+        }
+        self.events.push(ev);
     }
+
+    #[cfg(test)]
+    fn push_tool_call(&mut self, call_id: &str, name: &str, args: Value, status: &str) {
+        self.push_tool_call_rich(call_id, name, args, status, None, None, None, None);
+    }
+}
+
+fn decode_base64_bytes(raw: &str) -> Option<Vec<u8>> {
+    let cleaned = raw
+        .split_once("base64,")
+        .map(|(_, b)| b)
+        .unwrap_or(raw);
+    let mut out = Vec::with_capacity((cleaned.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in cleaned.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "bin",
+    }
+}
+
+fn save_session_media_base64(
+    session_id: &str,
+    base64_data: &str,
+    mime_type: &str,
+) -> Option<(String, String)> {
+    let bytes = decode_base64_bytes(base64_data)?;
+    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        return None;
+    }
+    let dir = gravity_remote_core::config::attachments_dir(session_id);
+    fs::create_dir_all(&dir).ok()?;
+    let ext = extension_for_mime(mime_type);
+    let media_id = format!(
+        "m_{}_{}.{}",
+        chrono::Utc::now().timestamp_millis(),
+        rand::random::<u32>(),
+        ext
+    );
+    let path = dir.join(&media_id);
+    fs::write(&path, &bytes).ok()?;
+    let url = format!("/api/sessions/{}/media/{}", session_id, media_id);
+    Some((media_id, url))
 }
 
 async fn dispatch_prompt_to_acp(
@@ -1352,10 +1729,30 @@ async fn dispatch_prompt_to_acp(
     inner.touch_updated();
     inner.persist_meta();
 
+    let mut saved_attachments: Vec<Value> = Vec::new();
+    for (idx, img) in prompt.images.iter().enumerate() {
+        let filename = img
+            .filename
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("image_{}.{}", idx + 1, extension_for_mime(&img.mime_type)));
+        if let Some((media_id, url)) =
+            save_session_media_base64(&inner.id, &img.base64_data, &img.mime_type)
+        {
+            saved_attachments.push(json!({
+                "media_id": media_id,
+                "url": url,
+                "mime_type": img.mime_type,
+                "filename": filename,
+            }));
+        }
+    }
+
     inner.emit(json!({
         "type": "user_message",
         "text": prompt.text,
         "has_images": !prompt.images.is_empty(),
+        "attachments": saved_attachments,
         "client_msg_id": prompt.client_msg_id,
     }));
 
@@ -1531,6 +1928,10 @@ async fn run_acp_session_loop(
                         } else {
                             inner.set_status("idle");
                         }
+                    }
+                    SessionCommand::Sleep => {
+                        proc.terminate().await;
+                        break;
                     }
                     SessionCommand::Close => {
                         closed_explicitly = true;
@@ -1749,6 +2150,10 @@ async fn run_acp_session_loop(
                                                 decision = "deny".to_string();
                                                 break;
                                             }
+                                            SessionCommand::Sleep => {
+                                                decision = "deny".to_string();
+                                                break;
+                                            }
                                             SessionCommand::Close => {
                                                 closed_explicitly = true;
                                                 decision = "deny".to_string();
@@ -1804,6 +2209,239 @@ async fn run_acp_session_loop(
     }
 }
 
+type ToolCallDetailsTuple = (
+    String,
+    String,
+    Value,
+    String,
+    Option<String>,
+    Option<Value>,
+    Option<Value>,
+    Option<String>,
+);
+
+fn extract_tool_call_details(update: &Value) -> ToolCallDetailsTuple {
+    let call_id = update
+        .get("toolCallId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let name = update
+        .get("title")
+        .or_else(|| update.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("tool")
+        .to_string();
+    let args = update
+        .get("rawInput")
+        .or_else(|| update.get("args"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let status = update
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("running")
+        .to_string();
+    let kind = update
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let locations = update
+        .get("locations")
+        .filter(|v| v.is_array() && !v.as_array().unwrap().is_empty())
+        .cloned();
+
+    let mut diff: Option<Value> = None;
+    let mut output_preview: Option<String> = None;
+
+    if let Some(content_arr) = update.get("content").and_then(|v| v.as_array()) {
+        for item in content_arr {
+            let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if item_type == "diff" {
+                diff = Some(item.clone());
+            } else if output_preview.is_none() {
+                if let Some(txt) = item
+                    .get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(|t| t.as_str())
+                    .or_else(|| item.get("text").and_then(|t| t.as_str()))
+                {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        let clipped: String = trimmed.chars().take(4000).collect();
+                        output_preview = Some(clipped);
+                    }
+                }
+            }
+        }
+    }
+    if output_preview.is_none() {
+        if let Some(raw_out) = update.get("rawOutput") {
+            let s = match raw_out {
+                Value::String(st) => st.clone(),
+                Value::Null => String::new(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                output_preview = Some(trimmed.chars().take(4000).collect());
+            }
+        }
+    }
+
+    (
+        call_id,
+        name,
+        args,
+        status,
+        kind,
+        locations,
+        diff,
+        output_preview,
+    )
+}
+
+fn maybe_extract_special_tool_event(
+    call_id: &str,
+    name: &str,
+    args: &Value,
+    status: &str,
+) -> Option<Value> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("update_steps") || args.get("steps").and_then(|v| v.as_array()).is_some() {
+        if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+            let mapped: Vec<Value> = steps
+                .iter()
+                .filter_map(|s| {
+                    let title = s.get("title").and_then(|v| v.as_str())?.trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let st = s.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
+                    Some(json!({ "title": title, "status": st }))
+                })
+                .collect();
+            if !mapped.is_empty() {
+                return Some(json!({
+                    "type": "plan_updated",
+                    "steps": mapped,
+                }));
+            }
+        }
+    }
+    if (lower.contains("ask_question") || args.get("questions").and_then(|v| v.as_array()).is_some())
+        && status != "completed"
+        && status != "failed"
+    {
+        if let Some(questions) = args.get("questions").and_then(|v| v.as_array()) {
+            if !questions.is_empty() {
+                return Some(json!({
+                    "type": "choice_prompt",
+                    "call_id": call_id,
+                    "questions": questions,
+                }));
+            }
+        }
+    }
+    None
+}
+
+fn translate_content_value_to_events(
+    session_id: &str,
+    text_event_type: &str,
+    role: &str,
+    content: &Value,
+) -> Vec<Value> {
+    let items: Vec<&Value> = if let Some(arr) = content.as_array() {
+        arr.iter().collect()
+    } else if content.is_object() {
+        vec![content]
+    } else {
+        Vec::new()
+    };
+
+    let mut events = Vec::new();
+    for block in items {
+        let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("text");
+        match btype {
+            "image" => {
+                let mime = block
+                    .get("mimeType")
+                    .or_else(|| block.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("image/png");
+                let alt = block
+                    .get("alt")
+                    .or_else(|| block.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Image");
+                if let Some(data) = block.get("data").and_then(|v| v.as_str()) {
+                    if let Some((media_id, url)) = save_session_media_base64(session_id, data, mime) {
+                        events.push(json!({
+                            "type": "media_block",
+                            "role": role,
+                            "media_id": media_id,
+                            "url": url,
+                            "mime_type": mime,
+                            "alt": alt,
+                        }));
+                    }
+                } else if let Some(uri) = block.get("uri").and_then(|v| v.as_str()) {
+                    events.push(json!({
+                        "type": "media_block",
+                        "role": role,
+                        "media_id": "",
+                        "url": uri,
+                        "mime_type": mime,
+                        "alt": alt,
+                    }));
+                }
+            }
+            "resource_link" | "resource" => {
+                let res_obj = block.get("resource").unwrap_or(block);
+                let uri = res_obj
+                    .get("uri")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let name = block
+                    .get("name")
+                    .or_else(|| res_obj.get("title"))
+                    .or_else(|| res_obj.get("uri"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Resource");
+                let mime = res_obj
+                    .get("mimeType")
+                    .or_else(|| block.get("mimeType"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let preview = res_obj
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.chars().take(600).collect::<String>())
+                    .unwrap_or_default();
+                if !uri.is_empty() || !preview.is_empty() {
+                    events.push(json!({
+                        "type": "resource_card",
+                        "role": role,
+                        "uri": uri,
+                        "name": name,
+                        "mime_type": mime,
+                        "preview_text": preview,
+                    }));
+                }
+            }
+            _ => {
+                if let Some(txt) = block.get("text").and_then(|t| t.as_str()) {
+                    if !txt.is_empty() {
+                        events.push(json!({ "type": text_event_type, "text": txt }));
+                    }
+                }
+            }
+        }
+    }
+    events
+}
+
 fn collect_history_update(
     acc: &mut HistoryAccumulator,
     inner: &SessionInner,
@@ -1816,49 +2454,63 @@ fn collect_history_update(
         .unwrap_or("");
     match kind {
         "user_message_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                acc.push_text("user_message", txt);
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "user_message", "user", content) {
+                    if ev.get("type").and_then(|v| v.as_str()) == Some("user_message") {
+                        if let Some(txt) = ev.get("text").and_then(|v| v.as_str()) {
+                            acc.push_text("user_message", txt);
+                        }
+                    } else {
+                        acc.push_event(ev);
+                    }
+                }
             }
         }
         "agent_thought_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                acc.push_text("thought_delta", txt);
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "thought_delta", "assistant", content) {
+                    if ev.get("type").and_then(|v| v.as_str()) == Some("thought_delta") {
+                        if let Some(txt) = ev.get("text").and_then(|v| v.as_str()) {
+                            acc.push_text("thought_delta", txt);
+                        }
+                    } else {
+                        acc.push_event(ev);
+                    }
+                }
             }
         }
         "agent_message_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                acc.push_text("text_delta", txt);
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "text_delta", "assistant", content) {
+                    if ev.get("type").and_then(|v| v.as_str()) == Some("text_delta") {
+                        if let Some(txt) = ev.get("text").and_then(|v| v.as_str()) {
+                            acc.push_text("text_delta", txt);
+                        }
+                    } else {
+                        acc.push_event(ev);
+                    }
+                }
             }
         }
         "tool_call" | "tool_call_update" => {
-            let call_id = update.get("toolCallId").and_then(|v| v.as_str()).unwrap_or("");
-            let name = update
-                .get("title")
-                .or_else(|| update.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("tool");
-            let args = update
-                .get("rawInput")
-                .or_else(|| update.get("args"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let status = update
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("completed");
-            acc.push_tool_call(call_id, name, args, status);
+            let (call_id, name, args, mut status, tool_kind, locations, diff, output_preview) =
+                extract_tool_call_details(update);
+            if update.get("status").is_none() {
+                status = "completed".to_string();
+            }
+            if let Some(special) = maybe_extract_special_tool_event(&call_id, &name, &args, &status) {
+                acc.push_event(special);
+            }
+            acc.push_tool_call_rich(
+                &call_id,
+                &name,
+                args,
+                &status,
+                tool_kind.as_deref(),
+                locations,
+                diff,
+                output_preview,
+            );
         }
         _ => translate_meta_only_update(inner, update, kind),
     }
@@ -1872,52 +2524,54 @@ fn translate_session_update(inner: &SessionInner, params: &Value) {
         .unwrap_or("");
     match kind {
         "user_message_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                inner.emit(json!({ "type": "user_message", "text": txt }));
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "user_message", "user", content) {
+                    inner.emit(ev);
+                }
             }
         }
         "agent_message_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                inner.emit(json!({ "type": "text_delta", "text": txt }));
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "text_delta", "assistant", content) {
+                    inner.emit(ev);
+                }
             }
         }
         "agent_thought_chunk" => {
-            if let Some(txt) = update
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(|t| t.as_str())
-            {
-                inner.emit(json!({ "type": "thought_delta", "text": txt }));
+            if let Some(content) = update.get("content") {
+                for ev in translate_content_value_to_events(&inner.id, "thought_delta", "assistant", content) {
+                    inner.emit(ev);
+                }
             }
         }
         "tool_call" | "tool_call_update" => {
-            let call_id = update.get("toolCallId").and_then(|v| v.as_str()).unwrap_or("");
-            let name = update
-                .get("title")
-                .or_else(|| update.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("tool");
-            let status = update.get("status").and_then(|v| v.as_str()).unwrap_or("running");
-            let args = update
-                .get("rawInput")
-                .or_else(|| update.get("args"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            inner.emit(json!({
+            let (call_id, name, args, status, tool_kind, locations, diff, output_preview) =
+                extract_tool_call_details(update);
+            if let Some(special) = maybe_extract_special_tool_event(&call_id, &name, &args, &status) {
+                inner.emit(special);
+            }
+            let mut ev = json!({
                 "type": "tool_call",
                 "call_id": call_id,
                 "name": name,
                 "args": args,
                 "status": status,
-            }));
+            });
+            if let Some(obj) = ev.as_object_mut() {
+                if let Some(k) = tool_kind.filter(|s| !s.is_empty()) {
+                    obj.insert("kind".to_string(), json!(k));
+                }
+                if let Some(locs) = locations {
+                    obj.insert("locations".to_string(), locs);
+                }
+                if let Some(d) = diff {
+                    obj.insert("diff".to_string(), d);
+                }
+                if let Some(out) = output_preview {
+                    obj.insert("output_preview".to_string(), json!(out));
+                }
+            }
+            inner.emit(ev);
         }
         _ => translate_meta_only_update(inner, update, kind),
     }
@@ -1985,7 +2639,16 @@ fn translate_meta_only_update(inner: &SessionInner, update: &Value, kind: &str) 
 }
 
 fn map_decision_to_acp_outcome(decision: &str, options: &Value) -> Value {
-    if decision == "deny" {
+    // 1. Direct optionId match first (supports arbitrary dynamic ACP permission options!)
+    if let Some(arr) = options.as_array() {
+        for opt in arr {
+            if opt.get("optionId").and_then(|v| v.as_str()) == Some(decision) {
+                return json!({ "outcome": "selected", "optionId": decision });
+            }
+        }
+    }
+
+    if decision == "deny" || decision == "reject" {
         if let Some(arr) = options.as_array() {
             for opt in arr {
                 let kind = opt.get("kind").and_then(|k| k.as_str()).unwrap_or("");
@@ -2052,5 +2715,49 @@ mod tests {
         assert_eq!(acc.events[1]["text"], "AB");
         assert_eq!(acc.events[2]["status"], "completed");
         assert_eq!(acc.events[3]["text"], "Done now.");
+    }
+
+    #[test]
+    fn test_map_decision_prefers_exact_option_id() {
+        let options = json!([
+            { "optionId": "custom_read_only", "name": "Read Only", "kind": "allow_once" },
+            { "optionId": "allow_all_ws", "name": "Allow Workspace", "kind": "allow_always" },
+            { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+        ]);
+        let exact = map_decision_to_acp_outcome("custom_read_only", &options);
+        assert_eq!(exact["optionId"], "custom_read_only");
+        let deny = map_decision_to_acp_outcome("deny", &options);
+        assert_eq!(deny["optionId"], "reject_once");
+    }
+
+    #[test]
+    fn test_rich_content_blocks_and_special_tools() {
+        let content = json!([
+            { "type": "text", "text": "Look at this:" },
+            { "type": "resource_link", "uri": "file:///D:/repo/PLAN.md", "name": "PLAN.md", "mimeType": "text/markdown" }
+        ]);
+        let evs = translate_content_value_to_events("sess_test", "text_delta", "assistant", &content);
+        assert_eq!(evs.len(), 2);
+        assert_eq!(evs[0]["type"], "text_delta");
+        assert_eq!(evs[1]["type"], "resource_card");
+        assert_eq!(evs[1]["name"], "PLAN.md");
+
+        let plan_ev = maybe_extract_special_tool_event(
+            "c1",
+            "update_steps",
+            &json!({"steps": [{"title": "Build", "status": "in_progress"}]}),
+            "running",
+        )
+        .unwrap();
+        assert_eq!(plan_ev["type"], "plan_updated");
+
+        let choice_ev = maybe_extract_special_tool_event(
+            "c2",
+            "ask_question",
+            &json!({"questions": [{"question": "Pick one", "options": ["A", "B"]}]}),
+            "running",
+        )
+        .unwrap();
+        assert_eq!(choice_ev["type"], "choice_prompt");
     }
 }

@@ -38,6 +38,11 @@
         </div>
         <button id="btn-new-chat" class="btn btn-primary full">+ Cuộc trò chuyện mới</button>
         <input id="history-search" class="drawer-search" type="search" placeholder="Tìm cuộc trò chuyện..." />
+        <div id="drawer-view-tabs" class="drawer-tabs">
+          <button type="button" class="drawer-tab active" data-mode="by_project" id="tab-mode-project">Theo dự án</button>
+          <button type="button" class="drawer-tab" data-mode="running" id="tab-mode-running">Đang chạy</button>
+          <button type="button" class="drawer-tab" data-mode="recent" id="tab-mode-recent">Gần đây</button>
+        </div>
         <div id="conversations-list" class="conversations-list"></div>
         <div class="drawer-footer">
           <div class="drawer-selectors">

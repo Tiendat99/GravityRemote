@@ -16,15 +16,20 @@ import com.gravity.remote.R
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.CrossPcAlert
 import com.gravity.remote.ui.i18n.AppStrings
+import java.util.UUID
 
 object ApprovalNotifier {
     const val CHANNEL_MONITOR = "gravity_monitor_channel"
     const val CHANNEL_APPROVAL = "gravity_approval_channel"
     const val CHANNEL_EVENTS = "gravity_events_channel"
+    const val GROUP_EVENTS = "gravity_events_group"
     const val MONITOR_NOTIFICATION_ID = 1001
 
     const val EXTRA_PC_ID = "extra_pc_id"
     const val EXTRA_SESSION_ID = "extra_session_id"
+    const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
+    const val EXTRA_PROJECT_ID = "extra_project_id"
+    const val EXTRA_NAV_NONCE = "extra_nav_nonce"
     const val EXTRA_REQUEST_ID = "extra_request_id"
     const val EXTRA_DECISION = "extra_decision"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
@@ -70,14 +75,21 @@ object ApprovalNotifier {
         connectedCount: Int,
         pendingApprovals: Int,
         strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+        singleAlert: CrossPcAlert? = null,
     ): Notification {
         ensureChannels(context, strings)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (singleAlert != null) {
+                putExtra(EXTRA_PC_ID, singleAlert.pcId)
+                putExtra(EXTRA_SESSION_ID, singleAlert.sessionId)
+                putExtra(EXTRA_CONVERSATION_ID, singleAlert.sessionId)
+                putExtra(EXTRA_NAV_NONCE, "mon_${singleAlert.pcId}_${singleAlert.sessionId}_${singleAlert.approval.requestId}")
+            }
         }
         val pi = PendingIntent.getActivity(
             context,
-            0,
+            if (singleAlert != null) 1 else 0,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -111,6 +123,8 @@ object ApprovalNotifier {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_PC_ID, alert.pcId)
             putExtra(EXTRA_SESSION_ID, alert.sessionId)
+            putExtra(EXTRA_CONVERSATION_ID, alert.sessionId)
+            putExtra(EXTRA_NAV_NONCE, UUID.randomUUID().toString())
         }
         val openPi = PendingIntent.getActivity(
             context,
@@ -118,10 +132,6 @@ object ApprovalNotifier {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
-        val allowOncePi = decisionPendingIntent(context, notifId + 1, alert, "allow_once", notifId)
-        val allowAlwaysPi = decisionPendingIntent(context, notifId + 2, alert, "allow_always", notifId)
-        val denyPi = decisionPendingIntent(context, notifId + 3, alert, "deny", notifId)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
             .setSmallIcon(R.drawable.ic_stat_gravity)
@@ -133,11 +143,32 @@ object ApprovalNotifier {
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setGroup(GROUP_EVENTS)
             .setAutoCancel(true)
             .setContentIntent(openPi)
-            .addAction(0, strings.allowOnce, allowOncePi)
-            .addAction(0, strings.allowAlways, allowAlwaysPi)
-            .addAction(0, strings.deny, denyPi)
+
+        val dynOpts = alert.approval.options.take(3)
+        if (dynOpts.isNotEmpty()) {
+            dynOpts.forEachIndexed { idx, opt ->
+                val label = when {
+                    opt.name.isNotBlank() && opt.name != opt.optionId -> opt.name
+                    opt.kind == "allow_once" -> strings.allowOnce
+                    opt.kind == "allow_always" -> strings.allowAlways
+                    opt.kind.contains("reject") || opt.kind == "deny" -> strings.deny
+                    else -> opt.name.ifBlank { opt.optionId }
+                }
+                val pi = decisionPendingIntent(context, notifId + idx + 1, alert, opt.optionId, notifId)
+                builder.addAction(0, label, pi)
+            }
+        } else {
+            val allowOncePi = decisionPendingIntent(context, notifId + 1, alert, "allow_once", notifId)
+            val allowAlwaysPi = decisionPendingIntent(context, notifId + 2, alert, "allow_always", notifId)
+            val denyPi = decisionPendingIntent(context, notifId + 3, alert, "deny", notifId)
+            builder
+                .addAction(0, strings.allowOnce, allowOncePi)
+                .addAction(0, strings.allowAlways, allowAlwaysPi)
+                .addAction(0, strings.deny, denyPi)
+        }
 
         if (!withSound) {
             builder.setSilent(true)
@@ -160,17 +191,47 @@ object ApprovalNotifier {
         projectName: String,
         vibrate: Boolean,
         strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+        pcId: String = "",
+        sessionId: String = "",
+        conversationId: String = sessionId,
+        projectId: String = "",
+        title: String = "",
     ) {
         ensureChannels(context, strings)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val notifKey = if (pcId.isNotBlank() && sessionId.isNotBlank()) "$pcId:$sessionId" else "$pcName:$projectName"
+        val notifId = 40000 + (notifKey.hashCode() and 0x0FFFFFFF)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (pcId.isNotBlank()) putExtra(EXTRA_PC_ID, pcId)
+            if (sessionId.isNotBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+            if (conversationId.isNotBlank()) putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            if (projectId.isNotBlank()) putExtra(EXTRA_PROJECT_ID, projectId)
+            putExtra(EXTRA_NAV_NONCE, UUID.randomUUID().toString())
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val bodyText = if (title.isNotBlank() && title != projectName) {
+            "$projectName · $title"
+        } else {
+            strings.notifTurnCompleteBody(projectName)
+        }
         val notif = NotificationCompat.Builder(context, CHANNEL_EVENTS)
             .setSmallIcon(R.drawable.ic_stat_gravity)
             .setContentTitle(strings.notifTurnCompleteTitle(pcName))
-            .setContentText(strings.notifTurnCompleteBody(projectName))
+            .setContentText(bodyText)
+            .setGroup(GROUP_EVENTS)
             .setAutoCancel(true)
             .setSilent(true)
+            .setContentIntent(openPi)
             .build()
-        nm.notify((pcName + projectName).hashCode() and 0x7FFFFFFF, notif)
+        nm.notify(notifId, notif)
         if (vibrate) {
             vibratePattern(context, longArrayOf(0, 70))
         }

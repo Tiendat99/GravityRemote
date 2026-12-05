@@ -42,12 +42,15 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.ui.components.GravityDangerButton
+import com.gravity.remote.ui.components.GravityIconLoadingButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
+import com.gravity.remote.ui.components.InlineLoadingBanner
 import com.gravity.remote.ui.components.OriginSourceBadge
 import com.gravity.remote.ui.components.PcAvatarIcon
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
+import com.gravity.remote.ui.components.ShimmerPlaceholder
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
@@ -66,9 +69,11 @@ fun QuotaSessionsScreen(
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val settings by coordinator.settings.collectAsState()
+    val busyActions by coordinator.busyActions.collectAsState()
 
     val pcState = activePcId?.let { pcStates[it] }
     var showRawUsage by remember { mutableStateOf(false) }
+    var launchingModelId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val activeSessions = remember(pcState?.sessions) {
@@ -249,6 +254,7 @@ fun QuotaSessionsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GravityDangerButton(
+                            loading = busyActions.contains("delete_conv:${sess.id}"),
                             onClick = { coordinator.closeSession(pcState.profile.id, sess.id) },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -271,6 +277,7 @@ fun QuotaSessionsScreen(
             }
         }
 
+        val isUsageLoading = busyActions.contains("refresh_usage:${pcState.profile.id}")
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -278,9 +285,13 @@ fun QuotaSessionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(strings.modelQuotaTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                IconButton(onClick = { coordinator.refreshUsage(pcState.profile.id) }) {
-                    Icon(Icons.Outlined.Refresh, strings.refreshUsageCd, tint = palette.accent)
-                }
+                GravityIconLoadingButton(
+                    loading = isUsageLoading,
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = strings.refreshUsageCd,
+                    tint = palette.accent,
+                    onClick = { coordinator.refreshUsage(pcState.profile.id) },
+                )
             }
         }
 
@@ -330,19 +341,26 @@ fun QuotaSessionsScreen(
             }
         } else {
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.panelSurface)
-                        .padding(14.dp),
-                ) {
-                    Text(
-                        text = usage?.raw_text?.ifBlank { strings.noUsageData } ?: strings.loadingUsageData,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
-                    )
+                if (isUsageLoading && usage == null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        InlineLoadingBanner(strings.loadingUsageData)
+                        ShimmerPlaceholder(height = 76.dp)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.panelSurface)
+                            .padding(14.dp),
+                    ) {
+                        Text(
+                            text = usage?.raw_text?.ifBlank { strings.noUsageData } ?: strings.loadingUsageData,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = palette.textMuted,
+                        )
+                    }
                 }
             }
         }
@@ -375,6 +393,7 @@ fun QuotaSessionsScreen(
             }
         }
 
+        val isModelsLoading = busyActions.contains("refresh_models:${pcState.profile.id}")
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -382,9 +401,13 @@ fun QuotaSessionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(strings.availableModelsTitle(pcState.models.size), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                IconButton(onClick = { coordinator.refreshModels(pcState.profile.id) }) {
-                    Icon(Icons.Outlined.Refresh, strings.reloadModelsCd, tint = palette.accent)
-                }
+                GravityIconLoadingButton(
+                    loading = isModelsLoading,
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = strings.reloadModelsCd,
+                    tint = palette.accent,
+                    onClick = { coordinator.refreshModels(pcState.profile.id) },
+                )
             }
         }
 
@@ -408,11 +431,16 @@ fun QuotaSessionsScreen(
                     Text(m.id, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
                 }
                 GravityTonalButton(
+                    loading = launchingModelId == m.id,
+                    enabled = launchingModelId == null,
                     onClick = {
                         val projId = activeProjectId ?: pcState.projects.firstOrNull()?.id ?: return@GravityTonalButton
+                        launchingModelId = m.id
                         scope.launch {
-                            coordinator.createSession(pcState.profile.id, projId, m.id, settings.defaultMode)
-                            onJumpToChat()
+                            try {
+                                coordinator.createSession(pcState.profile.id, projId, m.id, settings.defaultMode)
+                                onJumpToChat()
+                            } finally { launchingModelId = null }
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

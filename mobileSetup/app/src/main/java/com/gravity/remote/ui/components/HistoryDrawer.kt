@@ -1,6 +1,13 @@
 package com.gravity.remote.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,15 +44,21 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -64,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.ConversationRecord
+import com.gravity.remote.data.model.DrawerViewMode
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.ui.i18n.AppStrings
@@ -101,13 +116,33 @@ fun HistoryDrawerContent(
     onOpenSettings: () -> Unit,
     activeProjectId: String? = null,
     onOpenProjectManager: (() -> Unit)? = null,
+    drawerViewMode: DrawerViewMode = DrawerViewMode.BY_PROJECT,
+    collapsedProjectIds: Set<String> = emptySet(),
+    busyActions: Set<String> = emptySet(),
+    onChangeViewMode: (DrawerViewMode) -> Unit = {},
+    onToggleProjectCollapsed: (String) -> Unit = {},
+    onToggleAllProjectsCollapsed: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onNewChatInProject: ((String) -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
+    val isVi = strings.newChatButton.contains("Cuộc", ignoreCase = true)
     var searchQuery by remember { mutableStateOf("") }
     var accountSwitcherExpanded by remember { mutableStateOf(false) }
+    var pendingDeleteRunning by remember { mutableStateOf<ConversationRecord?>(null) }
 
     val activePcId = activePc?.profile?.id
+    val isSyncingConvs = activePcId != null && busyActions.contains("sync_convs:$activePcId")
+    val syncRotation = if (isSyncingConvs) {
+        val inf = rememberInfiniteTransition(label = "drawer_sync_spin")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+            label = "drawer_sync_angle",
+        ).value
+    } else 0f
+
     val pcConversations = remember(conversations, activePcId, searchQuery) {
         if (activePcId.isNullOrBlank()) {
             emptyList()
@@ -124,6 +159,22 @@ fun HistoryDrawerContent(
                 }
                 .toList()
         }
+    }
+
+    val runningConversations = remember(pcConversations) {
+        pcConversations
+            .filter { it.status == "running" || it.status == "initializing" || it.status == "cancelling" }
+            .sortedByDescending { parseConversationEpochMs(it.updatedAt) }
+    }
+
+    val recentGrouped = remember(pcConversations, strings.dateToday, strings.dateYesterday, strings.dateLast7Days, strings.dateOlder) {
+        groupConversationsByDate(
+            list = pcConversations.sortedByDescending { parseConversationEpochMs(it.updatedAt) },
+            todayLabel = strings.dateToday,
+            yesterdayLabel = strings.dateYesterday,
+            weekLabel = strings.dateLast7Days,
+            olderLabel = strings.dateOlder,
+        )
     }
 
     val grouped = remember(pcConversations, activeProjectId, strings.freeLabel) {
@@ -144,7 +195,7 @@ fun HistoryDrawerContent(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
             // PC Account Header (replaces generic Antigravity header)
             Row(
@@ -188,21 +239,35 @@ fun HistoryDrawerContent(
                                 activePc.tokenExpired -> strings.pcNeedsRepair
                                 activePc.isOnline -> {
                                     val lat = if (activePc.latencyMs > 0) " · ${activePc.latencyMs}ms" else ""
-                                    "${strings.statusOnline}$lat"
+                                    val gm = if (activePc.gamingMode) (if (isVi) " · Game" else " · Gaming") else ""
+                                    "${strings.statusOnline}$lat$gm"
                                 }
                                 else -> strings.statusOffline
                             }
-                            Text(
-                                text = subText,
-                                fontSize = 11.sp,
-                                color = when {
-                                    activePc.tokenExpired -> palette.danger
-                                    activePc.isOnline -> palette.ok
-                                    else -> palette.textMuted
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = subText,
+                                    fontSize = 11.sp,
+                                    color = when {
+                                        activePc.tokenExpired -> palette.danger
+                                        activePc.isOnline -> palette.ok
+                                        else -> palette.textMuted
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (activePc.isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
                         }
                         Icon(
                             imageVector = if (accountSwitcherExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
@@ -239,12 +304,16 @@ fun HistoryDrawerContent(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onRefreshSync, modifier = Modifier.size(34.dp)) {
+                    IconButton(
+                        onClick = onRefreshSync,
+                        enabled = !isSyncingConvs,
+                        modifier = Modifier.size(34.dp),
+                    ) {
                         Icon(
                             Icons.Outlined.Sync,
                             contentDescription = strings.syncHistoryCd,
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(18.dp),
+                            tint = if (isSyncingConvs) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(18.dp).rotate(syncRotation),
                         )
                     }
                     IconButton(onClick = onCycleTheme, modifier = Modifier.size(34.dp)) {
@@ -360,7 +429,7 @@ fun HistoryDrawerContent(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
             // New Chat pill
             Row(
@@ -370,7 +439,7 @@ fun HistoryDrawerContent(
                     .clip(RoundedCornerShape(99.dp))
                     .background(palette.accentContainer)
                     .clickable(onClick = onNewChat)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -391,7 +460,7 @@ fun HistoryDrawerContent(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
             // Clean Search Bar
             Row(
@@ -399,7 +468,7 @@ fun HistoryDrawerContent(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(99.dp))
                     .background(palette.panelElevated)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -432,121 +501,291 @@ fun HistoryDrawerContent(
 
             Spacer(Modifier.height(6.dp))
 
-            // Auto-sorted by Project & Time for the active PC account
+            // 3-Mode Segmented View Switcher (Theo dự án / Đang chạy / Gần đây)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.panelElevated)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val modes = listOf(
+                    Triple(DrawerViewMode.BY_PROJECT, if (isVi) "Theo dự án" else "Projects", "drawer_mode_project"),
+                    Triple(
+                        DrawerViewMode.RUNNING_ONLY,
+                        if (runningConversations.isNotEmpty()) {
+                            (if (isVi) "Đang chạy" else "Running") + " · ${runningConversations.size}"
+                        } else {
+                            if (isVi) "Đang chạy" else "Running"
+                        },
+                        "drawer_mode_running",
+                    ),
+                    Triple(DrawerViewMode.RECENT, if (isVi) "Gần đây" else "Recent", "drawer_mode_recent"),
+                )
+                modes.forEach { (mode, label, tag) ->
+                    val selected = drawerViewMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(tag)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) palette.accentContainer else Color.Transparent)
+                            .clickable { onChangeViewMode(mode) }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) palette.onAccentContainer else palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (drawerViewMode == DrawerViewMode.BY_PROJECT && grouped.size > 2) {
+                val allProjectIds = grouped.map { it.projectId }.toSet()
+                val allCollapsed = allProjectIds.all { collapsedProjectIds.contains(it) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .testTag("drawer_toggle_all_projects")
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleAllProjectsCollapsed(allProjectIds, !allCollapsed) }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (allCollapsed) Icons.Outlined.UnfoldMore else Icons.Outlined.UnfoldLess,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = if (allCollapsed) {
+                                if (isVi) "Mở rộng tất cả" else "Expand all"
+                            } else {
+                                if (isVi) "Thu gọn tất cả" else "Collapse all"
+                            },
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(4.dp))
+            }
+
+            // Conversations list supporting 3 modes + Expand/Collapse per project
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (grouped.isEmpty()) {
-                    item {
-                        Text(
-                            text = if (activePc == null) strings.emptyHistoryNoPc else strings.emptyHistoryForPc,
-                            fontSize = 12.5.sp,
-                            color = palette.textMuted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
-                        )
-                    }
-                }
-
-                grouped.forEach { group ->
-                    val isActiveProjGroup = !activeProjectId.isNullOrBlank() && group.projectId == activeProjectId
-                    item(key = "hdr_${group.projectId}") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Folder,
-                                contentDescription = null,
-                                tint = if (isActiveProjGroup) palette.accent else palette.textMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = group.projectName,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isActiveProjGroup) palette.accent else palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${group.items.size}",
-                                fontSize = 10.5.sp,
-                                color = palette.textMuted,
-                            )
-                        }
-                    }
-
-                    items(group.items, key = { "${it.pcId}:${it.id}" }) { conv ->
-                        val isSelected = conv.id == activeConversationId || conv.activeSessionId == activeConversationId
-                        val src = when {
-                            conv.appDataDir.equals("antigravity", true) || conv.source.equals("desktop", true) -> strings.originDesktop
-                            conv.source.equals("pc", true) || conv.source.equals("cli", true) -> strings.originCli
-                            else -> strings.originMobile
-                        }
-                        val timeLabel = formatConversationTimeLabel(conv.updatedAt, strings)
-                        val metaLine = if (timeLabel.isNotBlank()) "$timeLabel · $src" else src
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) palette.accentContainer else Color.Transparent)
-                                .clickable { onSelectConversation(conv) }
-                                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = conv.title.ifBlank { conv.projectName.ifBlank { strings.defaultConvTitle } },
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = metaLine,
-                                    fontSize = 11.sp,
-                                    color = if (isSelected) palette.onAccentContainer.copy(alpha = 0.78f) else palette.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (conv.status == "running") {
-                                Box(
+                when (drawerViewMode) {
+                    DrawerViewMode.RUNNING_ONLY -> {
+                        if (runningConversations.isEmpty()) {
+                            item {
+                                Column(
                                     modifier = Modifier
-                                        .padding(end = 6.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.ok),
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (isVi) "Không có phiên nào đang chạy" else "No active running sessions",
+                                        fontSize = 12.5.sp,
+                                        color = palette.textMuted,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(palette.panelElevated)
+                                            .clickable { onChangeViewMode(DrawerViewMode.RECENT) }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isVi) "Xem tất cả gần đây" else "View all recent",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.accent,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(runningConversations, key = { "run_${it.pcId}:${it.id}" }) { conv ->
+                                DrawerConversationRow(
+                                    conv = conv,
+                                    isSelected = conv.id == activeConversationId || conv.activeSessionId == activeConversationId,
+                                    showProjectPill = true,
+                                    isBusy = busyActions.contains("open_conv:${conv.id}") || busyActions.contains("delete_conv:${conv.id}"),
+                                    onSelect = { onSelectConversation(conv) },
+                                    onDelete = {
+                                        if (conv.status == "running") pendingDeleteRunning = conv
+                                        else onDeleteConversation(conv)
+                                    },
                                 )
                             }
-                            IconButton(
-                                onClick = { onDeleteConversation(conv) },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    contentDescription = strings.deleteConvCd,
-                                    tint = if (isSelected) palette.onAccentContainer.copy(alpha = 0.75f) else palette.textMuted,
-                                    modifier = Modifier.size(16.dp),
+                        }
+                    }
+
+                    DrawerViewMode.RECENT -> {
+                        if (recentGrouped.isEmpty()) {
+                            item {
+                                Text(
+                                    text = if (activePc == null) strings.emptyHistoryNoPc else strings.emptyHistoryForPc,
+                                    fontSize = 12.5.sp,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
                                 )
+                            }
+                        } else {
+                            recentGrouped.forEach { (dateLabel, itemsInBucket) ->
+                                item(key = "date_$dateLabel") {
+                                    Text(
+                                        text = dateLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textMuted,
+                                        modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                                    )
+                                }
+                                items(itemsInBucket, key = { "rec_${it.pcId}:${it.id}" }) { conv ->
+                                    DrawerConversationRow(
+                                        conv = conv,
+                                        isSelected = conv.id == activeConversationId || conv.activeSessionId == activeConversationId,
+                                        showProjectPill = true,
+                                        isBusy = busyActions.contains("open_conv:${conv.id}") || busyActions.contains("delete_conv:${conv.id}"),
+                                        onSelect = { onSelectConversation(conv) },
+                                        onDelete = {
+                                            if (conv.status == "running") pendingDeleteRunning = conv
+                                            else onDeleteConversation(conv)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    DrawerViewMode.BY_PROJECT -> {
+                        if (grouped.isEmpty()) {
+                            item {
+                                Text(
+                                    text = if (activePc == null) strings.emptyHistoryNoPc else strings.emptyHistoryForPc,
+                                    fontSize = 12.5.sp,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
+                                )
+                            }
+                        }
+
+                        grouped.forEach { group ->
+                            val isActiveProjGroup = !activeProjectId.isNullOrBlank() && group.projectId == activeProjectId
+                            val hasRunningInGroup = group.items.any { it.status == "running" || it.status == "initializing" }
+                            val isCollapsed = searchQuery.isBlank() && collapsedProjectIds.contains(group.projectId)
+
+                            item(key = "hdr_${group.projectId}") {
+                                val chevronDeg by animateFloatAsState(
+                                    targetValue = if (isCollapsed) 0f else 90f,
+                                    animationSpec = tween(180),
+                                    label = "proj_chevron_${group.projectId}",
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("drawer_proj_hdr_${group.projectId}")
+                                        .padding(top = 6.dp, bottom = 2.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onToggleProjectCollapsed(group.projectId) }
+                                        .padding(start = 6.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = if (isActiveProjGroup) palette.accent else palette.textMuted,
+                                        modifier = Modifier.size(16.dp).rotate(chevronDeg),
+                                    )
+                                    Icon(
+                                        Icons.Outlined.Folder,
+                                        contentDescription = null,
+                                        tint = if (isActiveProjGroup) palette.accent else palette.textMuted,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = group.projectName,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActiveProjGroup) palette.accent else palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (hasRunningInGroup) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.ok),
+                                        )
+                                    }
+                                    Text(
+                                        text = "${group.items.size}",
+                                        fontSize = 10.5.sp,
+                                        color = palette.textMuted,
+                                        modifier = Modifier.padding(horizontal = 2.dp),
+                                    )
+                                    if (onNewChatInProject != null) {
+                                        IconButton(
+                                            onClick = { onNewChatInProject(group.projectId) },
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Add,
+                                                contentDescription = strings.newChatButton,
+                                                tint = palette.textMuted,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!isCollapsed) {
+                                items(group.items, key = { "${it.pcId}:${it.id}" }) { conv ->
+                                    DrawerConversationRow(
+                                        conv = conv,
+                                        isSelected = conv.id == activeConversationId || conv.activeSessionId == activeConversationId,
+                                        showProjectPill = false,
+                                        isBusy = busyActions.contains("open_conv:${conv.id}") || busyActions.contains("delete_conv:${conv.id}"),
+                                        onSelect = { onSelectConversation(conv) },
+                                        onDelete = {
+                                            if (conv.status == "running") pendingDeleteRunning = conv
+                                            else onDeleteConversation(conv)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            HorizontalDivider(color = palette.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 6.dp))
+            HorizontalDivider(color = palette.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp))
 
             if (onOpenProjectManager != null) {
                 val projCount = activePc?.projects?.size ?: 0
@@ -584,6 +823,132 @@ fun HistoryDrawerContent(
                 onClick = onOpenSettings,
             )
         }
+
+        val toConfirm = pendingDeleteRunning
+        if (toConfirm != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeleteRunning = null },
+                containerColor = palette.panelSurface,
+                titleContentColor = palette.textPrimary,
+                textContentColor = palette.textSecondary,
+                title = {
+                    Text(if (isVi) "Xóa phiên đang chạy?" else "Delete running session?")
+                },
+                text = {
+                    Text(
+                        if (isVi) "Cuộc trò chuyện \"${toConfirm.title}\" đang thực thi. Bạn có chắc muốn dừng và xóa không?"
+                        else "\"${toConfirm.title}\" is currently running. Stop and delete it?"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingDeleteRunning = null
+                        onDeleteConversation(toConfirm)
+                    }) {
+                        Text(if (isVi) "Xóa" else "Delete", color = palette.danger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteRunning = null }) {
+                        Text(if (isVi) "Hủy" else "Cancel", color = palette.textSecondary)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerConversationRow(
+    conv: ConversationRecord,
+    isSelected: Boolean,
+    showProjectPill: Boolean,
+    isBusy: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    val src = when {
+        conv.appDataDir.equals("antigravity", true) || conv.source.equals("desktop", true) -> strings.originDesktop
+        conv.source.equals("pc", true) || conv.source.equals("cli", true) -> strings.originCli
+        else -> strings.originMobile
+    }
+    val timeLabel = formatConversationTimeLabel(conv.updatedAt, strings)
+    val metaLine = buildString {
+        if (showProjectPill && conv.projectName.isNotBlank()) {
+            append(conv.projectName)
+            append(" · ")
+        }
+        if (timeLabel.isNotBlank()) {
+            append(timeLabel)
+            append(" · ")
+        }
+        append(src)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) palette.accentContainer else Color.Transparent)
+            .clickable(enabled = !isBusy, onClick = onSelect)
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = conv.title.ifBlank { conv.projectName.ifBlank { strings.defaultConvTitle } },
+                fontSize = 13.5.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = metaLine,
+                fontSize = 11.sp,
+                color = if (isSelected) palette.onAccentContainer.copy(alpha = 0.78f) else palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (conv.status == "running" || conv.status == "initializing") {
+            Box(
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(palette.ok),
+            )
+        }
+        if (isBusy) {
+            Box(
+                modifier = Modifier.size(28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = if (isSelected) palette.onAccentContainer else palette.accent,
+                )
+            }
+        } else {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = strings.deleteConvCd,
+                    tint = if (isSelected) palette.onAccentContainer.copy(alpha = 0.75f) else palette.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 
@@ -600,9 +965,9 @@ private fun DrawerFooterItem(
         modifier = Modifier
             .fillMaxWidth()
             .let { if (testTag.isNotEmpty()) it.testTag(testTag) else it }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

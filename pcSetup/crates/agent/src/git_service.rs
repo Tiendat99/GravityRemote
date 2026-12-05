@@ -1,10 +1,62 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use gravity_remote_core::win::run_hidden_cmd;
+
+static GIT_DIRTY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+
+fn git_dirty_cache() -> &'static Mutex<HashMap<String, (Instant, bool)>> {
+    GIT_DIRTY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn invalidate_git_status_cache(project_dir: &Path) {
+    let key = project_dir.to_string_lossy().to_ascii_lowercase();
+    if let Ok(mut guard) = git_dirty_cache().lock() {
+        guard.remove(&key);
+    }
+}
+
+/// Resolves the actual `.git` directory (handling both standard `.git/` and worktree `.git` file).
+pub fn resolve_git_dir(project_dir: &Path) -> Option<PathBuf> {
+    let dot_git = project_dir.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        let raw = fs::read_to_string(&dot_git).ok()?;
+        let line = raw.lines().next()?.trim();
+        let target = line.strip_prefix("gitdir:")?.trim();
+        let path = PathBuf::from(target);
+        if path.is_absolute() {
+            return Some(path);
+        }
+        return Some(project_dir.join(path));
+    }
+    None
+}
+
+/// Reads the current git branch directly from `.git/HEAD` (< 0.1ms, zero `git.exe` subprocesses).
+pub fn read_git_branch_fast(project_dir: &Path) -> Option<String> {
+    let git_dir = resolve_git_dir(project_dir)?;
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(rest) = trimmed.strip_prefix("ref:") {
+        let r = rest.trim();
+        let branch = r.strip_prefix("refs/heads/").unwrap_or(r);
+        if !branch.is_empty() {
+            return Some(branch.to_string());
+        }
+    }
+    if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(trimmed.chars().take(8).collect());
+    }
+    None
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffFile {
@@ -21,36 +73,40 @@ pub struct ProjectDiff {
     pub truncated: bool,
 }
 
-pub fn get_git_status_summary(project_dir: &Path) -> (Option<String>, bool) {
-    let branch_res = run_hidden_cmd(
-        "git.exe",
-        &["rev-parse", "--abbrev-ref", "HEAD"],
-        Some(project_dir),
-        Duration::from_secs(5),
-    );
-    let branch = branch_res
-        .ok()
-        .filter(|r| r.success())
-        .map(|r| r.stdout.trim().to_string())
-        .filter(|s| !s.is_empty());
-
+pub fn get_git_status_cached(project_dir: &Path, allow_spawn: bool) -> (Option<String>, bool) {
+    let branch = read_git_branch_fast(project_dir);
     if branch.is_none() {
         return (None, false);
     }
-
-    let status_res = run_hidden_cmd(
+    let key = project_dir.to_string_lossy().to_ascii_lowercase();
+    if let Ok(guard) = git_dirty_cache().lock() {
+        if let Some((at, dirty)) = guard.get(&key) {
+            if at.elapsed() < Duration::from_secs(60) || !allow_spawn {
+                return (branch, *dirty);
+            }
+        }
+    }
+    if !allow_spawn {
+        return (branch, false);
+    }
+    let dirty = run_hidden_cmd(
         "git.exe",
         &["status", "--short"],
         Some(project_dir),
         Duration::from_secs(5),
-    );
-    let dirty = status_res
-        .ok()
-        .filter(|r| r.success())
-        .map(|r| !r.stdout.trim().is_empty())
-        .unwrap_or(false);
-
+    )
+    .ok()
+    .filter(|r| r.success())
+    .map(|r| !r.stdout.trim().is_empty())
+    .unwrap_or(false);
+    if let Ok(mut guard) = git_dirty_cache().lock() {
+        guard.insert(key, (Instant::now(), dirty));
+    }
     (branch, dirty)
+}
+
+pub fn get_git_status_summary(project_dir: &Path) -> (Option<String>, bool) {
+    get_git_status_cached(project_dir, true)
 }
 
 pub fn get_project_diff(project_dir: &Path) -> ProjectDiff {
@@ -62,8 +118,7 @@ pub fn get_project_diff_scoped(
     file_filter: Option<&str>,
     max_bytes: usize,
 ) -> ProjectDiff {
-    let (branch_opt, _) = get_git_status_summary(project_dir);
-    let branch = branch_opt.unwrap_or_else(|| "not-a-git-repo".to_string());
+    let branch = read_git_branch_fast(project_dir).unwrap_or_else(|| "not-a-git-repo".to_string());
 
     let mut files = Vec::new();
     if let Ok(st) = run_hidden_cmd(
@@ -83,6 +138,11 @@ pub fn get_project_diff_scoped(
                 }
             }
         }
+    }
+
+    if let Ok(mut guard) = git_dirty_cache().lock() {
+        let key = project_dir.to_string_lossy().to_ascii_lowercase();
+        guard.insert(key, (Instant::now(), !files.is_empty()));
     }
 
     let safe_filter = file_filter
@@ -182,6 +242,7 @@ pub fn git_stage(project_dir: &Path, paths: &[String]) -> Result<String, String>
         args.extend(clean);
     }
     let res = run_hidden_cmd("git.exe", &args, Some(project_dir), Duration::from_secs(15))?;
+    invalidate_git_status_cache(project_dir);
     if res.success() {
         Ok("Staged changes".to_string())
     } else {
@@ -200,6 +261,7 @@ pub fn git_commit(project_dir: &Path, message: &str) -> Result<String, String> {
         Some(project_dir),
         Duration::from_secs(20),
     )?;
+    invalidate_git_status_cache(project_dir);
     if res.success() {
         Ok(res.stdout.trim().to_string())
     } else {
@@ -214,6 +276,7 @@ pub fn git_pull(project_dir: &Path) -> Result<String, String> {
         Some(project_dir),
         Duration::from_secs(30),
     )?;
+    invalidate_git_status_cache(project_dir);
     if res.success() {
         Ok(res.stdout.trim().to_string())
     } else {
@@ -223,6 +286,7 @@ pub fn git_pull(project_dir: &Path) -> Result<String, String> {
 
 pub fn git_push(project_dir: &Path) -> Result<String, String> {
     let res = run_hidden_cmd("git.exe", &["push"], Some(project_dir), Duration::from_secs(30))?;
+    invalidate_git_status_cache(project_dir);
     if res.success() {
         Ok(if res.stdout.trim().is_empty() {
             res.stderr.trim().to_string()
@@ -231,5 +295,157 @@ pub fn git_push(project_dir: &Path) -> Result<String, String> {
         })
     } else {
         Err(format!("git push failed: {}", res.first_line()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitBranchesInfo {
+    pub current: String,
+    pub branches: Vec<String>,
+}
+
+pub fn git_list_branches(project_dir: &Path) -> Result<GitBranchesInfo, String> {
+    let current = read_git_branch_fast(project_dir).unwrap_or_default();
+    let res = run_hidden_cmd(
+        "git.exe",
+        &["branch", "--format=%(refname:short)"],
+        Some(project_dir),
+        Duration::from_secs(10),
+    )?;
+    if !res.success() {
+        return Err(format!("git branch failed: {}", res.first_line()));
+    }
+    let branches: Vec<String> = res
+        .stdout
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(GitBranchesInfo { current, branches })
+}
+
+pub fn git_checkout_branch(project_dir: &Path, branch: &str) -> Result<String, String> {
+    let clean = branch.trim();
+    if clean.is_empty()
+        || clean.starts_with('-')
+        || clean.contains("..")
+        || clean.contains(' ')
+        || clean.contains('\0')
+    {
+        return Err("Invalid branch name".to_string());
+    }
+    let res = run_hidden_cmd(
+        "git.exe",
+        &["checkout", clean],
+        Some(project_dir),
+        Duration::from_secs(15),
+    )?;
+    invalidate_git_status_cache(project_dir);
+    if res.success() {
+        Ok(format!("Switched to branch '{}'", clean))
+    } else {
+        Err(format!("git checkout failed: {}", res.first_line()))
+    }
+}
+
+/// Generates a concise conventional commit message suggestion from current working tree changes.
+pub fn suggest_commit_message(project_dir: &Path) -> String {
+    let diff = get_project_diff_scoped(project_dir, None, 16_000);
+    if diff.files.is_empty() {
+        return "chore: update workspace".to_string();
+    }
+    let mut has_docs = false;
+    let mut has_tests = false;
+    let mut has_android = false;
+    let mut has_pc = false;
+    let mut new_count = 0usize;
+    let mut mod_count = 0usize;
+
+    for f in &diff.files {
+        let lower = f.path.to_ascii_lowercase();
+        if lower.ends_with(".md") || lower.contains("readme") || lower.contains("changelog") {
+            has_docs = true;
+        }
+        if lower.contains("test") {
+            has_tests = true;
+        }
+        if lower.starts_with("mobilesetup/") || lower.ends_with(".kt") {
+            has_android = true;
+        }
+        if lower.starts_with("pcsetup/") || lower.ends_with(".rs") {
+            has_pc = true;
+        }
+        if f.status.contains('?') || f.status.contains('A') {
+            new_count += 1;
+        } else {
+            mod_count += 1;
+        }
+    }
+
+    let prefix = if has_tests && diff.files.len() <= 3 {
+        "test"
+    } else if has_docs && !has_android && !has_pc {
+        "docs"
+    } else if new_count > mod_count {
+        "feat"
+    } else {
+        "fix"
+    };
+
+    let scope = match (has_pc, has_android) {
+        (true, true) => "(sync)",
+        (true, false) => "(pc)",
+        (false, true) => "(android)",
+        _ => "",
+    };
+
+    if diff.files.len() == 1 {
+        let fname = Path::new(&diff.files[0].path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&diff.files[0].path);
+        format!("{}{}: update {}", prefix, scope, fname)
+    } else {
+        let names: Vec<String> = diff
+            .files
+            .iter()
+            .take(3)
+            .filter_map(|f| {
+                Path::new(&f.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
+        let extra = diff.files.len().saturating_sub(names.len());
+        if extra > 0 {
+            format!("{}{}: update {} (+{} files)", prefix, scope, names.join(", "), extra)
+        } else {
+            format!("{}{}: update {}", prefix, scope, names.join(", "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_git_branch_fast_reads_head_without_git_process() {
+        let tmp = std::env::temp_dir().join(format!("gr_git_head_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        fs::write(tmp.join(".git").join("HEAD"), "ref: refs/heads/feature/phase5\n").unwrap();
+        assert_eq!(
+            read_git_branch_fast(&tmp).as_deref(),
+            Some("feature/phase5")
+        );
+        fs::write(
+            tmp.join(".git").join("HEAD"),
+            "93a9fcb1234567890abcdef1234567890abcdef1\n",
+        )
+        .unwrap();
+        assert_eq!(read_git_branch_fast(&tmp).as_deref(), Some("93a9fcb1"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

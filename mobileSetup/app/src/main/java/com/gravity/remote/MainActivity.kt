@@ -33,10 +33,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -70,9 +72,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.ThemePreference
+import com.gravity.remote.data.remote.DeepLinkTarget
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
+import com.gravity.remote.security.BiometricLockHelper
 import com.gravity.remote.service.ApprovalNotifier
+import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.HistoryDrawerContent
 import com.gravity.remote.ui.components.ProjectManagerSheet
 import com.gravity.remote.ui.i18n.GravityStrings
@@ -94,6 +99,13 @@ private enum class SecondaryView {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_LAUNCH_VOICE = "extra_launch_voice"
+    }
+
+    private var unlockedSession by mutableStateOf(false)
+    private var lastBackgroundAtMs: Long = 0L
+
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -106,14 +118,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by app.coordinator.settings.collectAsState()
+            val isHydrated by app.coordinator.isHydrated.collectAsState()
             val sessions by app.coordinator.sessionStates.collectAsState()
             val anyRunning = sessions.values.any { it.isRunning }
+
+            // Once hydrated, if biometric lock is disabled, mark current session unlocked so
+            // enabling the switch inside Settings does not lock the user out immediately.
+            LaunchedEffect(isHydrated, settings.biometricLockEnabled) {
+                if (isHydrated && !settings.biometricLockEnabled) {
+                    unlockedSession = true
+                }
+            }
 
             GravityRemoteTheme(
                 themePreference = settings.themePreference,
                 language = settings.language,
             ) {
                 val palette = GravityTheme.colors
+                val strings = GravityStrings.current
                 val view = LocalView.current
                 val systemDark = isSystemInDarkTheme()
                 val isDark = when (settings.themePreference) {
@@ -157,21 +179,76 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                GravityMainShell(app.coordinator, app.updateManager)
+                val showBiometricLock = settings.biometricLockEnabled && !unlockedSession
+                Box(modifier = Modifier.fillMaxSize()) {
+                    GravityMainShell(app.coordinator, app.updateManager)
+                    if (showBiometricLock) {
+                        BiometricLockOverlay(
+                            activity = this@MainActivity,
+                            isVietnamese = strings.isVietnamese,
+                            onUnlocked = { unlockedSession = true },
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        lastBackgroundAtMs = System.currentTimeMillis()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as? GravityRemoteApp
+        if (app != null) {
+            if (BiometricLockHelper.shouldRelockAfterBackground(
+                    lockEnabled = app.coordinator.settings.value.biometricLockEnabled,
+                    lastBackgroundMs = lastBackgroundAtMs,
+                    nowMs = System.currentTimeMillis(),
+                )
+            ) {
+                unlockedSession = false
+            }
+            app.coordinator.onAppForegrounded()
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val app = application as GravityRemoteApp
         handleNotificationIntent(intent, app.coordinator)
     }
 
     private fun handleNotificationIntent(intent: Intent?, coordinator: MultiPcCoordinator) {
-        val pcId = intent?.getStringExtra(ApprovalNotifier.EXTRA_PC_ID) ?: return
-        val sessionId = intent.getStringExtra(ApprovalNotifier.EXTRA_SESSION_ID) ?: return
-        coordinator.selectSession(SessionKey(pcId, sessionId))
+        if (intent?.getBooleanExtra(EXTRA_LAUNCH_VOICE, false) == true) {
+            intent.removeExtra(EXTRA_LAUNCH_VOICE)
+            coordinator.requestVoiceLaunch()
+        }
+        val pcId = intent?.getStringExtra(ApprovalNotifier.EXTRA_PC_ID)?.takeIf { it.isNotBlank() } ?: return
+        val sessionId = intent.getStringExtra(ApprovalNotifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+        val conversationId = intent.getStringExtra(ApprovalNotifier.EXTRA_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
+        val projectId = intent.getStringExtra(ApprovalNotifier.EXTRA_PROJECT_ID)?.takeIf { it.isNotBlank() }
+        val nonce = intent.getStringExtra(ApprovalNotifier.EXTRA_NAV_NONCE)?.takeIf { it.isNotBlank() }
+            ?: "${pcId}:${sessionId ?: conversationId ?: ""}"
+
+        intent.removeExtra(ApprovalNotifier.EXTRA_PC_ID)
+        intent.removeExtra(ApprovalNotifier.EXTRA_SESSION_ID)
+        intent.removeExtra(ApprovalNotifier.EXTRA_CONVERSATION_ID)
+        intent.removeExtra(ApprovalNotifier.EXTRA_PROJECT_ID)
+        intent.removeExtra(ApprovalNotifier.EXTRA_NAV_NONCE)
+
+        coordinator.requestDeepLinkNavigation(
+            DeepLinkTarget(
+                pcId = pcId,
+                sessionId = sessionId,
+                conversationId = conversationId ?: sessionId,
+                projectId = projectId,
+                nonce = nonce,
+            )
+        )
     }
 }
 
@@ -194,8 +271,20 @@ private fun GravityMainShell(
     val pcStates by coordinator.pcStates.collectAsState()
     val conversations by coordinator.conversations.collectAsState()
     val settings by coordinator.settings.collectAsState()
+    val workspaceState by coordinator.workspaceState.collectAsState()
+    val busyActions by coordinator.busyActions.collectAsState()
+    val pendingNav by coordinator.pendingNavigationEvent.collectAsState()
     val toastMsg by coordinator.toastMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(pendingNav?.nonce) {
+        if (pendingNav != null) {
+            drawerOpen = false
+            projectManagerPcId = null
+            currentView = SecondaryView.CHAT
+            coordinator.consumeNavigationEvent()
+        }
+    }
 
     LaunchedEffect(toastMsg) {
         val msg = toastMsg ?: return@LaunchedEffect
@@ -450,6 +539,22 @@ private fun GravityMainShell(
                     onSelectPc = { pcId -> coordinator.selectPc(pcId) },
                     themePreference = settings.themePreference,
                     dirtyFilesCount = if (activeProject?.dirty == true) 1 else 0,
+                    drawerViewMode = workspaceState.drawerViewMode,
+                    collapsedProjectIds = activePcId?.let { workspaceState.collapsedProjectIdsByPc[it] }.orEmpty(),
+                    busyActions = busyActions,
+                    onChangeViewMode = { mode -> coordinator.setDrawerViewMode(mode) },
+                    onToggleProjectCollapsed = { projId ->
+                        activePcId?.let { coordinator.toggleProjectCollapsed(it, projId) }
+                    },
+                    onToggleAllProjectsCollapsed = { projIds, collapse ->
+                        activePcId?.let { coordinator.setAllProjectsCollapsed(it, projIds, collapse) }
+                    },
+                    onNewChatInProject = { projId ->
+                        activePcId?.let { coordinator.selectProject(it, projId) }
+                        coordinator.startNewChat()
+                        currentView = SecondaryView.CHAT
+                        drawerOpen = false
+                    },
                     onNewChat = {
                         coordinator.startNewChat()
                         currentView = SecondaryView.CHAT
@@ -509,6 +614,82 @@ private fun GravityMainShell(
                     projectManagerPcId = null
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun BiometricLockOverlay(
+    activity: android.app.Activity,
+    isVietnamese: Boolean,
+    onUnlocked: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun triggerAuth() {
+        errorMsg = null
+        BiometricLockHelper.authenticate(
+            activity = activity,
+            title = if (isVietnamese) "Mở khóa Gravity Remote" else "Unlock Gravity Remote",
+            subtitle = if (isVietnamese) "Xác thực sinh trắc học hoặc mã khóa thiết bị" else "Authenticate with biometrics or device credentials",
+            cancelLabel = if (isVietnamese) "Hủy" else "Cancel",
+            onSuccess = onUnlocked,
+            onError = { msg -> if (msg.isNotBlank()) errorMsg = msg },
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        triggerAuth()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgCanvas)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Fingerprint,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(56.dp),
+            )
+            Text(
+                text = "Gravity Remote",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = if (isVietnamese) "Ứng dụng đang được khóa bảo mật" else "App is locked for security",
+                fontSize = 13.5.sp,
+                color = palette.textSecondary,
+            )
+            if (!errorMsg.isNullOrBlank()) {
+                Text(
+                    text = errorMsg.orEmpty(),
+                    fontSize = 12.sp,
+                    color = palette.danger,
+                )
+            }
+            GravityPrimaryButton(onClick = { triggerAuth() }) {
+                Text(
+                    text = if (isVietnamese) "Mở khóa ngay" else "Unlock",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

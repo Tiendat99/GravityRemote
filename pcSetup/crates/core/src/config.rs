@@ -61,6 +61,14 @@ pub struct BridgeConfig {
     pub keep_awake: bool,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_true")]
+    pub gaming_mode_auto: bool,
+    #[serde(default)]
+    pub gaming_mode_manual: bool,
+    #[serde(default = "default_idle_session_timeout_minutes")]
+    pub idle_session_timeout_minutes: u64,
+    #[serde(default = "default_max_live_acp_sessions")]
+    pub max_live_acp_sessions: usize,
 }
 
 fn default_host() -> String {
@@ -85,7 +93,13 @@ fn default_replay_size() -> usize {
     500
 }
 fn default_usage_cache() -> u64 {
-    60
+    300
+}
+fn default_idle_session_timeout_minutes() -> u64 {
+    10
+}
+fn default_max_live_acp_sessions() -> usize {
+    2
 }
 fn default_agy_exe() -> String {
     "agy".to_string()
@@ -153,6 +167,10 @@ impl Default for BridgeConfig {
             auto_start: true,
             keep_awake: false,
             language: default_language(),
+            gaming_mode_auto: true,
+            gaming_mode_manual: false,
+            idle_session_timeout_minutes: default_idle_session_timeout_minutes(),
+            max_live_acp_sessions: default_max_live_acp_sessions(),
         }
     }
 }

@@ -13,6 +13,8 @@ data class HealthResponse(
     val host_name: String = "windows-pc",
     val port: Int = 8765,
     val active_sessions: Int = 0,
+    val gaming_mode: Boolean = false,
+    val gaming_mode_manual: Boolean = false,
     val mac_addresses: List<String> = emptyList(),
     val capabilities: List<String> = emptyList(),
 )
@@ -74,6 +76,7 @@ data class ProjectDto(
 @Serializable
 data class ProjectsResponse(
     val projects: List<ProjectDto> = emptyList(),
+    val gaming_mode: Boolean = false,
 )
 
 @Serializable
@@ -300,6 +303,7 @@ data class ConversationDto(
 @Serializable
 data class ConversationsResponse(
     val conversations: List<ConversationDto> = emptyList(),
+    val gaming_mode: Boolean = false,
 )
 
 @Serializable
@@ -346,4 +350,78 @@ data class SessionHistoryResponse(
 @Serializable
 data class DeleteSessionResponse(
     val closed: Boolean = false,
+)
+
+@Serializable
+data class ApprovalDecisionRequest(
+    val decision: String,
+)
+
+@Serializable
+data class ApprovalDecisionResponse(
+    val resolved: Boolean = false,
+    val session_id: String = "",
+    val request_id: String = "",
+    val decision: String = "",
+)
+
+@Serializable
+data class GamingModeRequest(
+    val enabled: Boolean,
+)
+
+@Serializable
+data class GamingModeResponse(
+    val gaming_mode: Boolean = false,
+    val gaming_mode_manual: Boolean = false,
+    val gaming_mode_auto: Boolean = true,
+)
+
+@Serializable
+data class GitBranchesResponse(
+    val current: String = "",
+    val branches: List<String> = emptyList(),
+)
+
+@Serializable
+data class GitCheckoutRequest(
+    val branch: String,
+)
+
+@Serializable
+data class GitCheckoutResponse(
+    val output: String = "",
+    val branch: String = "",
+)
+
+@Serializable
+data class GitSuggestCommitResponse(
+    val message: String = "",
+)
+
+@Serializable
+data class ProjectTaskDto(
+    val id: String,
+    val label: String,
+    val command: String = "",
+)
+
+@Serializable
+data class ProjectTasksResponse(
+    val tasks: List<ProjectTaskDto> = emptyList(),
+)
+
+@Serializable
+data class RunTaskRequest(
+    val task_id: String,
+)
+
+@Serializable
+data class RunTaskResponse(
+    val task_id: String = "",
+    val exit_code: Int = -1,
+    val success: Boolean = false,
+    val timed_out: Boolean = false,
+    val duration_ms: Long = 0L,
+    val output: String = "",
 )

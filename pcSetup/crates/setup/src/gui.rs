@@ -115,6 +115,18 @@ fn push_log(proxy: &EventLoopProxy<UiEvent>, msg: &str) {
     push_event(proxy, json!({ "type": "log", "message": msg }));
 }
 
+fn push_action_status(proxy: &EventLoopProxy<UiEvent>, action: &str, status: &str, message: &str) {
+    push_event(
+        proxy,
+        json!({
+            "type": "action_status",
+            "action": action,
+            "status": status,
+            "message": message,
+        }),
+    );
+}
+
 fn push_full_state(
     proxy: &EventLoopProxy<UiEvent>,
     cfg: &BridgeConfig,
@@ -194,6 +206,12 @@ fn merge_config_from_ipc(val: &Value) -> BridgeConfig {
     if let Some(keep_awake) = val.get("keep_awake").and_then(|v| v.as_bool()) {
         cfg.keep_awake = keep_awake;
     }
+    if let Some(gm_auto) = val.get("gaming_mode_auto").and_then(|v| v.as_bool()) {
+        cfg.gaming_mode_auto = gm_auto;
+    }
+    if let Some(gm_manual) = val.get("gaming_mode_manual").and_then(|v| v.as_bool()) {
+        cfg.gaming_mode_manual = gm_manual;
+    }
     if let Some(lang) = val.get("language").and_then(|v| v.as_str()) {
         cfg.language = Lang::from_code(lang).as_code().to_string();
     }
@@ -209,6 +227,9 @@ fn handle_ipc_message(
         return;
     };
     let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    if !action.is_empty() && action != "open_release_url" {
+        push_action_status(proxy, action, "running", "");
+    }
 
     match action {
         "init" => {
@@ -265,6 +286,7 @@ fn handle_ipc_message(
 
             let cfg = load_or_default_config();
             push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(proxy, "init", "done", "");
         }
         "set_language" => {
             let mut cfg = load_or_default_config();
@@ -273,10 +295,18 @@ fn handle_ipc_message(
             let _ = save_config(&cfg);
             let had_checks = !session_state.checks.lock().unwrap().is_empty();
             push_full_state(proxy, &cfg, session_state, had_checks);
+            push_action_status(proxy, "set_language", "done", "");
         }
         "run_checks" => {
             let cfg = load_or_default_config();
             push_full_state(proxy, &cfg, session_state, true);
+            let lang = Lang::from_code(&cfg.language);
+            push_action_status(
+                proxy,
+                "run_checks",
+                "done",
+                lang.tr("Đã hoàn tất quét chẩn đoán hệ thống.", "System diagnostics completed."),
+            );
         }
         "one_click_setup" => {
             let cfg = merge_config_from_ipc(&val);
@@ -300,11 +330,18 @@ fn handle_ipc_message(
                     );
                     push_event(proxy, json!({ "type": "setup_finished", "ok": true }));
                     push_full_state(proxy, &updated_cfg, session_state, false);
+                    push_action_status(
+                        proxy,
+                        "one_click_setup",
+                        "done",
+                        lang.tr("Thiết lập tự động hoàn tất!", "One-click setup completed!"),
+                    );
                 }
                 Err(e) => {
                     push_log(proxy, &format!("[ERROR] {}", e));
                     push_event(proxy, json!({ "type": "setup_finished", "ok": false, "error": e }));
                     push_full_state(proxy, &cfg, session_state, false);
+                    push_action_status(proxy, "one_click_setup", "error", &e);
                 }
             }
         }
@@ -312,11 +349,21 @@ fn handle_ipc_message(
             let cfg = merge_config_from_ipc(&val);
             let lang = Lang::from_code(&cfg.language);
             push_log(proxy, lang.tr("--- Lưu cấu hình & cài đặt ---", "--- Saving config & installing ---"));
-            match installer::perform_install(cfg.clone(), |line| push_log(proxy, line)) {
+            let res = installer::perform_install(cfg.clone(), |line| push_log(proxy, line));
+            match &res {
                 Ok(()) => push_log(proxy, lang.tr("=== Cài đặt thành công! ===", "=== Installation succeeded! ===")),
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(()) => push_action_status(
+                    proxy,
+                    "install_all",
+                    "done",
+                    lang.tr("Đã lưu cấu hình và áp dụng thành công!", "Settings saved and applied!"),
+                ),
+                Err(e) => push_action_status(proxy, "install_all", "error", &e),
+            }
         }
         "install_agy" => {
             let cfg = load_or_default_config();
@@ -351,6 +398,7 @@ fn handle_ipc_message(
                 push_event(proxy, json!({ "type": "login_finished", "ok": false, "error": err }));
             }
             push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(proxy, "agy_login", "done", "");
         }
         "run_tests" => {
             let cfg = merge_config_from_ipc(&val);
@@ -362,6 +410,13 @@ fn handle_ipc_message(
             let items = rt.block_on(self_tests::run_edge_case_suite(&cfg));
             *session_state.tests.lock().unwrap() = items;
             push_full_state(proxy, &cfg, session_state, false);
+            let lang = Lang::from_code(&cfg.language);
+            push_action_status(
+                proxy,
+                "run_tests",
+                "done",
+                lang.tr("Đã chạy xong bộ kiểm thử.", "Self-tests completed."),
+            );
         }
         "export_report" => {
             let cfg = load_or_default_config();
@@ -390,15 +445,31 @@ fn handle_ipc_message(
                 }
             }
             push_full_state(proxy, &cfg, session_state, true);
+            push_action_status(
+                proxy,
+                "export_report",
+                "done",
+                lang.tr("Đã xuất báo cáo chẩn đoán JSON.", "Diagnostic JSON report exported."),
+            );
         }
         "restart_agent" => {
             let cfg = load_or_default_config();
             let lang = Lang::from_code(&cfg.language);
-            match startup::start_agent_detached(None) {
+            let res = startup::start_agent_detached(None);
+            match &res {
                 Ok(()) => push_log(proxy, lang.tr("Đã khởi động lại dịch vụ nền.", "Background agent restarted.")),
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(()) => push_action_status(
+                    proxy,
+                    "restart_agent",
+                    "done",
+                    lang.tr("Đã khởi động lại dịch vụ nền.", "Background agent restarted."),
+                ),
+                Err(e) => push_action_status(proxy, "restart_agent", "error", &e),
+            }
         }
         "minimize_to_tray" => {
             if !startup::is_agent_process_running() {
@@ -543,6 +614,12 @@ fn handle_ipc_message(
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(
+                proxy,
+                "uninstall",
+                "done",
+                lang.tr("Đã hoàn tất gỡ cài đặt.", "Uninstall finished."),
+            );
         }
         "browse_folder" => {
             let cfg = load_or_default_config();
@@ -563,14 +640,17 @@ fn handle_ipc_message(
                     push_event(proxy, json!({ "type": "folder_picked", "path": picked }));
                 }
             }
+            push_action_status(proxy, "browse_folder", "done", "");
         }
         "add_project" => {
             let mut cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let path = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let name = val.get("name").and_then(|v| v.as_str());
             let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("custom");
             let create_if_missing = val.get("create_if_missing").and_then(|v| v.as_bool()).unwrap_or(false);
-            match add_or_update_managed_project(&mut cfg, path, name, source, None, None, None, create_if_missing) {
+            let res = add_or_update_managed_project(&mut cfg, path, name, source, None, None, None, create_if_missing);
+            match &res {
                 Ok(proj) => {
                     let _ = save_config(&cfg);
                     push_log(proxy, &format!("+ {} ({})", proj.name, proj.path));
@@ -578,14 +658,25 @@ fn handle_ipc_message(
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(proj) => push_action_status(
+                    proxy,
+                    "add_project",
+                    "done",
+                    &format!("{}: {}", lang.tr("Đã thêm dự án", "Added project"), proj.name),
+                ),
+                Err(e) => push_action_status(proxy, "add_project", "error", &e),
+            }
         }
         "edit_project" => {
             let mut cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let name = val.get("name").and_then(|v| v.as_str());
             let path = val.get("path").and_then(|v| v.as_str());
             let pinned = val.get("pinned").and_then(|v| v.as_bool());
-            match edit_managed_project(&mut cfg, id, name, path, None, None, pinned) {
+            let res = edit_managed_project(&mut cfg, id, name, path, None, None, pinned);
+            match &res {
                 Ok(proj) => {
                     let _ = save_config(&cfg);
                     push_log(proxy, &format!("Updated '{}'", proj.name));
@@ -593,20 +684,41 @@ fn handle_ipc_message(
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(proj) => push_action_status(
+                    proxy,
+                    "edit_project",
+                    "done",
+                    &format!("{}: {}", lang.tr("Đã cập nhật dự án", "Updated project"), proj.name),
+                ),
+                Err(e) => push_action_status(proxy, "edit_project", "error", &e),
+            }
         }
         "remove_project" => {
             let mut cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            match remove_managed_project(&mut cfg, id) {
+            let res = remove_managed_project(&mut cfg, id);
+            match &res {
                 Ok(_) => {
                     let _ = save_config(&cfg);
                 }
                 Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
             }
             push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(_) => push_action_status(
+                    proxy,
+                    "remove_project",
+                    "done",
+                    lang.tr("Đã gỡ dự án khỏi danh sách.", "Project removed."),
+                ),
+                Err(e) => push_action_status(proxy, "remove_project", "error", &e),
+            }
         }
         "discover_desktop_projects" => {
             let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
             let exe = agy::discover_agy_executable().unwrap_or_else(|| cfg.agy_executable.clone());
             let existing = discover_projects_with_config(&cfg);
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
@@ -638,7 +750,17 @@ fn handle_ipc_message(
                 }
             }
             let list: Vec<Value> = by_path.into_values().collect();
+            let count = list.len();
             push_event(proxy, json!({ "type": "desktop_projects", "projects": list }));
+            push_action_status(
+                proxy,
+                "discover_desktop_projects",
+                "done",
+                &match lang {
+                    Lang::Vi => format!("Đã tìm thấy {} workspace từ Antigravity Desktop.", count),
+                    Lang::En => format!("Found {} workspaces from Antigravity Desktop.", count),
+                },
+            );
         }
         _ => {}
     }

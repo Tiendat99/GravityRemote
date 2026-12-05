@@ -48,6 +48,17 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Single-instance guard for Setup GUI (EC-26): bring existing Setup window to front
+    let _setup_guard = match win::SingleInstanceGuard::acquire("Local\\GravityRemoteSetup_SingleInstance") {
+        Some(g) => g,
+        None => {
+            let _ = win::focus_existing_window_by_title("Gravity Remote — Thiết lập & Điều khiển");
+            let _ = win::focus_existing_window_by_title("Gravity Remote — Setup & Control");
+            let _ = win::focus_existing_window_by_title("Gravity Remote");
+            return;
+        }
+    };
+
     // Default GUI mode (WebView2, with clean CLI fallback if WebView2 Runtime is missing)
     if system_check::check_webview2_installed().is_none() {
         allocate_fallback_console();

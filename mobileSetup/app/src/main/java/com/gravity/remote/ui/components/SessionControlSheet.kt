@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -52,6 +53,7 @@ fun SessionControlSheet(
     onToggleRule: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onOpenProjectManager: (() -> Unit)? = null,
+    isUpdatingConfig: Boolean = false,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -165,7 +167,7 @@ fun SessionControlSheet(
                                     if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
                                     else mod
                                 }
-                                .clickable { onSelectModel(m.id) }
+                                .clickable(enabled = !isUpdatingConfig) { onSelectModel(m.id) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +178,13 @@ fun SessionControlSheet(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (selected) palette.onAccentContainer else palette.textPrimary,
                             )
-                            if (selected) {
+                            if (selected && isUpdatingConfig) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.onAccentContainer,
+                                )
+                            } else if (selected) {
                                 Icon(
                                     Icons.Outlined.Check,
                                     contentDescription = null,
@@ -202,7 +210,7 @@ fun SessionControlSheet(
                                 if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
                                 else mod
                             }
-                            .clickable { onSelectMode(mode) }
+                            .clickable(enabled = !isUpdatingConfig) { onSelectMode(mode) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -220,7 +228,13 @@ fun SessionControlSheet(
                                 color = if (selected) palette.onAccentContainer.copy(alpha = 0.85f) else palette.textSecondary,
                             )
                         }
-                        if (selected) {
+                        if (selected && isUpdatingConfig) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.onAccentContainer,
+                            )
+                        } else if (selected) {
                             Icon(
                                 Icons.Outlined.Check,
                                 contentDescription = null,

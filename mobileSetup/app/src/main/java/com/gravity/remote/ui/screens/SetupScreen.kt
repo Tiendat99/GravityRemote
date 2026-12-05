@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.BuildConfig
+import com.gravity.remote.security.BiometricLockHelper
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.RulePreset
@@ -329,6 +330,7 @@ fun SetupScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GravityTonalButton(
                             enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                            loading = updateState is AppUpdateState.Checking,
                             onClick = { resolvedUpdateManager.checkForUpdates() },
                             modifier = Modifier.testTag("btn_check_app_update"),
                         ) {
@@ -453,6 +455,25 @@ fun SetupScreen(
                     }
                     ToggleRow(strings.toggleKeepScreenAwake, settings.keepScreenAwake) { v ->
                         scope.launch { coordinator.prefs.updateSettings { it.copy(keepScreenAwake = v) } }
+                    }
+                    ToggleRow(
+                        label = if (strings.isVietnamese) "Gợi ý trả lời nhanh (Quick Reply Chips)" else "Quick Reply Suggestion Chips",
+                        checked = settings.quickReplySuggestionsEnabled,
+                    ) { v ->
+                        scope.launch { coordinator.prefs.updateSettings { it.copy(quickReplySuggestionsEnabled = v) } }
+                    }
+                    ToggleRow(
+                        label = if (strings.isVietnamese) "Khóa ứng dụng bằng Sinh trắc học / Mã khóa" else "Biometric / Device Lock",
+                        checked = settings.biometricLockEnabled,
+                    ) { v ->
+                        if (v && !BiometricLockHelper.canUseBiometricOrDeviceCredential(context)) {
+                            coordinator.showToast(
+                                if (strings.isVietnamese) "Thiết bị chưa bật mật khẩu/vân tay khóa màn hình"
+                                else "Set up screen lock or biometrics in Android Settings first",
+                            )
+                        } else {
+                            scope.launch { coordinator.prefs.updateSettings { it.copy(biometricLockEnabled = v) } }
+                        }
                     }
                 }
             }

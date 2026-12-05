@@ -5,16 +5,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -34,11 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gravity.remote.data.model.ApprovalOption
 import com.gravity.remote.data.model.WsEvent
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ApprovalBannerCard(
     approval: WsEvent.ApprovalRequired,
@@ -46,10 +54,12 @@ fun ApprovalBannerCard(
     modifier: Modifier = Modifier,
     pcName: String? = null,
     projectName: String? = null,
+    isSubmitting: Boolean = false,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
     var showRaw by remember(approval.requestId) { mutableStateOf(false) }
+    var chosenOptionId by remember(approval.requestId) { mutableStateOf<String?>(null) }
     var remainingSec by remember(approval.requestId, approval.receivedAtMs) {
         val elapsed = ((System.currentTimeMillis() - approval.receivedAtMs) / 1000L).coerceAtLeast(0L)
         mutableLongStateOf((approval.timeoutSeconds - elapsed).coerceAtLeast(0L))
@@ -146,46 +156,88 @@ fun ApprovalBannerCard(
             )
         }
 
-        Row(
+        val resolvedOptions = remember(approval.requestId, approval.options, strings) {
+            if (approval.options.isNotEmpty()) {
+                approval.options.map { opt ->
+                    val label = when {
+                        opt.name.isNotBlank() && !opt.name.equals(opt.optionId, ignoreCase = true) -> opt.name
+                        opt.kind.equals("allow_once", true) || opt.optionId.equals("allow_once", true) -> strings.allowOnce
+                        opt.kind.equals("allow_always", true) || opt.optionId.equals("allow_always", true) -> strings.allowAlways
+                        opt.kind.contains("reject", true) || opt.optionId.equals("deny", true) -> strings.deny
+                        else -> opt.name.ifBlank { opt.optionId }
+                    }
+                    opt.copy(name = label)
+                }
+            } else {
+                listOf(
+                    ApprovalOption("allow_once", "allow_once", strings.allowOnce),
+                    ApprovalOption("allow_always", "allow_always", strings.allowAlways),
+                    ApprovalOption("deny", "reject_once", strings.deny),
+                )
+            }
+        }
+
+        val busy = isSubmitting || chosenOptionId != null
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(
-                onClick = { onDecision("allow_once") },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(99.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF146C2E),
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text(strings.allowOnce, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, softWrap = false)
-            }
-            Button(
-                onClick = { onDecision("allow_always") },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(99.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF0B57D0),
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text(strings.allowAlways, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = { onDecision("deny") },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
-                shape = RoundedCornerShape(99.dp),
-                border = BorderStroke(1.dp, palette.dangerBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = palette.dangerContainer,
-                    contentColor = palette.onDangerContainer,
-                ),
-            ) {
-                Text(strings.deny, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer, maxLines = 1, softWrap = false)
+            resolvedOptions.forEach { opt ->
+                val isReject = opt.kind.contains("reject", ignoreCase = true) ||
+                    opt.optionId.equals("deny", ignoreCase = true)
+                val isAlways = opt.kind.contains("always", ignoreCase = true)
+                val isAllow = opt.kind.startsWith("allow", ignoreCase = true)
+                val isThisLoading = busy && chosenOptionId == opt.optionId
+
+                if (isReject) {
+                    OutlinedButton(
+                        onClick = {
+                            chosenOptionId = opt.optionId
+                            onDecision(opt.optionId)
+                        },
+                        enabled = !busy,
+                        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(1.dp, palette.dangerBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = palette.dangerContainer,
+                            contentColor = palette.onDangerContainer,
+                        ),
+                    ) {
+                        if (isThisLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.onDangerContainer)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(opt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer, maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    val container = when {
+                        isAlways -> Color(0xFF0B57D0)
+                        isAllow -> Color(0xFF146C2E)
+                        else -> palette.panelElevated
+                    }
+                    val contentColor = if (isAlways || isAllow) Color.White else palette.textPrimary
+                    Button(
+                        onClick = {
+                            chosenOptionId = opt.optionId
+                            onDecision(opt.optionId)
+                        },
+                        enabled = !busy,
+                        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
+                        shape = RoundedCornerShape(99.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = container,
+                            contentColor = contentColor,
+                        ),
+                    ) {
+                        if (isThisLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = contentColor)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(opt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = contentColor, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }

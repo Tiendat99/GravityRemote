@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.PcProfile
+import com.gravity.remote.data.model.WorkspaceSessionState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -26,6 +27,7 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyProfiles = stringPreferencesKey("pc_profiles_json")
     private val keyActivePcId = stringPreferencesKey("active_pc_id")
     private val keySettings = stringPreferencesKey("app_settings_json")
+    private val keyWorkspaceState = stringPreferencesKey("last_workspace_state_json")
 
     val profilesFlow: Flow<List<PcProfile>> = context.gravityDataStore.data
         .map { it[keyProfiles] }
@@ -35,6 +37,15 @@ class AppPreferencesRepository(private val context: Context) {
     val activePcIdFlow: Flow<String?> = context.gravityDataStore.data
         .map { it[keyActivePcId] }
         .distinctUntilChanged()
+
+    val workspaceStateFlow: Flow<WorkspaceSessionState> = context.gravityDataStore.data
+        .map { it[keyWorkspaceState] }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw.isNullOrBlank()) WorkspaceSessionState()
+            else runCatching { json.decodeFromString<WorkspaceSessionState>(raw) }
+                .getOrElse { WorkspaceSessionState() }
+        }
 
     val settingsFlow: Flow<AppSettings> = context.gravityDataStore.data
         .map { it[keySettings] }
@@ -47,6 +58,21 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun getProfilesOnce(): List<PcProfile> = profilesFlow.first()
 
     suspend fun getSettingsOnce(): AppSettings = settingsFlow.first()
+
+    suspend fun getWorkspaceStateOnce(): WorkspaceSessionState = workspaceStateFlow.first()
+
+    suspend fun updateWorkspaceState(transform: (WorkspaceSessionState) -> WorkspaceSessionState) {
+        context.gravityDataStore.edit { prefs ->
+            val cur = prefs[keyWorkspaceState]?.let {
+                runCatching { json.decodeFromString<WorkspaceSessionState>(it) }.getOrNull()
+            } ?: WorkspaceSessionState()
+            val next = transform(cur)
+            prefs[keyWorkspaceState] = json.encodeToString(next)
+            if (next.lastActivePcId != null) {
+                prefs[keyActivePcId] = next.lastActivePcId
+            }
+        }
+    }
 
     suspend fun setActivePcId(pcId: String?) {
         context.gravityDataStore.edit { prefs ->

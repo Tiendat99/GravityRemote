@@ -10,6 +10,223 @@ use std::time::{Duration, Instant};
 use std::os::windows::process::CommandExt;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+pub const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+pub const HIDDEN_BG_CREATION_FLAGS: u32 =
+    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS;
+
+/// Windows Named Mutex single-instance guard. Released automatically on Drop.
+pub struct SingleInstanceGuard {
+    #[cfg(windows)]
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for SingleInstanceGuard {}
+#[cfg(windows)]
+unsafe impl Sync for SingleInstanceGuard {}
+
+impl SingleInstanceGuard {
+    #[cfg(windows)]
+    pub fn acquire(name: &str) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 1, wide.as_ptr());
+            if handle.is_null() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(handle);
+                return None;
+            }
+            Some(Self { handle })
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn acquire(_name: &str) -> Option<Self> {
+        Some(Self {})
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if !self.handle.is_null() {
+                windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+/// Brings an existing window whose title matches `title` to the foreground (for single-instance Setup GUI).
+#[cfg(windows)]
+pub fn focus_existing_window_by_title(title: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    let wide: Vec<u16> = std::ffi::OsStr::new(title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn focus_existing_window_by_title(_title: &str) -> bool {
+    false
+}
+
+/// Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Assigning a spawned process ensures 100% of its child tree (agy.exe, conhost, MCP servers, hooks)
+/// is terminated immediately when the Job Object is closed or the parent exits/crashes.
+pub struct ProcessJobObject {
+    #[cfg(windows)]
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for ProcessJobObject {}
+#[cfg(windows)]
+unsafe impl Sync for ProcessJobObject {}
+
+impl ProcessJobObject {
+    #[cfg(windows)]
+    pub fn new() -> Option<Self> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        unsafe {
+            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if handle.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(handle);
+                return None;
+            }
+            Some(Self { handle })
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn new() -> Option<Self> {
+        Some(Self {})
+    }
+
+    #[cfg(windows)]
+    pub fn assign_pid(&self, pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+        if self.handle.is_null() || pid == 0 {
+            return false;
+        }
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if proc_handle.is_null() {
+                return false;
+            }
+            let ok = AssignProcessToJobObject(self.handle, proc_handle) != 0;
+            CloseHandle(proc_handle);
+            ok
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn assign_pid(&self, _pid: u32) -> bool {
+        true
+    }
+
+    #[cfg(windows)]
+    pub fn terminate_all(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        if !self.handle.is_null() {
+            unsafe {
+                let _ = TerminateJobObject(self.handle, 1);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn terminate_all(&self) {}
+}
+
+impl Drop for ProcessJobObject {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if !self.handle.is_null() {
+                windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+/// Detects whether a fullscreen DirectX game or busy fullscreen app is currently running
+/// using Win32 `SHQueryUserNotificationState` (~0.05ms, zero subprocesses).
+#[cfg(windows)]
+pub fn is_fullscreen_gaming_active() -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    let mut state: i32 = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    hr == 0 && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY)
+}
+
+#[cfg(not(windows))]
+pub fn is_fullscreen_gaming_active() -> bool {
+    false
+}
+
+/// Lowers the current agent process priority so background work never competes with foreground games.
+#[cfg(windows)]
+pub fn set_current_process_priority(idle_mode: bool) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass};
+    let class = if idle_mode {
+        IDLE_PRIORITY_CLASS
+    } else {
+        BELOW_NORMAL_PRIORITY_CLASS
+    };
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), class);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_current_process_priority(_idle_mode: bool) {}
 
 #[derive(Debug, Clone)]
 pub struct CmdResult {
@@ -69,7 +286,7 @@ pub fn build_hidden_command(program: &str, args: &[&str], cwd: Option<&Path>) ->
     }
     #[cfg(windows)]
     {
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(HIDDEN_BG_CREATION_FLAGS);
     }
     cmd
 }
@@ -309,5 +526,23 @@ mod tests {
         .unwrap();
         assert!(res.success());
         assert_eq!(res.stdout.trim(), "silent_ok");
+    }
+
+    #[test]
+    fn test_single_instance_guard_blocks_duplicate() {
+        let name = format!("Local\\GravityRemoteTestMutex_{}", std::process::id());
+        let first = SingleInstanceGuard::acquire(&name);
+        assert!(first.is_some());
+        let second = SingleInstanceGuard::acquire(&name);
+        assert!(second.is_none());
+        drop(first);
+        let third = SingleInstanceGuard::acquire(&name);
+        assert!(third.is_some());
+    }
+
+    #[test]
+    fn test_process_job_object_creates_cleanly() {
+        let job = ProcessJobObject::new();
+        assert!(job.is_some());
     }
 }

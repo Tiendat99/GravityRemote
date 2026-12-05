@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-05
+
+### Added
+- **Zero-Lag PC Background Agent & Auto Gaming Mode (`win.rs`, `network.rs`, `mdns.rs`, `agy.rs`, `git_service.rs`, `session_manager.rs`, `tray.rs`, `setup/main.rs`)**:
+  - Replaced periodic PowerShell network polling in mDNS/health with Win32 native IP/MAC discovery (`GetAdaptersAddresses`) and direct `.git/HEAD` branch reading (zero background subprocesses).
+  - Switched usage lookup to lightweight `agy usage --json` with lazy loading and added `ProcessJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `HIDDEN_BG_CREATION_FLAGS`, Windows Named Mutex single-instance guard, idle ACP session reaper (10m normal / 3m in Gaming Mode), and automatic DirectX fullscreen Gaming Mode detection (`SHQueryUserNotificationState`) + System Tray toggle.
+- **Zero-Manual Real-Time Auto-Sync (`watcher.rs`, `server.rs`, `MultiPcCoordinator.kt`)**:
+  - Added Win32 event-driven FileSystem Watcher (`notify`) for `config.json`, Antigravity conversation history, and active `.git/HEAD`, broadcasting monotonic versioned delta events over `/ws/events` with `sync_hello` catch-up on foreground/reconnect.
+  - Added REST approval fallback `POST /api/sessions/{id}/approvals/{request_id}` for lock-screen quick actions (`ApprovalActionReceiver.kt`).
+- **Full Workspace State Restore & Notification Deep-Links (`AppPreferencesRepository.kt`, `ApprovalNotifier.kt`, `MainActivity.kt`, `MultiPcCoordinator.kt`)**:
+  - Persisted `WorkspaceSessionState` (last active PC, per-PC project, scoped conversation, model, mode, drawer view mode, collapsed projects, and composer drafts) deterministically across cold starts and offline launches.
+  - Upgraded Turn Complete & Approval notifications with unique `pcId:sessionId` IDs, `EXTRA_NAV_NONCE` deduplication, and Cold/Warm Start deep-linking directly to the target PC & conversation.
+- **Smart Nav Bar (`HistoryDrawer.kt` & Fallback `web_ui/`)**:
+  - Added animated Project Expand/Collapse groups with running/approval indicators, quick `+` new chat per project, and 3 filter modes (**By Project**, **Running Only**, **Recent**).
+- **Rich Chat Engine (`RichChatComponents.kt`, `MarkdownCodeView.kt`, `ApprovalBannerCard.kt`, `session_manager.rs`, `server.rs`, `web_ui/app.js`)**:
+  - Added `/api/media` & `/api/sessions/{id}/media/{media_id}` secure image endpoints, ACP `image`/`resource_link`/`plan_updated`/`choice_prompt`/dynamic approval `options` forwarding.
+  - Added GFM tables (horizontal scroll, fullscreen view, CSV/MD copy), GitHub callouts (`[!NOTE]`..`[!CAUTION]`), task/ordered lists, clickable `https://` & `file:///` links opening `FilePreviewBottomSheet` with line-range highlighting (`#L10-L25`), inline images with pinch-to-zoom Lightbox, `UserMessage` image thumbnails, `InteractiveChoiceCard`, `LivePlanChecklistCard`, and Quick Reply suggestion chips.
+- **Unified Loading Spinners & UX Polish (`setup_ui/index.html`, `gui.rs`, `GravityComponents.kt`, Android screens)**:
+  - Added `.gr-spinner` + IPC `action_status` tracking + toast feedback in PC Setup Dashboard, and `loading` button states + `busyActions` / `InlineLoadingBanner` across Android screens and Fallback Web UI.
+- **Power Features (Sprint 9)**:
+  - **Streaming ANSI Remote Task Terminal**: Added WebSocket `GET /ws/projects/{id}/tasks/stream` with live ANSI-colored log streaming and `Ctrl+C` process-tree cancellation (`DiffScreen.kt`, `server.rs`).
+  - **Enhanced Chat Actions & Turn Stats**: Added In-Chat Search, Export `.md`, Copy Plain Text (`stripMarkdownToPlainText`), Edit & Resend on user messages, and turn timing/throughput stats (`4.2s · 185 ch/s`).
+  - **Git Branch Switcher & AI Commit Message**: Added `/api/projects/{id}/git/branches`, `/checkout`, and `/suggest-commit`.
+  - **Biometric / Device Lock**: Added zero-dependency platform `BiometricPrompt` lock overlay (`BiometricLockHelper.kt`, `MainActivity.kt`, `SetupScreen.kt`) with 30s background relock grace period.
+  - **Android Home Screen Widget**: Added `GravityStatusWidgetProvider` displaying PC online status, pending approvals, primary quota %, and 1-tap Workspace & Voice Prompt launchers.
+  - Expanded automated unit tests to **33 Rust tests** (`pcSetup/`) and **36 Android tests** (`Phase5EdgeCaseTest.kt` + existing suites).
+
 ## [1.3.0] - 2026-12-04
 
 ### Added

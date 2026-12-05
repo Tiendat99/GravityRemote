@@ -5,3 +5,4 @@ pub mod self_tests;
 pub mod server;
 pub mod session_manager;
 pub mod tray;
+pub mod watcher;

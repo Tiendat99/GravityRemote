@@ -11,9 +11,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
+use crate::agy::AGY_QUIET_ENVS;
+use crate::win::ProcessJobObject;
 #[cfg(windows)]
-use crate::win::CREATE_NO_WINDOW;
-use crate::agy::AGY_DISABLE_AUTO_UPDATE_ENV;
+use crate::win::HIDDEN_BG_CREATION_FLAGS;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpConversationSummary {
@@ -49,6 +50,7 @@ pub struct AcpProcess {
     stdin: ChildStdin,
     next_id: AtomicU64,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
+    job: Option<ProcessJobObject>,
 }
 
 impl AcpProcess {
@@ -70,20 +72,27 @@ impl AcpProcess {
         };
 
         cmd.current_dir(cwd)
-            .env(AGY_DISABLE_AUTO_UPDATE_ENV.0, AGY_DISABLE_AUTO_UPDATE_ENV.1)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for (k, v) in AGY_QUIET_ENVS {
+            cmd.env(k, v);
+        }
 
         #[cfg(windows)]
         {
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(HIDDEN_BG_CREATION_FLAGS);
         }
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed spawning `{} acp`: {}", agy_exe, e))?;
+
+        let job = ProcessJobObject::new();
+        if let (Some(ref j), Some(pid)) = (&job, child.id()) {
+            let _ = j.assign_pid(pid);
+        }
 
         let stdin = child
             .stdin
@@ -142,6 +151,7 @@ impl AcpProcess {
                 stdin,
                 next_id: AtomicU64::new(1),
                 stderr_ring,
+                job,
             },
             rx,
         ))
@@ -206,6 +216,9 @@ impl AcpProcess {
     }
 
     pub async fn terminate(&mut self) {
+        if let Some(ref job) = self.job {
+            job.terminate_all();
+        }
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
     }
@@ -470,6 +483,41 @@ pub async fn list_acp_conversations_for_dir(
             format!("{} ({})", e, tail)
         }),
     }
+}
+
+/// Fast local filesystem fingerprint of Antigravity Desktop & CLI conversation stores
+/// (< 0.2ms, zero subprocesses) so `SessionManager` avoids spawning `agy acp` when nothing changed.
+pub fn local_conversations_fingerprint() -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
+        return 0;
+    };
+    let gemini = Path::new(&home).join(".gemini");
+    for sub in ["antigravity", "antigravity-cli"] {
+        let dir = gemini.join(sub);
+        for fname in [
+            "conversation_summaries.db",
+            "conversation_summaries.db-wal",
+            "conversation_summaries.db-shm",
+            "agyhub_summaries_proto.pb",
+        ] {
+            let p = dir.join(fname);
+            if let Ok(meta) = std::fs::metadata(&p) {
+                fname.hash(&mut hasher);
+                sub.hash(&mut hasher);
+                meta.len().hash(&mut hasher);
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        dur.as_millis().hash(&mut hasher);
+                    }
+                }
+            }
+        }
+    }
+    hasher.finish()
 }
 
 pub async fn list_all_acp_conversations(agy_exe: &str) -> Result<Vec<AcpConversationSummary>, String> {

@@ -6,9 +6,13 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
-use gravity_remote_core::config::{app_data_dir, install_dir, load_or_default_config, BridgeConfig};
+use gravity_remote_core::config::{
+    app_data_dir, install_dir, load_or_default_config, save_config, BridgeConfig,
+};
 use gravity_remote_core::i18n::Lang;
-use gravity_remote_core::win::spawn_hidden_detached;
+use gravity_remote_core::win::{
+    set_current_process_priority, spawn_hidden_detached, SingleInstanceGuard,
+};
 
 use crate::server::{run_server, AppState};
 
@@ -17,6 +21,7 @@ const TRAY_ICON_RGBA: &[u8] = include_bytes!("../../../assets/tray_icon_32x32.rg
 #[derive(Clone, Copy)]
 enum TrayCmd {
     OpenDashboard,
+    ToggleGamingMode,
     CheckUpdates,
     OpenConfigDir,
     RestartServer,
@@ -24,6 +29,16 @@ enum TrayCmd {
 }
 
 pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
+    let _single_instance = match SingleInstanceGuard::acquire("Local\\GravityRemoteAgent_SingleInstance") {
+        Some(g) => g,
+        None => {
+            // Another GravityRemoteAgent.exe instance is already running. Exit silently.
+            return Ok(());
+        }
+    };
+
+    set_current_process_priority(initial_cfg.gaming_mode_manual);
+
     let event_loop = EventLoopBuilder::<TrayCmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let lang = Lang::from_code(&initial_cfg.language);
@@ -42,6 +57,22 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
         false,
         None,
     );
+    let gaming_label = move |enabled: bool| -> String {
+        if enabled {
+            lang.tr(
+                "✓ Chế độ Chơi game (Đang bật — Tiết kiệm CPU/GPU)",
+                "✓ Gaming Mode (ON — Low CPU/GPU)",
+            )
+            .to_string()
+        } else {
+            lang.tr(
+                "Chế độ Chơi game (Tự động khi toàn màn hình)",
+                "Gaming Mode (Auto on fullscreen)",
+            )
+            .to_string()
+        }
+    };
+    let gaming_item = MenuItem::new(gaming_label(initial_cfg.gaming_mode_manual), true, None);
     let open_dash = MenuItem::new(
         lang.tr("Mở bảng điều khiển & mã QR", "Open Setup & QR Dashboard"),
         true,
@@ -68,6 +99,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
         None,
     );
 
+    let gaming_id = gaming_item.id().clone();
     let open_dash_id = open_dash.id().clone();
     let check_updates_id = check_updates.id().clone();
     let open_cfg_id = open_cfg.id().clone();
@@ -76,6 +108,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
 
     let _ = menu.append(&status_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&gaming_item);
     let _ = menu.append(&open_dash);
     let _ = menu.append(&check_updates);
     let _ = menu.append(&open_cfg);
@@ -97,6 +130,8 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if event.id == open_dash_id {
             let _ = proxy.send_event(TrayCmd::OpenDashboard);
+        } else if event.id == gaming_id {
+            let _ = proxy.send_event(TrayCmd::ToggleGamingMode);
         } else if event.id == check_updates_id {
             let _ = proxy.send_event(TrayCmd::CheckUpdates);
         } else if event.id == open_cfg_id {
@@ -110,12 +145,32 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
 
     let server_handle: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
         Arc::new(Mutex::new(None));
-    spawn_server_thread(initial_cfg, Arc::clone(&server_handle));
+    let active_state: Arc<Mutex<Option<AppState>>> = Arc::new(Mutex::new(None));
+    spawn_server_thread(
+        initial_cfg,
+        Arc::clone(&server_handle),
+        Arc::clone(&active_state),
+    );
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         if let Event::UserEvent(cmd) = event {
             match cmd {
+                TrayCmd::ToggleGamingMode => {
+                    let mut cfg = load_or_default_config();
+                    let next = !cfg.gaming_mode_manual;
+                    cfg.gaming_mode_manual = next;
+                    let _ = save_config(&cfg);
+                    set_current_process_priority(next);
+                    gaming_item.set_text(gaming_label(next));
+                    if let Some(st) = active_state.lock().unwrap().as_ref() {
+                        st.sessions.set_gaming_mode_manual(next);
+                        if let Ok(mut g) = st.config.write() {
+                            g.gaming_mode_manual = next;
+                        }
+                        st.mark_config_saved();
+                    }
+                }
                 TrayCmd::OpenDashboard => {
                     let setup_exe = install_dir().join("Gravity Remote Setup.exe");
                     if setup_exe.is_file() {
@@ -158,7 +213,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                         cfg.port,
                         cfg.pairing_pin
                     ));
-                    spawn_server_thread(cfg, Arc::clone(&server_handle));
+                    spawn_server_thread(cfg, Arc::clone(&server_handle), Arc::clone(&active_state));
                 }
                 TrayCmd::Quit => {
                     if let Some(tx) = server_handle.lock().unwrap().take() {
@@ -174,6 +229,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
 fn spawn_server_thread(
     cfg: BridgeConfig,
     handle_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    state_slot: Arc<Mutex<Option<AppState>>>,
 ) {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     *handle_slot.lock().unwrap() = Some(tx);
@@ -191,6 +247,8 @@ fn spawn_server_thread(
             let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "gravity-pc".to_string());
             let _mdns = crate::mdns::spawn_mdns_broadcaster(host_name, cfg.port);
             let state = AppState::new(cfg, true);
+            let _watcher = crate::watcher::spawn_state_watcher(state.clone());
+            *state_slot.lock().unwrap() = Some(state.clone());
 
             tokio::select! {
                 res = run_server(state, bind_addr) => {
