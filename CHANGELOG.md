@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-06
+
+### Added
+- **AST Markdown Engine, Native LaTeX, Native Mermaid & HTML `<details>` (`MarkdownAstParser.kt`, `MathMermaidViews.kt`, `MarkdownCodeView.kt`)**:
+  - Upgraded Markdown parsing to CommonMark + GFM AST (`org.jetbrains:markdown:0.7.3`) supporting recursive inline formatting (`**bold + \`code\` + [link](url)**`), `_italic_`, `__bold__`, backslash escapes (`\*`, `\|`, `\\`), double backticks, links with balanced parentheses, 4+ backtick and `~~~` code fences, headings `H1..H6`, and enhanced syntax highlighting (`//`, `/* */`, `#`, `@Annotation`, numbers, JSON keys, 10+ languages).
+  - Added `IncrementalMarkdownCache` (frozen completed prefix blocks on `Dispatchers.Default`) and Streaming Closure Buffer (`closeUnfinishedMarkdownSyntax`) to prevent chunk flicker during live streaming.
+  - Added 100% Native Pure-Compose LaTeX renderer (`$...$`, `$$...$$`, `\(...\)`, `\[...\]` with stacked fractions, radicals, big operators, matrices, and safe raw-text fallback on syntax errors) and Native Compose Mermaid Diagram Card (`flowchart`/`graph`, `sequenceDiagram`, `stateDiagram-v2` with Diagram/Source toggle and Fullscreen Pinch-to-Zoom dialog).
+  - Added animated collapsible HTML `<details>` / `<summary>` cards rendering full nested Markdown blocks.
+- **Media Pipeline Pro (Coil 3) & File Viewer Pro (`RichChatComponents.kt`, `WorkspaceScreen.kt`, `file_paths.xml`)**:
+  - Integrated Coil 3 (`coil-compose`, `coil-network-okhttp`, `coil-svg`, `coil-gif`) with RAM + 64 MB disk caching and host-scoped Bearer authentication (`GravityMediaLoader`).
+  - Upgraded Camera to full-resolution `TakePicture(FileProvider)` with `ExifInterface` orientation rotation + 1600px compression, Gallery to `PickMultipleVisualMedia(5)`, scope-isolated `attachedImages` keyed by `draftScopeKey` with real `58×58dp` thumbnail strips, and `ImageLightboxDialog` with double-tap zoom (`1x ↔ 2.5x`), bounded pan, Save to Gallery (`MediaStore`), and Share (`FileProvider`).
+  - Upgraded `FilePreviewBottomSheet` to auto-scroll directly to `#L` highlighted line ranges with horizontal scrolling and extension-based syntax highlighting.
+- **Chat UX Polish & Modular Domain Stores (`WorkspaceScreen.kt`, `SessionStreamStore.kt`, `WorkspaceStateStore.kt`, `PcFleetStore.kt`)**:
+  - Added Long-Press Message Action Bottom Sheet & `SelectTextModalDialog` (removed accidental single-tap copy on User bubbles).
+  - Added context-preserving In-Chat Search with `1/N` match counter, `▲`/`▼` jump navigation, and row highlighting.
+  - Enabled queuing/steering follow-up prompts alongside the Stop button while AI is running, live tool/file tickers in `ActivityLineItem` (with persistent chevron), and expandable args + file chips + inline diffs in `ActivityDetailsSheet`.
+  - Extracted `SessionStreamStore`, `WorkspaceStateStore`, and `PcFleetStore` from `MultiPcCoordinator.kt` with zero breaking API changes.
+  - Expanded automated Android tests from 36 to **54 unit & Compose UI tests** (`Sprint10FixesTest.kt`, `Sprint11AstMathMermaidTest.kt`, `Sprint12MediaUxStoresTest.kt`).
+
+### Fixed
+- **Security Hardening (`CryptoTokenVault.kt`, `AndroidManifest.xml`, `data_extraction_rules.xml`, `backup_rules.xml`)**:
+  - Fixed fail-open plaintext token fallback in `CryptoTokenVault.encrypt()` — now throws `VaultEncryptionException` (fail-closed) if Android Keystore fails; added Android 12+ `dataExtractionRules` & `fullBackupContent` backup exclusions.
+- **Mobile Rendering, Scrolling, Concurrency & Reliability (`MarkdownCodeView.kt`, `WorkspaceScreen.kt`, `MultiPcCoordinator.kt`, `ApprovalBannerCard.kt`, `WsSessionClient.kt`)**:
+  - Replaced independent-row GFM table layout with a 2-pass column-synchronized `Layout` (`SyncedMarkdownTableGrid`) with scroll edge fades, code-span/escaped-pipe/`<br>` cell parsing, and a real rendered Fullscreen Table Dialog (`Copy MD` / `Copy CSV`).
+  - Fixed nested list indentation (`indentLevel` + tiered bullets `•`/`◦`/`▪` + mixed lists), `QuoteBlock` left accent bar (`fillMaxHeight()`), and semantic Callout icons.
+  - Fixed auto-scroll jumping back to the top of long streaming messages using a dedicated `bottom_anchor` item + `NestedScrollConnection`.
+  - Fixed cross-session recomposition storms via scoped `activePcFlow` / `activeSessionFlow`, serialized `HistoryReplace` against live deltas on `Dispatchers.Default`, unlocked `ApprovalBannerCard` for retry on send failure with theme semantic colors, fixed Retry to target the exact preceding user turn, raised interactive touch targets to `40–44dp`, and upgraded WebSocket reconnect backoff to `1s..30s` with `±20%` jitter + `reconnectNow()`.
+
 ## [1.4.0] - 2026-12-05
 
 ### Added

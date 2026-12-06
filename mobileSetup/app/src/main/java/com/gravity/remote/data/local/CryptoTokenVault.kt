@@ -9,6 +9,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+class VaultEncryptionException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 object CryptoTokenVault {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "gravity_remote_token_aes_key"
@@ -17,18 +22,32 @@ object CryptoTokenVault {
     private const val TAG_LENGTH_BITS = 128
     private const val PREFIX = "enc:v1:"
 
+    @Volatile
+    internal var keyProvider: () -> SecretKey = ::getOrCreateSecretKey
+
+    internal fun resetKeyProvider() {
+        keyProvider = ::getOrCreateSecretKey
+    }
+
+    /**
+     * Encrypts [plainText] using AES-256-GCM backed by Android Keystore.
+     * Fail-closed (SEC-00 / EC-42c): never falls back to returning plaintext on Keystore/Cipher errors.
+     */
+    @Throws(VaultEncryptionException::class)
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
-        return runCatching {
+        return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
             val iv = cipher.iv
             val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(iv.size + encrypted.size)
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
             PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse { plainText }
+        } catch (t: Throwable) {
+            throw VaultEncryptionException("Fail-closed: unable to encrypt token via Android Keystore", t)
+        }
     }
 
     fun decrypt(stored: String): String {
@@ -40,7 +59,7 @@ object CryptoTokenVault {
             val iv = payload.copyOfRange(0, IV_LENGTH_BYTES)
             val ciphertext = payload.copyOfRange(IV_LENGTH_BYTES, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, keyProvider(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         }.getOrDefault("")
     }

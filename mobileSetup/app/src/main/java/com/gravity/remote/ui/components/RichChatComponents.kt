@@ -1,13 +1,18 @@
 package com.gravity.remote.ui.components
 
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.LruCache
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,10 +43,12 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,17 +64,39 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.core.content.FileProvider
+import coil3.ImageLoader
+import coil3.compose.SubcomposeAsyncImage
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
+import coil3.memory.MemoryCache
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.svg.SvgDecoder
+import coil3.toBitmap
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -183,27 +213,65 @@ fun extractQuickReplySuggestions(text: String): List<String> {
     return emptyList()
 }
 
-private object BitmapMemCache {
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+/**
+ * Shared Coil 3 ImageLoader with RAM + 64MB Disk Cache, SVG & GIF decoders, and OkHttp transport
+ * (BUG-19 / EC-39). Bearer tokens are attached per-request ONLY for paired PC hosts.
+ */
+object GravityMediaLoader {
+    @Volatile
+    private var cachedLoader: ImageLoader? = null
+
+    fun get(context: Context, okHttpClient: OkHttpClient?): ImageLoader {
+        cachedLoader?.let { return it }
+        return synchronized(this) {
+            cachedLoader ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient ?: OkHttpClient() }))
+                    add(SvgDecoder.Factory())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(AnimatedImageDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizePercent(context.applicationContext, 0.20)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(context.applicationContext.cacheDir, "coil_media_cache"))
+                        .maxSizeBytes(64L * 1024L * 1024L)
+                        .build()
+                }
+                .crossfade(true)
+                .build()
+                .also { cachedLoader = it }
+        }
     }
 
-    fun get(key: String): Bitmap? = cache.get(key)
-    fun put(key: String, bmp: Bitmap) {
-        cache.put(key, bmp)
+    fun buildAuthRequest(
+        context: Context,
+        resolvedUrl: String,
+        baseUrl: String?,
+        accessToken: String?,
+        retryTick: Int = 0,
+    ): ImageRequest {
+        val builder = ImageRequest.Builder(context)
+            .data(resolvedUrl)
+            .memoryCachePolicy(if (retryTick > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+        val cleanBase = baseUrl?.trimEnd('/')
+        if (!accessToken.isNullOrBlank() && !cleanBase.isNullOrBlank() && resolvedUrl.startsWith(cleanBase)) {
+            builder.httpHeaders(
+                NetworkHeaders.Builder()
+                    .set("Authorization", "Bearer $accessToken")
+                    .build()
+            )
+        }
+        return builder.build()
     }
-}
-
-private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int = 1280): Bitmap? {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    var sample = 1
-    val maxSide = maxOf(opts.outWidth, opts.outHeight)
-    while (maxSide / sample > maxDim) {
-        sample *= 2
-    }
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
 }
 
 fun resolveMediaRequestUrl(rawUrl: String, baseUrl: String?): String? {
@@ -227,50 +295,11 @@ fun RemoteAuthImage(
     maxHeight: Dp = 220.dp,
 ) {
     val palette = GravityTheme.colors
+    val context = LocalContext.current
     val resolvedUrl = remember(rawUrl, baseUrl) { resolveMediaRequestUrl(rawUrl, baseUrl) }
-    var retryTick by remember { mutableIntStateOf(0) }
-    var bitmap by remember(resolvedUrl) { mutableStateOf(resolvedUrl?.let { BitmapMemCache.get(it) }) }
-    var isLoading by remember(resolvedUrl) { mutableStateOf(bitmap == null && resolvedUrl != null) }
-    var failed by remember(resolvedUrl) { mutableStateOf(false) }
-    var lightboxOpen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(resolvedUrl, retryTick) {
-        if (resolvedUrl == null || httpClient == null) {
-            isLoading = false
-            failed = resolvedUrl == null
-            return@LaunchedEffect
-        }
-        val cached = BitmapMemCache.get(resolvedUrl)
-        if (cached != null) {
-            bitmap = cached
-            isLoading = false
-            failed = false
-            return@LaunchedEffect
-        }
-        isLoading = true
-        failed = false
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val rb = Request.Builder().url(resolvedUrl).get()
-                if (!accessToken.isNullOrBlank() && baseUrl != null && resolvedUrl.startsWith(baseUrl.trimEnd('/'))) {
-                    rb.header("Authorization", "Bearer $accessToken")
-                }
-                httpClient.newCall(rb.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
-                    decodeSampledBitmap(bytes, maxDim = 1280)
-                }
-            }.getOrNull()
-        }
-        if (loaded != null) {
-            BitmapMemCache.put(resolvedUrl, loaded)
-            bitmap = loaded
-            failed = false
-        } else {
-            failed = true
-        }
-        isLoading = false
-    }
+    var retryTick by remember(resolvedUrl) { mutableIntStateOf(0) }
+    var lightboxOpen by remember(resolvedUrl) { mutableStateOf(false) }
+    val imageLoader = remember(context, httpClient) { GravityMediaLoader.get(context, httpClient) }
 
     Box(
         modifier = modifier
@@ -280,75 +309,121 @@ fun RemoteAuthImage(
             .heightIn(min = 72.dp, max = maxHeight),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            bitmap != null -> {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = alt.ifBlank { "Image" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight)
-                        .clickable { lightboxOpen = true },
+        if (resolvedUrl == null) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.BrokenImage, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                Text(
+                    text = alt.ifBlank { "Không tải được ảnh" },
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            isLoading -> {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(
-                        text = alt.ifBlank { "Đang tải ảnh..." },
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        } else {
+            val request = remember(resolvedUrl, baseUrl, accessToken, retryTick) {
+                GravityMediaLoader.buildAuthRequest(context, resolvedUrl, baseUrl, accessToken, retryTick)
             }
-            else -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { retryTick++ }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.BrokenImage, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = alt.ifBlank { "Không tải được ảnh" },
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.accent, modifier = Modifier.size(16.dp))
-                }
-            }
+            SubcomposeAsyncImage(
+                model = request,
+                imageLoader = imageLoader,
+                contentDescription = alt.ifBlank { "Image" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight)
+                    .clickable { lightboxOpen = true },
+                loading = {
+                    Row(
+                        modifier = Modifier.padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                        Text(
+                            text = alt.ifBlank { "Đang tải ảnh..." },
+                            fontSize = 12.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                error = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { retryTick++ }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.BrokenImage, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = alt.ifBlank { "Không tải được ảnh" },
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.accent, modifier = Modifier.size(16.dp))
+                    }
+                },
+            )
         }
     }
 
-    if (lightboxOpen && bitmap != null) {
+    if (lightboxOpen && resolvedUrl != null) {
         ImageLightboxDialog(
-            bitmap = bitmap!!,
+            resolvedUrl = resolvedUrl,
+            baseUrl = baseUrl,
+            accessToken = accessToken,
+            imageLoader = imageLoader,
             caption = alt,
             onDismiss = { lightboxOpen = false },
         )
     }
 }
 
+/**
+ * Fullscreen Lightbox Pro (BUG-19 / EC-39):
+ * pinch-to-zoom, double-tap zoom (1x <-> 2.5x), clamped pan bounds, and Save / Share actions.
+ */
 @Composable
 fun ImageLightboxDialog(
-    bitmap: Bitmap,
+    resolvedUrl: String,
+    baseUrl: String?,
+    accessToken: String?,
+    imageLoader: ImageLoader,
     caption: String,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val request = remember(resolvedUrl, baseUrl, accessToken) {
+        GravityMediaLoader.buildAuthRequest(context, resolvedUrl, baseUrl, accessToken)
+    }
+
+    fun clampOffset(raw: Offset, currentScale: Float): Offset {
+        if (currentScale <= 1.02f || containerSize.width <= 0 || containerSize.height <= 0) {
+            return Offset.Zero
+        }
+        val maxX = ((currentScale - 1f) * containerSize.width) / 2f
+        val maxY = ((currentScale - 1f) * containerSize.height) / 2f
+        return Offset(
+            x = raw.x.coerceIn(-maxX, maxX),
+            y = raw.y.coerceIn(-maxY, maxY),
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -357,17 +432,32 @@ fun ImageLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
+                .background(Color.Black.copy(alpha = 0.95f))
+                .onSizeChanged { containerSize = it }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                                offset = Offset.Zero
+                            }
+                        },
+                    )
+                }
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val nextScale = (scale * zoom).coerceIn(1f, 4.5f)
                         scale = nextScale
-                        offset = if (nextScale <= 1.02f) Offset.Zero else offset + pan
+                        offset = clampOffset(offset + pan, nextScale)
                     }
                 },
         ) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
+            SubcomposeAsyncImage(
+                model = request,
+                imageLoader = imageLoader,
                 contentDescription = caption,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -378,12 +468,17 @@ fun ImageLightboxDialog(
                         translationX = offset.x,
                         translationY = offset.y,
                     ),
+                loading = {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+                    }
+                },
             )
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = 0.62f))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -396,11 +491,84 @@ fun ImageLightboxDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            val ok = saveImageToGallery(context, imageLoader, request, caption)
+                            Toast.makeText(
+                                context,
+                                if (ok) "Đã lưu ảnh vào thư viện" else "Không thể lưu ảnh",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = "Save image", tint = Color.White)
+                }
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            shareLoadedImage(context, imageLoader, request, caption)
+                        }
+                    },
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = "Share image", tint = Color.White)
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
         }
+    }
+}
+
+private suspend fun saveImageToGallery(
+    context: Context,
+    imageLoader: ImageLoader,
+    request: ImageRequest,
+    caption: String,
+): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val result = imageLoader.execute(request)
+        val bmp = result.image?.toBitmap() ?: return@runCatching false
+        val safeName = caption.replace(Regex("[^A-Za-z0-9._-]"), "_").take(36).ifBlank { "gravity_img" }
+        val fileName = "${safeName}_${System.currentTimeMillis()}.jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/GravityRemote")
+            }
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@runCatching false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        } ?: return@runCatching false
+        true
+    }.getOrDefault(false)
+}
+
+private suspend fun shareLoadedImage(
+    context: Context,
+    imageLoader: ImageLoader,
+    request: ImageRequest,
+    caption: String,
+) = withContext(Dispatchers.IO) {
+    runCatching {
+        val result = imageLoader.execute(request)
+        val bmp = result.image?.toBitmap() ?: return@runCatching
+        val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
+        val file = File(dir, "share_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(file).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, caption.ifBlank { "Chia sẻ ảnh" }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 
@@ -656,6 +824,17 @@ fun FilePreviewBottomSheet(
     val palette = GravityTheme.colors
     val clipboard = LocalClipboardManager.current
     val lines = remember(content) { content?.lines().orEmpty() }
+    val fileExt = remember(filePath) { filePath.substringAfterLast('.', "").lowercase() }
+    val listState = rememberLazyListState()
+    val hScrollState = rememberScrollState()
+
+    // Auto-scroll directly to highlighted line range (BUG-18 / EC-41)
+    LaunchedEffect(content, highlightStartLine) {
+        if (highlightStartLine != null && lines.isNotEmpty()) {
+            val targetIdx = (highlightStartLine - 3).coerceIn(0, lines.lastIndex)
+            listState.scrollToItem(targetIdx)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -718,6 +897,7 @@ fun FilePreviewBottomSheet(
                 lines.isEmpty() -> Text("Tệp trống.", fontSize = 13.sp, color = palette.textMuted)
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -731,6 +911,9 @@ fun FilePreviewBottomSheet(
                             val isHighlighted = highlightStartLine != null &&
                                 lineNo >= highlightStartLine &&
                                 lineNo <= (highlightEndLine ?: highlightStartLine)
+                            val styledLine = remember(line, fileExt, palette) {
+                                highlightCodeEnhanced(line, fileExt, palette)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -744,12 +927,15 @@ fun FilePreviewBottomSheet(
                                     color = if (isHighlighted) palette.accent else palette.textMuted,
                                     modifier = Modifier.width(38.dp),
                                 )
-                                Text(
-                                    text = line,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.5.sp,
-                                    color = palette.textPrimary,
-                                )
+                                Box(modifier = Modifier.weight(1f).horizontalScroll(hScrollState)) {
+                                    Text(
+                                        text = styledLine,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        color = palette.textPrimary,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }

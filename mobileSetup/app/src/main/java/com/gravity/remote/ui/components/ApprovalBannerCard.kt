@@ -60,9 +60,23 @@ fun ApprovalBannerCard(
     val strings = GravityStrings.current
     var showRaw by remember(approval.requestId) { mutableStateOf(false) }
     var chosenOptionId by remember(approval.requestId) { mutableStateOf<String?>(null) }
+    var wasSubmitting by remember(approval.requestId) { mutableStateOf(false) }
+    var submitFailed by remember(approval.requestId) { mutableStateOf(false) }
     var remainingSec by remember(approval.requestId, approval.receivedAtMs) {
         val elapsed = ((System.currentTimeMillis() - approval.receivedAtMs) / 1000L).coerceAtLeast(0L)
         mutableLongStateOf((approval.timeoutSeconds - elapsed).coerceAtLeast(0L))
+    }
+
+    // Unlock buttons for retry if submission finished while approval is still pending (BUG-14 / EC-37)
+    LaunchedEffect(isSubmitting, approval.requestId) {
+        if (isSubmitting) {
+            wasSubmitting = true
+            submitFailed = false
+        } else if (wasSubmitting) {
+            wasSubmitting = false
+            chosenOptionId = null
+            submitFailed = true
+        }
     }
 
     LaunchedEffect(approval.requestId, approval.receivedAtMs) {
@@ -177,6 +191,15 @@ fun ApprovalBannerCard(
             }
         }
 
+        if (submitFailed) {
+            Text(
+                text = if (strings.isVietnamese) "Gửi thất bại — chạm để thử lại" else "Failed to send — tap to retry",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.danger,
+            )
+        }
+
         val busy = isSubmitting || chosenOptionId != null
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -193,6 +216,7 @@ fun ApprovalBannerCard(
                 if (isReject) {
                     OutlinedButton(
                         onClick = {
+                            submitFailed = false
                             chosenOptionId = opt.optionId
                             onDecision(opt.optionId)
                         },
@@ -211,15 +235,34 @@ fun ApprovalBannerCard(
                         }
                         Text(opt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onDangerContainer, maxLines = 1, softWrap = false)
                     }
-                } else {
-                    val container = when {
-                        isAlways -> Color(0xFF0B57D0)
-                        isAllow -> Color(0xFF146C2E)
-                        else -> palette.panelElevated
+                } else if (isAllow && !isAlways) {
+                    OutlinedButton(
+                        onClick = {
+                            submitFailed = false
+                            chosenOptionId = opt.optionId
+                            onDecision(opt.optionId)
+                        },
+                        enabled = !busy,
+                        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(1.dp, palette.okBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = palette.okContainer,
+                            contentColor = palette.onOkContainer,
+                        ),
+                    ) {
+                        if (isThisLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.onOkContainer)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(opt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onOkContainer, maxLines = 1, softWrap = false)
                     }
-                    val contentColor = if (isAlways || isAllow) Color.White else palette.textPrimary
+                } else {
+                    val container = if (isAlways) palette.primaryButtonBg else palette.panelElevated
+                    val contentColor = if (isAlways) palette.primaryButtonText else palette.textPrimary
                     Button(
                         onClick = {
+                            submitFailed = false
                             chosenOptionId = opt.optionId
                             onDecision(opt.optionId)
                         },

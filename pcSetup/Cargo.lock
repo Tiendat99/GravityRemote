@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-agent"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "axum",
  "chrono",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "hex",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-setup"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "gravity-remote-agent",

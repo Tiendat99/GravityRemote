@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.speech.RecognizerIntent
 import android.util.Base64
@@ -20,9 +21,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,14 +44,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Subject
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
@@ -62,18 +68,21 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +98,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,13 +108,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayInputStream
+import java.io.File
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -130,6 +150,7 @@ import com.gravity.remote.ui.components.ApprovalBannerCard
 import com.gravity.remote.ui.components.FilePreviewBottomSheet
 import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
+import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.InlineLoadingBanner
 import com.gravity.remote.ui.components.InteractiveChoiceCard
 import com.gravity.remote.ui.components.LivePlanChecklistCard
@@ -142,6 +163,7 @@ import com.gravity.remote.ui.components.ResourceCardView
 import com.gravity.remote.ui.components.SessionControlSheet
 import com.gravity.remote.ui.components.extractQuickReplySuggestions
 import com.gravity.remote.ui.components.formatTurnStats
+import com.gravity.remote.ui.components.parseFileLinkUri
 import com.gravity.remote.ui.components.stripMarkdownToPlainText
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
@@ -230,8 +252,10 @@ fun WorkspaceScreen(
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val activeSessionKey by coordinator.activeSessionKey.collectAsState()
-    val pcStates by coordinator.pcStates.collectAsState()
-    val sessionStates by coordinator.sessionStates.collectAsState()
+    val pcStateValue by coordinator.activePcFlow.collectAsState()
+    val activeSessionValue by coordinator.activeSessionFlow.collectAsState()
+    val pcState = pcStateValue
+    val activeSession = activeSessionValue
     val settings by coordinator.settings.collectAsState()
     val busyActions by coordinator.busyActions.collectAsState()
     val pendingVoiceLaunchNonce by coordinator.pendingVoiceLaunchNonce.collectAsState()
@@ -239,8 +263,6 @@ fun WorkspaceScreen(
     val projectFilesMap by coordinator.projectFiles.collectAsState()
     val projectCapsMap by coordinator.projectCapabilities.collectAsState()
 
-    val pcState = activePcId?.let { pcStates[it] }
-    val activeSession = activeSessionKey?.let { sessionStates[it] }
     val activeProject = pcState?.projects?.firstOrNull { it.id == activeProjectId }
         ?: pcState?.projects?.firstOrNull()
 
@@ -318,24 +340,19 @@ fun WorkspaceScreen(
     val projectCaps = projectCapsMap[cacheKey]
 
     val rawItems = activeSession?.chatItems.orEmpty()
-    val allDisplayRows = remember(rawItems) { collapseChatDisplayItems(rawItems) }
-    val displayRows = remember(allDisplayRows, inChatQuery) {
-        val q = inChatQuery.trim().lowercase()
-        if (q.isEmpty()) allDisplayRows
-        else allDisplayRows.filter { row ->
-            when (row) {
-                is DisplayChatRow.SingleItem -> when (val it = row.item) {
-                    is ChatItem.UserMessage -> it.text.lowercase().contains(q)
-                    is ChatItem.AssistantMessage -> it.text.lowercase().contains(q)
-                    is ChatItem.SystemNotice -> it.text.lowercase().contains(q)
-                    is ChatItem.ResourceCard -> it.name.lowercase().contains(q) || it.uri.lowercase().contains(q)
-                    else -> false
-                }
-                is DisplayChatRow.ActivityGroup -> row.steps.any {
-                    (it is ChatItem.ToolCallItem && it.name.lowercase().contains(q)) ||
-                        (it is ChatItem.ThoughtBlock && it.text.lowercase().contains(q))
-                }
-            }
+    val displayRows = remember(rawItems) { collapseChatDisplayItems(rawItems) }
+    val searchMatchIndices = remember(displayRows, inChatQuery) {
+        findMatchingDisplayRowIndices(displayRows, inChatQuery)
+    }
+    var activeMatchCursor by remember(inChatQuery, searchMatchIndices.size) { mutableIntStateOf(0) }
+    val focusedMatchRowIdx = searchMatchIndices.getOrNull(activeMatchCursor)
+    val matchIndexSet = remember(searchMatchIndices) { searchMatchIndices.toSet() }
+    var actionSheetMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // (isUser, text)
+    var selectTextPayload by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(focusedMatchRowIdx) {
+        if (focusedMatchRowIdx != null && inChatQuery.isNotBlank()) {
+            listState.animateScrollToItem(focusedMatchRowIdx)
         }
     }
 
@@ -349,32 +366,51 @@ fun WorkspaceScreen(
         }
     }
 
+    val showWaitingIndicator = activeSession?.isRunning == true &&
+        ((displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.item is ChatItem.UserMessage)
+    // Index of the dedicated 1.dp "bottom_anchor" item at the tail of LazyColumn (BUG-08 / EC-34)
+    val bottomAnchorIndex = displayRows.size + (if (showWaitingIndicator) 1 else 0)
+
     val isAtBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
             if (total == 0) true
             else {
-                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                lastVisible.index >= total - 1 &&
+                    (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 48
             }
         }
     }
     var userPinnedBottom by remember(activeSessionKey) { mutableStateOf(true) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            userPinnedBottom = isAtBottom
+    val autoScrollNestedConnection = remember(activeSessionKey) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Dragging finger downward scrolls content upward to read earlier messages -> unpin immediately
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    userPinnedBottom = false
+                }
+                return Offset.Zero
+            }
         }
     }
-    LaunchedEffect(displayRows.size, activeSessionKey) {
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (!listState.isScrollInProgress && isAtBottom) {
+            userPinnedBottom = true
+        }
+    }
+    LaunchedEffect(displayRows.size, showWaitingIndicator, activeSessionKey) {
         val lastIsUser = (displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.item is ChatItem.UserMessage
         if (displayRows.isNotEmpty() && (userPinnedBottom || lastIsUser)) {
-            listState.scrollToItem(displayRows.lastIndex)
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
-    LaunchedEffect((displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.let { (it.item as? ChatItem.AssistantMessage)?.text?.length }) {
+    val streamingTailLen = (displayRows.lastOrNull() as? DisplayChatRow.SingleItem)
+        ?.let { (it.item as? ChatItem.AssistantMessage)?.text?.length }
+    LaunchedEffect(streamingTailLen) {
         if (displayRows.isNotEmpty() && userPinnedBottom) {
-            listState.scrollToItem(displayRows.lastIndex)
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
 
@@ -540,7 +576,7 @@ fun WorkspaceScreen(
             }
         }
 
-        // In-chat search bar (Sprint 9)
+        // In-chat search bar with context-preserving match counter & ▲/▼ jump (BUG-17 / EC-40)
         if (showInChatSearch) {
             Row(
                 modifier = Modifier
@@ -548,12 +584,12 @@ fun WorkspaceScreen(
                     .padding(horizontal = 14.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(palette.panelElevated)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(Icons.Outlined.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                     if (inChatQuery.isEmpty()) {
                         Text(
                             text = if (strings.isVietnamese) "Tìm trong cuộc trò chuyện này..." else "Search in this chat...",
@@ -570,6 +606,37 @@ fun WorkspaceScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (inChatQuery.isNotBlank()) {
+                    val countLabel = if (searchMatchIndices.isEmpty()) "0/0" else "${activeMatchCursor + 1}/${searchMatchIndices.size}"
+                    Text(
+                        text = countLabel,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (searchMatchIndices.isEmpty()) palette.danger else palette.accent,
+                    )
+                    IconButton(
+                        onClick = {
+                            if (searchMatchIndices.isNotEmpty()) {
+                                activeMatchCursor = (activeMatchCursor - 1 + searchMatchIndices.size) % searchMatchIndices.size
+                            }
+                        },
+                        enabled = searchMatchIndices.isNotEmpty(),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            if (searchMatchIndices.isNotEmpty()) {
+                                activeMatchCursor = (activeMatchCursor + 1) % searchMatchIndices.size
+                            }
+                        },
+                        enabled = searchMatchIndices.isNotEmpty(),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    }
+                }
                 if (activeSessionKey != null) {
                     IconButton(
                         onClick = {
@@ -579,16 +646,16 @@ fun WorkspaceScreen(
                                 coordinator.showToast(if (strings.isVietnamese) "Đã chép bản xuất Markdown (.md)" else "Exported Markdown copied")
                             }
                         },
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = "Export MD", tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Download, contentDescription = "Export MD", tint = palette.accent, modifier = Modifier.size(17.dp))
                     }
                 }
                 IconButton(
                     onClick = { showInChatSearch = false; inChatQuery = "" },
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                 }
             }
         }
@@ -646,71 +713,95 @@ fun WorkspaceScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(autoScrollNestedConnection),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(displayRows, key = { it.id }) { row ->
-                        when (row) {
-                            is DisplayChatRow.ActivityGroup -> ActivityLineItem(
-                                group = row,
-                                sessionRunning = activeSession?.isRunning == true,
-                                onClick = { inspectedActivity = row },
-                            )
-                            is DisplayChatRow.SingleItem -> ChatItemView(
-                                item = row.item,
-                                codeFontSizeSp = settings.codeFontSizeSp,
-                                mediaBaseUrl = pcState?.activeUrl,
-                                accessToken = pcState?.profile?.accessToken,
-                                httpClient = coordinator.apiClient.httpClient(),
-                                onOpenFileLink = openFileLink,
-                                onSubmitChoice = { itemId, summary ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    activeSessionKey?.let { key ->
-                                        coordinator.submitChoicePrompt(key, itemId, summary)
-                                    }
-                                },
-                                onRetryPrompt = {
-                                    val lastUserMsg = rawItems.lastOrNull { it is ChatItem.UserMessage } as? ChatItem.UserMessage
-                                    if (lastUserMsg != null && pcState != null && activeProject != null) {
-                                        coordinator.sendPrompt(
-                                            pcId = pcState.profile.id,
-                                            projectId = activeProject.id,
-                                            rawText = lastUserMsg.text,
-                                            selectedModel = selectedModel,
-                                            selectedMode = selectedMode,
-                                        )
-                                    }
-                                },
-                                onExportMarkdown = {
-                                    activeSessionKey?.let { key ->
-                                        val md = coordinator.exportConversationMarkdown(key)
-                                        if (md.isNotBlank()) {
-                                            clipboard.setText(AnnotatedString(md))
-                                            coordinator.showToast(if (strings.isVietnamese) "Đã chép bản xuất Markdown" else "Markdown exported to clipboard")
+                    itemsIndexed(displayRows, key = { _, it -> it.id }) { rowIdx, row ->
+                        val isSearchMatch = inChatQuery.isNotBlank() && matchIndexSet.contains(rowIdx)
+                        val isFocusedMatch = inChatQuery.isNotBlank() && focusedMatchRowIdx == rowIdx
+                        val rowHighlightModifier = when {
+                            isFocusedMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.accentContainer.copy(alpha = 0.28f))
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(14.dp))
+                                .padding(6.dp)
+                            isSearchMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.accentContainer.copy(alpha = 0.12f))
+                                .padding(4.dp)
+                            else -> Modifier.fillMaxWidth()
+                        }
+                        Box(modifier = rowHighlightModifier) {
+                            when (row) {
+                                is DisplayChatRow.ActivityGroup -> ActivityLineItem(
+                                    group = row,
+                                    sessionRunning = activeSession?.isRunning == true,
+                                    onClick = { inspectedActivity = row },
+                                )
+                                is DisplayChatRow.SingleItem -> ChatItemView(
+                                    item = row.item,
+                                    codeFontSizeSp = settings.codeFontSizeSp,
+                                    mediaBaseUrl = pcState?.activeUrl,
+                                    accessToken = pcState?.profile?.accessToken,
+                                    httpClient = coordinator.apiClient.httpClient(),
+                                    onOpenFileLink = openFileLink,
+                                    onSubmitChoice = { itemId, summary ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        activeSessionKey?.let { key ->
+                                            coordinator.submitChoicePrompt(key, itemId, summary)
                                         }
-                                    }
-                                },
-                                onCopy = { txt ->
-                                    clipboard.setText(AnnotatedString(txt))
-                                    coordinator.showToast(strings.copiedToast)
-                                },
-                                onCopyPlain = { md ->
-                                    val plain = stripMarkdownToPlainText(md)
-                                    clipboard.setText(AnnotatedString(plain))
-                                    coordinator.showToast(
-                                        if (strings.isVietnamese) "Đã chép văn bản thuần" else "Plain text copied",
-                                    )
-                                },
-                                onEditUserMessage = { originalText ->
-                                    editingPromptText = originalText
-                                },
-                            )
+                                    },
+                                    onRetryPrompt = {
+                                        // Find exact preceding UserMessage for THIS assistant turn (BUG-15 / EC-38)
+                                        val precedingUser = findPrecedingUserMessage(rawItems, row.item.id)
+                                        if (precedingUser != null && pcState != null && activeProject != null) {
+                                            coordinator.sendPrompt(
+                                                pcId = pcState.profile.id,
+                                                projectId = activeProject.id,
+                                                rawText = precedingUser.text,
+                                                selectedModel = selectedModel,
+                                                selectedMode = selectedMode,
+                                            )
+                                        }
+                                    },
+                                    onExportMarkdown = {
+                                        activeSessionKey?.let { key ->
+                                            val md = coordinator.exportConversationMarkdown(key)
+                                            if (md.isNotBlank()) {
+                                                clipboard.setText(AnnotatedString(md))
+                                                coordinator.showToast(if (strings.isVietnamese) "Đã chép bản xuất Markdown" else "Markdown exported to clipboard")
+                                            }
+                                        }
+                                    },
+                                    onCopy = { txt ->
+                                        clipboard.setText(AnnotatedString(txt))
+                                        coordinator.showToast(strings.copiedToast)
+                                    },
+                                    onCopyPlain = { md ->
+                                        val plain = stripMarkdownToPlainText(md)
+                                        clipboard.setText(AnnotatedString(plain))
+                                        coordinator.showToast(
+                                            if (strings.isVietnamese) "Đã chép văn bản thuần" else "Plain text copied",
+                                        )
+                                    },
+                                    onEditUserMessage = { originalText ->
+                                        editingPromptText = originalText
+                                    },
+                                    onOpenMessageActions = { isUser, text ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        actionSheetMessage = isUser to text
+                                    },
+                                )
+                            }
                         }
                     }
                     // Waiting for first token indicator (Sprint 8)
-                    val lastIsUser = (displayRows.lastOrNull() as? DisplayChatRow.SingleItem)?.item is ChatItem.UserMessage
-                    if (activeSession?.isRunning == true && lastIsUser) {
+                    if (showWaitingIndicator) {
                         item(key = "waiting_first_token") {
                             Row(
                                 modifier = Modifier.padding(vertical = 4.dp),
@@ -730,6 +821,10 @@ fun WorkspaceScreen(
                             }
                         }
                     }
+                    // Dedicated bottom anchor so scrolling to tail keeps the BOTTOM of long messages in view (BUG-08)
+                    item(key = "bottom_anchor") {
+                        Spacer(modifier = Modifier.height(1.dp))
+                    }
                 }
                 if (!isAtBottom) {
                     Row(
@@ -740,7 +835,7 @@ fun WorkspaceScreen(
                             .background(palette.panelElevated)
                             .clickable {
                                 userPinnedBottom = true
-                                scope.launch { listState.animateScrollToItem(displayRows.lastIndex) }
+                                scope.launch { listState.animateScrollToItem(bottomAnchorIndex) }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -856,7 +951,65 @@ fun WorkspaceScreen(
     inspectedActivity?.let { group ->
         ActivityDetailsSheet(
             group = group,
+            onOpenFileLink = { parsed ->
+                inspectedActivity = null
+                openFileLink(parsed)
+            },
+            onCopy = { txt ->
+                clipboard.setText(AnnotatedString(txt))
+                coordinator.showToast(strings.copiedToast)
+            },
             onDismiss = { inspectedActivity = null },
+        )
+    }
+
+    actionSheetMessage?.let { (isUserMsg, msgText) ->
+        MessageActionBottomSheet(
+            isUserMessage = isUserMsg,
+            text = msgText,
+            onCopyMarkdown = {
+                clipboard.setText(AnnotatedString(msgText))
+                coordinator.showToast(strings.copiedToast)
+                actionSheetMessage = null
+            },
+            onCopyPlain = {
+                clipboard.setText(AnnotatedString(stripMarkdownToPlainText(msgText)))
+                coordinator.showToast(if (strings.isVietnamese) "Đã chép văn bản thuần" else "Plain text copied")
+                actionSheetMessage = null
+            },
+            onSelectText = {
+                selectTextPayload = msgText
+                actionSheetMessage = null
+            },
+            onEditResend = if (isUserMsg) {
+                {
+                    editingPromptText = msgText
+                    actionSheetMessage = null
+                }
+            } else null,
+            onQuoteReply = {
+                val quoted = msgText.lines().take(3).joinToString("\n") { "> $it" } + "\n\n"
+                pendingDraftText = quoted
+                actionSheetMessage = null
+            },
+            onExportSession = if (activeSessionKey != null) {
+                {
+                    val md = coordinator.exportConversationMarkdown(activeSessionKey!!)
+                    if (md.isNotBlank()) {
+                        clipboard.setText(AnnotatedString(md))
+                        coordinator.showToast(if (strings.isVietnamese) "Đã chép bản xuất Markdown" else "Markdown exported to clipboard")
+                    }
+                    actionSheetMessage = null
+                }
+            } else null,
+            onDismiss = { actionSheetMessage = null },
+        )
+    }
+
+    selectTextPayload?.let { selectableText ->
+        SelectTextModalDialog(
+            text = selectableText,
+            onDismiss = { selectTextPayload = null },
         )
     }
 
@@ -1031,7 +1184,14 @@ private fun ActivityLineItem(
             (it is ChatItem.ToolCallItem && it.status == "running")
     })
 
+    val activeTool = group.steps.lastOrNull { it is ChatItem.ToolCallItem && it.status == "running" } as? ChatItem.ToolCallItem
+        ?: group.steps.lastOrNull { it is ChatItem.ToolCallItem } as? ChatItem.ToolCallItem
+    val liveToolTarget = activeTool?.locations?.firstOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')
     val label = when {
+        active && activeTool != null && !liveToolTarget.isNullOrBlank() ->
+            "${activeTool.name} · $liveToolTarget"
+        active && activeTool != null ->
+            "${activeTool.name}..."
         active && group.isCurrentlyThinking -> strings.activityThinkingNow
         active -> strings.activityExecutingNow
         group.toolCount > 0 -> strings.activityDoneSteps(group.toolCount)
@@ -1042,7 +1202,7 @@ private fun ActivityLineItem(
         modifier = Modifier
             .clip(RoundedCornerShape(99.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -1076,15 +1236,15 @@ private fun ActivityLineItem(
             color = if (active) palette.textSecondary else palette.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
-        if (!active) {
-            Icon(
-                Icons.Outlined.KeyboardArrowDown,
-                contentDescription = null,
-                tint = palette.textMuted,
-                modifier = Modifier.size(15.dp),
-            )
-        }
+        // Always show chevron so users can inspect live tool details while running (BUG-21)
+        Icon(
+            Icons.Outlined.KeyboardArrowDown,
+            contentDescription = null,
+            tint = if (active) palette.accent else palette.textMuted,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -1092,6 +1252,8 @@ private fun ActivityLineItem(
 @Composable
 private fun ActivityDetailsSheet(
     group: DisplayChatRow.ActivityGroup,
+    onOpenFileLink: (ParsedFileLink) -> Unit,
+    onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = GravityTheme.colors
@@ -1141,6 +1303,7 @@ private fun ActivityDetailsSheet(
                         }
                     }
                     is ChatItem.ToolCallItem -> {
+                        var expandArgs by remember(step.id) { mutableStateOf(false) }
                         val statusColor = when (step.status.lowercase()) {
                             "running" -> palette.warn
                             "error", "failed" -> palette.danger
@@ -1157,7 +1320,7 @@ private fun ActivityDetailsSheet(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.panelElevated)
                                 .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1180,15 +1343,96 @@ private fun ActivityDetailsSheet(
                                     color = statusColor,
                                 )
                             }
+                            if (step.locations.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    step.locations.forEach { loc ->
+                                        val shortName = loc.substringAfterLast('/').substringAfterLast('\\')
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(palette.accentContainer)
+                                                .clickable {
+                                                    val parsed = parseFileLinkUri(loc) ?: ParsedFileLink(path = loc, startLine = null, endLine = null, isImage = false)
+                                                    onOpenFileLink(parsed)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Code, null, tint = palette.onAccentContainer, modifier = Modifier.size(13.dp))
+                                            Text(shortName, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.onAccentContainer)
+                                        }
+                                    }
+                                }
+                            }
+                            if (!step.diffOld.isNullOrBlank() || !step.diffNew.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.codeBg)
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    step.diffOld?.lines()?.take(8)?.forEach { line ->
+                                        Text(
+                                            text = "- $line",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = palette.diffDelText,
+                                            modifier = Modifier.fillMaxWidth().background(palette.diffDelBg).padding(horizontal = 4.dp),
+                                        )
+                                    }
+                                    step.diffNew?.lines()?.take(8)?.forEach { line ->
+                                        Text(
+                                            text = "+ $line",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = palette.diffAddText,
+                                            modifier = Modifier.fillMaxWidth().background(palette.diffAddBg).padding(horizontal = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
                             if (step.argsPretty.isNotBlank()) {
                                 Text(
                                     text = step.argsPretty,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
                                     color = palette.textMuted,
-                                    maxLines = 6,
+                                    maxLines = if (expandArgs) Int.MAX_VALUE else 6,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (step.argsPretty.lines().size > 6 || step.argsPretty.length > 260) {
+                                        Text(
+                                            text = if (expandArgs) {
+                                                if (strings.isVietnamese) "Thu gọn" else "Collapse"
+                                            } else {
+                                                if (strings.isVietnamese) "Xem đầy đủ" else "Show full args"
+                                            },
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.accent,
+                                            modifier = Modifier.clickable { expandArgs = !expandArgs }.padding(vertical = 4.dp),
+                                        )
+                                    } else {
+                                        Spacer(Modifier.width(1.dp))
+                                    }
+                                    Text(
+                                        text = if (strings.isVietnamese) "Chép tham số" else "Copy args",
+                                        fontSize = 11.5.sp,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.clickable { onCopy(step.argsPretty) }.padding(vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1229,7 +1473,9 @@ private fun WorkspaceComposer(
     val scope = rememberCoroutineScope()
 
     var promptText by remember(draftScopeKey) { mutableStateOf(initialDraft) }
-    val attachedImages = remember { mutableStateListOf<PromptImageAttachment>() }
+    // Key attachments by draftScopeKey so switching conversations never leaks images (BUG-19 / EC-39)
+    val attachedImages = remember(draftScopeKey) { mutableStateListOf<PromptImageAttachment>() }
+    var pendingCameraUri by remember(draftScopeKey) { mutableStateOf<Uri?>(null) }
     var isEncodingImage by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
 
@@ -1247,15 +1493,18 @@ private fun WorkspaceComposer(
     }
 
     val pickPhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
                 isEncodingImage = true
                 try {
-                    val img = encodeUriToAttachment(context, uri)
-                    if (img != null) attachedImages.add(img)
-                    else onToast(strings.photoReadError)
+                    var failedCount = 0
+                    for (uri in uris) {
+                        val img = encodeUriToAttachment(context, uri)
+                        if (img != null) attachedImages.add(img) else failedCount++
+                    }
+                    if (failedCount > 0) onToast(strings.photoReadError)
                 } finally {
                     isEncodingImage = false
                 }
@@ -1264,14 +1513,17 @@ private fun WorkspaceComposer(
     }
 
     val takePhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview(),
-    ) { bmp ->
-        if (bmp != null) {
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
             scope.launch {
                 isEncodingImage = true
                 try {
-                    val img = encodeBitmapToAttachment(bmp, "camera_${System.currentTimeMillis()}.jpg")
-                    attachedImages.add(img)
+                    val img = encodeUriToAttachment(context, uri, namePrefix = "camera")
+                    if (img != null) attachedImages.add(img)
+                    else onToast(strings.photoReadError)
                 } finally {
                     isEncodingImage = false
                 }
@@ -1394,22 +1646,51 @@ private fun WorkspaceComposer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     attachedImages.forEach { img ->
-                        Row(
+                        val thumbBmp = remember(img.id) {
+                            runCatching {
+                                val bytes = Base64.decode(img.base64Data, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }.getOrNull()
+                        }
+                        Box(
                             modifier = Modifier
+                                .size(58.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(palette.panelElevated)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .border(1.dp, palette.border, RoundedCornerShape(12.dp)),
                         ) {
-                            Icon(Icons.Outlined.Image, null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                            Text(img.name, fontSize = 11.5.sp, color = palette.textPrimary, maxLines = 1)
-                            Icon(
-                                Icons.Outlined.Close,
-                                contentDescription = strings.removeImageCd,
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(14.dp).clickable { attachedImages.remove(img) },
-                            )
+                            if (thumbBmp != null) {
+                                Image(
+                                    bitmap = thumbBmp.asImageBitmap(),
+                                    contentDescription = img.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Image,
+                                    contentDescription = img.name,
+                                    tint = palette.accent,
+                                    modifier = Modifier.align(Alignment.Center).size(22.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.68f))
+                                    .clickable { attachedImages.remove(img) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = strings.removeImageCd,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1515,44 +1796,44 @@ private fun WorkspaceComposer(
                     }
 
                     val canSend = (promptText.isNotBlank() || attachedImages.isNotEmpty()) && pcState != null && activeProject != null
-                    AnimatedContent(
-                        targetState = isRunning,
-                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-                        label = "send_stop_transition",
-                    ) { running ->
-                        if (running) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.dangerContainer)
-                                    .clickable(onClick = onCancelTurn),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Stop, contentDescription = strings.stopCd, tint = palette.onDangerContainer, modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
-                                    .clickable(enabled = canSend) {
-                                        val msg = promptText
-                                        val imgs = attachedImages.toList()
-                                        promptText = ""
-                                        attachedImages.clear()
-                                        onSend(msg, imgs)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.ArrowUpward,
-                                    contentDescription = strings.sendCd,
-                                    tint = if (canSend) palette.primaryButtonText else palette.textMuted,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
+                    // Keep Stop button AND allow queuing/steering prompts while AI is running (BUG-20 / EC-42a)
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(palette.dangerContainer)
+                                .clickable(onClick = onCancelTurn),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = strings.stopCd, tint = palette.onDangerContainer, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    if (!isRunning || canSend) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (canSend) palette.primaryButtonBg else palette.panelElevated)
+                                .clickable(enabled = canSend) {
+                                    val msg = promptText
+                                    val imgs = attachedImages.toList()
+                                    promptText = ""
+                                    attachedImages.clear()
+                                    onSend(msg, imgs)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.ArrowUpward,
+                                contentDescription = if (isRunning) {
+                                    if (strings.isVietnamese) "Xếp hàng gửi tiếp" else "Queue next prompt"
+                                } else {
+                                    strings.sendCd
+                                },
+                                tint = if (canSend) palette.primaryButtonText else palette.textMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
@@ -1592,7 +1873,14 @@ private fun WorkspaceComposer(
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
-                        takePhotoLauncher.launch(null)
+                        val uri = createTempCameraUri(context)
+                        if (uri != null) {
+                            pendingCameraUri = uri
+                            runCatching { takePhotoLauncher.launch(uri) }
+                                .onFailure { onToast(strings.photoReadError) }
+                        } else {
+                            onToast(strings.photoReadError)
+                        }
                     }
                     ToolTile(
                         icon = Icons.Outlined.AttachFile,
@@ -1789,6 +2077,7 @@ private fun EmptyNewChatHero(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatItemView(
     item: ChatItem,
@@ -1803,6 +2092,7 @@ private fun ChatItemView(
     onCopy: (String) -> Unit,
     onCopyPlain: ((String) -> Unit)? = null,
     onEditUserMessage: ((String) -> Unit)? = null,
+    onOpenMessageActions: ((Boolean, String) -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -1816,22 +2106,28 @@ private fun ChatItemView(
                 if (onEditUserMessage != null && item.text.isNotBlank()) {
                     IconButton(
                         onClick = { onEditUserMessage(item.text) },
-                        modifier = Modifier.size(28.dp).padding(end = 2.dp),
+                        modifier = Modifier.size(40.dp).padding(end = 2.dp),
                     ) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = if (strings.isVietnamese) "Chỉnh sửa & gửi lại" else "Edit & resend",
                             tint = palette.textMuted,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
+                // Removed accidental single-tap copy; long-press opens Message Action Sheet (BUG-16 / EC-38)
                 Column(
                     modifier = Modifier
                         .widthIn(max = 305.dp)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(palette.userBubbleBg)
-                        .clickable { onCopy(item.text) }
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                if (item.text.isNotBlank()) onOpenMessageActions?.invoke(true, item.text)
+                            },
+                        )
                         .padding(horizontal = 15.dp, vertical = 11.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1890,42 +2186,55 @@ private fun ChatItemView(
                 if (!item.isStreaming && item.text.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
                             onClick = { onCopy(item.text) },
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = strings.copyCd, tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = strings.copyCd, tint = palette.textMuted, modifier = Modifier.size(16.dp))
                         }
                         if (onCopyPlain != null) {
                             IconButton(
                                 onClick = { onCopyPlain(item.text) },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
-                                    Icons.Outlined.Subject,
+                                    Icons.AutoMirrored.Outlined.Subject,
                                     contentDescription = if (strings.isVietnamese) "Chép văn bản thuần" else "Copy plain text",
                                     tint = palette.textMuted,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
                         if (onRetryPrompt != null) {
                             IconButton(
                                 onClick = onRetryPrompt,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (onOpenMessageActions != null) {
+                            IconButton(
+                                onClick = { onOpenMessageActions(false, item.text) },
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.MoreHoriz,
+                                    contentDescription = if (strings.isVietnamese) "Thêm thao tác" else "More actions",
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
                         }
                         if (onExportMarkdown != null) {
                             IconButton(
                                 onClick = onExportMarkdown,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
-                                Icon(Icons.Outlined.Download, contentDescription = "Export Markdown", tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Outlined.Download, contentDescription = "Export Markdown", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                         val turnStats = formatTurnStats(item.durationMs, item.text.length)
@@ -2028,18 +2337,211 @@ private fun ToolTile(
     }
 }
 
-private suspend fun encodeUriToAttachment(context: Context, uri: Uri): PromptImageAttachment? =
+internal fun findPrecedingUserMessage(
+    items: List<ChatItem>,
+    targetItemId: String,
+): ChatItem.UserMessage? {
+    val idx = items.indexOfFirst { it.id == targetItemId }
+    if (idx <= 0) return items.lastOrNull { it is ChatItem.UserMessage } as? ChatItem.UserMessage
+    for (i in (idx - 1) downTo 0) {
+        val candidate = items[i]
+        if (candidate is ChatItem.UserMessage) return candidate
+    }
+    return null
+}
+
+internal fun findMatchingDisplayRowIndices(
+    rows: List<DisplayChatRow>,
+    query: String,
+): List<Int> {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return emptyList()
+    return rows.mapIndexedNotNull { idx, row ->
+        val matched = when (row) {
+            is DisplayChatRow.SingleItem -> when (val it = row.item) {
+                is ChatItem.UserMessage -> it.text.lowercase().contains(q)
+                is ChatItem.AssistantMessage -> it.text.lowercase().contains(q)
+                is ChatItem.SystemNotice -> it.text.lowercase().contains(q)
+                is ChatItem.ResourceCard -> it.name.lowercase().contains(q) || it.uri.lowercase().contains(q)
+                else -> false
+            }
+            is DisplayChatRow.ActivityGroup -> row.steps.any {
+                (it is ChatItem.ToolCallItem && it.name.lowercase().contains(q)) ||
+                    (it is ChatItem.ThoughtBlock && it.text.lowercase().contains(q))
+            }
+        }
+        if (matched) idx else null
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageActionBottomSheet(
+    isUserMessage: Boolean,
+    text: String,
+    onCopyMarkdown: () -> Unit,
+    onCopyPlain: () -> Unit,
+    onSelectText: () -> Unit,
+    onEditResend: (() -> Unit)?,
+    onQuoteReply: () -> Unit,
+    onExportSession: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (isUserMessage) {
+                    if (strings.isVietnamese) "Thao tác tin nhắn" else "Message actions"
+                } else {
+                    if (strings.isVietnamese) "Thao tác câu trả lời" else "Response actions"
+                },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            )
+            MessageActionRow(Icons.Outlined.ContentCopy, if (strings.isVietnamese) "Chép Markdown" else "Copy Markdown", onCopyMarkdown)
+            MessageActionRow(Icons.AutoMirrored.Outlined.Subject, if (strings.isVietnamese) "Chép văn bản thuần" else "Copy plain text", onCopyPlain)
+            MessageActionRow(Icons.Outlined.SelectAll, if (strings.isVietnamese) "Chọn một phần văn bản" else "Select text", onSelectText)
+            if (onEditResend != null) {
+                MessageActionRow(Icons.Outlined.Edit, if (strings.isVietnamese) "Chỉnh sửa & gửi lại" else "Edit & resend", onEditResend)
+            }
+            MessageActionRow(Icons.Outlined.FormatQuote, if (strings.isVietnamese) "Trích dẫn trả lời" else "Quote reply", onQuoteReply)
+            if (onExportSession != null) {
+                MessageActionRow(Icons.Outlined.Download, if (strings.isVietnamese) "Xuất cuộc trò chuyện (.md)" else "Export chat (.md)", onExportSession)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+        Text(label, fontSize = 14.5.sp, color = palette.textPrimary)
+    }
+}
+
+@Composable
+private fun SelectTextModalDialog(
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        title = {
+            Text(
+                text = if (strings.isVietnamese) "Chọn văn bản" else "Select text",
+                color = palette.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        fontSize = 14.5.sp,
+                        lineHeight = 22.sp,
+                        color = palette.textPrimary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            GravityTonalButton(onClick = onDismiss) {
+                Text(if (strings.isVietnamese) "Xong" else "Done")
+            }
+        },
+    )
+}
+
+private fun createTempCameraUri(context: Context): Uri? = runCatching {
+    val dir = File(context.cacheDir, "camera_temp").apply { mkdirs() }
+    val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}.getOrNull()
+
+private suspend fun encodeUriToAttachment(
+    context: Context,
+    uri: Uri,
+    namePrefix: String = "photo",
+): PromptImageAttachment? =
     withContext(Dispatchers.IO) {
         runCatching {
             val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
-            encodeBitmapToAttachment(bmp, "photo_${System.currentTimeMillis()}.jpg")
+            val orientation = runCatching {
+                ExifInterface(ByteArrayInputStream(raw)).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            // Sample decode first to prevent OOM on 12MP+ camera photos (BUG-19 / EC-39)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            var sample = 1
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxSide / sample > 2400) sample *= 2
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return@runCatching null
+            val rotated = applyExifOrientation(decoded, orientation)
+            encodeBitmapToAttachment(rotated, "${namePrefix}_${System.currentTimeMillis()}.jpg")
         }.getOrNull()
     }
 
+private fun applyExifOrientation(bmp: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        else -> return bmp
+    }
+    return runCatching {
+        Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+    }.getOrDefault(bmp)
+}
+
 private suspend fun encodeBitmapToAttachment(bitmap: Bitmap, name: String): PromptImageAttachment =
     withContext(Dispatchers.IO) {
-        val maxDim = 1024
+        val maxDim = 1600
         val w = bitmap.width
         val h = bitmap.height
         val scaled = if (w > maxDim || h > maxDim) {
@@ -2047,7 +2549,7 @@ private suspend fun encodeBitmapToAttachment(bitmap: Bitmap, name: String): Prom
             Bitmap.createScaledBitmap(bitmap, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
         } else bitmap
         val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos)
         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         PromptImageAttachment(
             id = UUID.randomUUID().toString(),

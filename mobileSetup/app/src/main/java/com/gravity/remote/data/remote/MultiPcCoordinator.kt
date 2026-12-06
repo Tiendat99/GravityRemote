@@ -54,13 +54,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -209,6 +212,16 @@ class MultiPcCoordinator(
     private val _activeSessionKey = MutableStateFlow<SessionKey?>(null)
     val activeSessionKey: StateFlow<SessionKey?> = _activeSessionKey.asStateFlow()
 
+    /** Scoped active PC flow to prevent cross-PC recomposition storms (BUG-09 / EC-35). */
+    val activePcFlow: StateFlow<PcRuntimeState?> = combine(_activePcId, _pcStates) { id, map ->
+        id?.let { map[it] }
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Scoped active session flow so background session deltas never recompose active chat (BUG-09 / EC-35). */
+    val activeSessionFlow: StateFlow<SessionLiveState?> = combine(_activeSessionKey, _sessionStates) { key, map ->
+        key?.let { map[it] }
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, null)
+
     private val _activeConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
 
@@ -221,6 +234,7 @@ class MultiPcCoordinator(
 
     private val _workspaceState = MutableStateFlow(WorkspaceSessionState())
     val workspaceState: StateFlow<WorkspaceSessionState> = _workspaceState.asStateFlow()
+    private val workspaceStateStore = WorkspaceStateStore(prefs, scope, _workspaceState)
 
     private val _isHydrated = MutableStateFlow(false)
     val isHydrated: StateFlow<Boolean> = _isHydrated.asStateFlow()
@@ -433,118 +447,39 @@ class MultiPcCoordinator(
         conversationId: String? = _activeConversationId.value,
         model: String? = null,
         mode: String? = null,
-    ) {
-        scope.launch {
-            prefs.updateWorkspaceState { cur ->
-                val nextProjects = cur.lastProjectByPc.toMutableMap()
-                if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
-                    nextProjects[pcId] = projectId
-                }
-                val nextConvs = cur.lastConversationByScope.toMutableMap()
-                if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
-                    val scopeKey = "$pcId:$projectId"
-                    if (!conversationId.isNullOrBlank()) nextConvs[scopeKey] = conversationId
-                    else nextConvs.remove(scopeKey)
-                }
-                val nextModels = cur.lastModelByScope.toMutableMap()
-                val nextModes = cur.lastModeByScope.toMutableMap()
-                if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
-                    val scopeKey = "$pcId:$projectId"
-                    if (!model.isNullOrBlank()) nextModels[scopeKey] = model
-                    if (!mode.isNullOrBlank()) nextModes[scopeKey] = mode
-                }
-                cur.copy(
-                    lastActivePcId = pcId ?: cur.lastActivePcId,
-                    lastProjectByPc = nextProjects,
-                    lastConversationByScope = nextConvs,
-                    lastActiveConversationId = conversationId,
-                    lastModelByScope = nextModels,
-                    lastModeByScope = nextModes,
-                )
-            }
-        }
-    }
+    ) = workspaceStateStore.persistScope(pcId, projectId, conversationId, model, mode)
 
-    fun setDrawerViewMode(mode: DrawerViewMode) {
-        _workspaceState.update { it.copy(drawerViewMode = mode) }
-        scope.launch { prefs.updateWorkspaceState { it.copy(drawerViewMode = mode) } }
-    }
+    fun setDrawerViewMode(mode: DrawerViewMode) = workspaceStateStore.setDrawerViewMode(mode)
 
-    fun toggleProjectCollapsed(pcId: String, projectId: String) {
-        _workspaceState.update { cur ->
-            val set = cur.collapsedProjectIdsByPc[pcId].orEmpty().toMutableSet()
-            if (!set.add(projectId)) set.remove(projectId)
-            cur.copy(collapsedProjectIdsByPc = cur.collapsedProjectIdsByPc + (pcId to set))
-        }
-        scope.launch {
-            prefs.updateWorkspaceState { cur ->
-                val set = cur.collapsedProjectIdsByPc[pcId].orEmpty().toMutableSet()
-                if (!set.add(projectId)) set.remove(projectId)
-                cur.copy(collapsedProjectIdsByPc = cur.collapsedProjectIdsByPc + (pcId to set))
-            }
-        }
-    }
+    fun toggleProjectCollapsed(pcId: String, projectId: String) =
+        workspaceStateStore.toggleProjectCollapsed(pcId, projectId)
 
-    fun setAllProjectsCollapsed(pcId: String, projectIds: Set<String>, collapse: Boolean) {
-        val nextSet = if (collapse) projectIds else emptySet()
-        _workspaceState.update { cur ->
-            cur.copy(collapsedProjectIdsByPc = cur.collapsedProjectIdsByPc + (pcId to nextSet))
-        }
-        scope.launch {
-            prefs.updateWorkspaceState { cur ->
-                cur.copy(collapsedProjectIdsByPc = cur.collapsedProjectIdsByPc + (pcId to nextSet))
-            }
-        }
-    }
+    fun setAllProjectsCollapsed(pcId: String, projectIds: Set<String>, collapse: Boolean) =
+        workspaceStateStore.setAllProjectsCollapsed(pcId, projectIds, collapse)
 
-    fun saveComposerDraft(scopeKey: String, draft: String) {
-        if (scopeKey.isBlank()) return
-        _workspaceState.update { cur ->
-            val map = cur.composerDraftByScope.toMutableMap()
-            if (draft.isEmpty()) map.remove(scopeKey) else map[scopeKey] = draft
-            cur.copy(composerDraftByScope = map)
-        }
-        scope.launch {
-            prefs.updateWorkspaceState { cur ->
-                val map = cur.composerDraftByScope.toMutableMap()
-                if (draft.isEmpty()) map.remove(scopeKey) else map[scopeKey] = draft
-                cur.copy(composerDraftByScope = map)
-            }
-        }
-    }
+    fun saveComposerDraft(scopeKey: String, draft: String) =
+        workspaceStateStore.saveComposerDraft(scopeKey, draft)
 
     fun getComposerDraft(scopeKey: String): String =
-        _workspaceState.value.composerDraftByScope[scopeKey].orEmpty()
+        workspaceStateStore.getComposerDraft(scopeKey)
 
-    fun resolvePreferredModelForScope(pcId: String, projectId: String?): String {
-        val activeKey = _activeSessionKey.value?.takeIf { it.pcId == pcId }
-        val activeModel = activeKey?.let { _sessionStates.value[it]?.model }?.takeIf { it.isNotBlank() }
-        if (activeModel != null) return activeModel
-        if (!projectId.isNullOrBlank()) {
-            val scopeModel = _workspaceState.value.lastModelByScope["$pcId:$projectId"]?.takeIf { it.isNotBlank() }
-            if (scopeModel != null) return scopeModel
-            val projDefault = _pcStates.value[pcId]?.projects?.firstOrNull { it.id == projectId }?.default_model?.takeIf { it.isNotBlank() }
-            if (projDefault != null) return projDefault
-        }
-        val pc = _pcStates.value[pcId]
-        return pc?.profile?.preferredModelId?.takeIf { it.isNotBlank() }
-            ?: pc?.defaultModel?.takeIf { it.isNotBlank() }
-            ?: _settings.value.preferredModelId
-    }
+    fun resolvePreferredModelForScope(pcId: String, projectId: String?): String =
+        workspaceStateStore.resolvePreferredModel(
+            pcId = pcId,
+            projectId = projectId,
+            activeSession = _activeSessionKey.value?.let { _sessionStates.value[it] },
+            pcState = _pcStates.value[pcId],
+            settings = _settings.value,
+        )
 
-    fun resolvePreferredModeForScope(pcId: String, projectId: String?): AgentMode {
-        val activeKey = _activeSessionKey.value?.takeIf { it.pcId == pcId }
-        val activeMode = activeKey?.let { _sessionStates.value[it]?.mode }?.takeIf { it.isNotBlank() }
-        if (activeMode != null) return AgentMode.fromCli(activeMode)
-        if (!projectId.isNullOrBlank()) {
-            val scopeMode = _workspaceState.value.lastModeByScope["$pcId:$projectId"]?.takeIf { it.isNotBlank() }
-            if (scopeMode != null) return AgentMode.fromCli(scopeMode)
-            val projDefault = _pcStates.value[pcId]?.projects?.firstOrNull { it.id == projectId }?.default_mode?.takeIf { it.isNotBlank() }
-            if (projDefault != null) return AgentMode.fromCli(projDefault)
-        }
-        val pcMode = _pcStates.value[pcId]?.profile?.preferredMode?.takeIf { it.isNotBlank() }
-        return AgentMode.fromCli(pcMode ?: _settings.value.defaultMode)
-    }
+    fun resolvePreferredModeForScope(pcId: String, projectId: String?): AgentMode =
+        workspaceStateStore.resolvePreferredMode(
+            pcId = pcId,
+            projectId = projectId,
+            activeSession = _activeSessionKey.value?.let { _sessionStates.value[it] },
+            pcState = _pcStates.value[pcId],
+            settings = _settings.value,
+        )
 
     fun requestDeepLinkNavigation(target: DeepLinkTarget) {
         if (!consumedDeepLinkNonces.add(target.nonce)) {
@@ -695,8 +630,16 @@ class MultiPcCoordinator(
                     evClient.sendPing()
                     val v = pcSyncVersions[pcId] ?: PcSyncVersions()
                     evClient.sendSyncHello(v.projectsV, v.conversationsV, v.sessionsV, v.configV)
+                } else if (evClient != null && evClient.connectionState.value == WsConnectionState.RECONNECTING) {
+                    evClient.reconnectNow()
                 } else if (pc.isOnline) {
                     ensurePcEventsSocketConnected(pcId, resolveReachableBaseUrl(pc.profile))
+                }
+            }
+            _activeSessionKey.value?.let { key ->
+                val sessClient = wsClients[key]
+                if (sessClient != null && sessClient.connectionState.value == WsConnectionState.RECONNECTING) {
+                    sessClient.reconnectNow()
                 }
             }
         }
@@ -1920,33 +1863,7 @@ class MultiPcCoordinator(
 
     fun exportConversationMarkdown(key: SessionKey): String {
         val st = _sessionStates.value[key] ?: return ""
-        return buildString {
-            appendLine("# ${st.title.ifBlank { st.projectName }}")
-            appendLine()
-            appendLine("- **PC:** ${st.pcName}")
-            appendLine("- **Project:** ${st.projectName}")
-            if (st.model.isNotBlank()) appendLine("- **Model:** ${st.model}")
-            appendLine()
-            for (item in st.chatItems) {
-                when (item) {
-                    is ChatItem.UserMessage -> {
-                        appendLine("## User")
-                        appendLine(item.text)
-                        appendLine()
-                    }
-                    is ChatItem.AssistantMessage -> {
-                        appendLine("## Assistant")
-                        appendLine(item.text)
-                        appendLine()
-                    }
-                    is ChatItem.ToolCallItem -> {
-                        appendLine("> Tool `${item.name}` (${item.status})")
-                        appendLine()
-                    }
-                    else -> Unit
-                }
-            }
-        }
+        return SessionStreamStore.exportSessionMarkdown(st)
     }
 
     fun submitChoicePrompt(key: SessionKey, itemId: String, summaryText: String) {
@@ -2546,7 +2463,12 @@ class MultiPcCoordinator(
         }
     }
 
-    private fun handleWsEvent(key: SessionKey, ev: WsEvent) {
+    /**
+     * Suspends sequentially within each session's event collector so heavy operations like
+     * [WsEvent.HistoryReplace] complete on [Dispatchers.Default] before subsequent live deltas
+     * are processed (BUG-11 / EC-36).
+     */
+    internal suspend fun handleWsEvent(key: SessionKey, ev: WsEvent) {
         val pcName = _pcStates.value[key.pcId]?.profile?.displayName ?: key.pcId
         when (ev) {
             is WsEvent.ThoughtDelta -> {
@@ -2569,14 +2491,15 @@ class MultiPcCoordinator(
                         buf.text.clear()
                     }
                 }
-                scope.launch(Dispatchers.Default) {
-                    val rebuilt = buildChatItemsFromEvents(ev.events, imageAttachedLabel = strings().imageAttached)
-                    _sessionStates.update { map ->
-                        val cur = map[key] ?: return@update map
-                        map + (key to cur.copy(chatItems = rebuilt))
-                    }
-                    persistSessionItems(key)
+                val imgLabel = strings().imageAttached
+                val rebuilt = withContext(Dispatchers.Default) {
+                    buildChatItemsFromEvents(ev.events, imageAttachedLabel = imgLabel)
                 }
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(chatItems = rebuilt))
+                }
+                persistSessionItems(key)
             }
             is WsEvent.UserMessageEvent -> {
                 flushDeltaBuffer(key)
@@ -2860,175 +2783,29 @@ class MultiPcCoordinator(
         }
     }
 
-    private fun resolveReachableBaseUrl(profile: PcProfile): String {
-        val runtimeActive = _pcStates.value[profile.id]?.activeUrl
-        if (!runtimeActive.isNullOrBlank() && _pcStates.value[profile.id]?.isOnline == true) {
-            return runtimeActive.trimEnd('/')
-        }
-        val scanned = _scanState.value.devices.firstOrNull {
-            it.isOnline && (it.savedProfile?.id == profile.id ||
-                (it.hostName.equals(profile.hostName, true) && it.port == profile.port))
-        }
-        return scanned?.baseUrl ?: profile.activeBaseUrl
-    }
+    private fun resolveReachableBaseUrl(profile: PcProfile): String =
+        PcFleetStore.resolveReachableBaseUrl(profile, _pcStates.value, _scanState.value)
 
-    private fun normalizeBaseUrl(raw: String): String? {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return null
-        val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-            trimmed
-        } else {
-            "http://$trimmed"
-        }
-        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
-        if (uri.host.isNullOrBlank()) return null
-        val port = if (uri.port in 1..65535) ":${uri.port}" else ":8765"
-        return "${uri.scheme?.lowercase()}://${uri.host}$port"
-    }
+    private fun normalizeBaseUrl(raw: String): String? =
+        PcFleetStore.normalizeBaseUrl(raw)
 
     companion object {
         fun finalizeStreamingItems(
             items: List<ChatItem>,
             nowMs: Long = System.currentTimeMillis(),
             computeDuration: Boolean = true,
-        ): List<ChatItem> {
-            val hasStreaming = items.any {
-                (it is ChatItem.ThoughtBlock && it.isStreaming) ||
-                    (it is ChatItem.AssistantMessage && it.isStreaming)
-            }
-            if (!hasStreaming) return items
-            return items.map { item ->
-                when (item) {
-                    is ChatItem.ThoughtBlock -> if (item.isStreaming) item.copy(isStreaming = false) else item
-                    is ChatItem.AssistantMessage -> if (item.isStreaming) {
-                        val start = item.startedAtMs ?: item.timestampMs
-                        val dur = if (computeDuration) (nowMs - start).coerceAtLeast(1L) else item.durationMs
-                        item.copy(
-                            isStreaming = false,
-                            completedAtMs = if (computeDuration) nowMs else item.completedAtMs,
-                            durationMs = dur,
-                        )
-                    } else item
-                    else -> item
-                }
-            }
-        }
+        ): List<ChatItem> = SessionStreamStore.finalizeStreamingItems(items, nowMs, computeDuration)
 
         fun applyCoalescedDeltas(
             existing: List<ChatItem>,
             thoughtChunk: String,
             textChunk: String,
             nowMs: Long = System.currentTimeMillis(),
-        ): List<ChatItem> {
-            val items = existing.toMutableList()
-            if (thoughtChunk.isNotEmpty()) {
-                val last = items.lastOrNull()
-                if (last is ChatItem.ThoughtBlock && last.isStreaming) {
-                    items[items.lastIndex] = last.copy(text = last.text + thoughtChunk)
-                } else {
-                    items += ChatItem.ThoughtBlock(id = "th_${UUID.randomUUID()}", text = thoughtChunk, timestampMs = nowMs)
-                }
-            }
-            if (textChunk.isNotEmpty()) {
-                val last = items.lastOrNull()
-                if (last is ChatItem.ThoughtBlock && last.isStreaming) {
-                    items[items.lastIndex] = last.copy(isStreaming = false)
-                }
-                val lastAfter = items.lastOrNull()
-                if (lastAfter is ChatItem.AssistantMessage && lastAfter.isStreaming) {
-                    items[items.lastIndex] = lastAfter.copy(text = lastAfter.text + textChunk)
-                } else {
-                    items += ChatItem.AssistantMessage(
-                        id = "as_${UUID.randomUUID()}",
-                        text = textChunk,
-                        timestampMs = nowMs,
-                        startedAtMs = nowMs,
-                    )
-                }
-            }
-            return items
-        }
+        ): List<ChatItem> = SessionStreamStore.applyCoalescedDeltas(existing, thoughtChunk, textChunk, nowMs)
 
         fun buildChatItemsFromEvents(
             events: List<WsEvent>,
             imageAttachedLabel: String = "[Image]",
-        ): List<ChatItem> {
-            var items = emptyList<ChatItem>()
-            for (ev in events) {
-                when (ev) {
-                    is WsEvent.UserMessageEvent -> {
-                        items = finalizeStreamingItems(items) + ChatItem.UserMessage(
-                            id = "hist_usr_${ev.eventId}_${items.size}",
-                            text = ev.text.ifBlank { if (ev.hasImages) imageAttachedLabel else "" },
-                            clientMsgId = ev.clientMsgId,
-                            isPending = false,
-                            hasImages = ev.hasImages,
-                            attachments = ev.attachments,
-                        )
-                    }
-                    is WsEvent.ThoughtDelta -> {
-                        items = applyCoalescedDeltas(items, ev.text, "")
-                    }
-                    is WsEvent.TextDelta -> {
-                        items = applyCoalescedDeltas(items, "", ev.text)
-                    }
-                    is WsEvent.ToolCall -> {
-                        items = finalizeStreamingItems(items)
-                        val mut = items.toMutableList()
-                        val idx = if (ev.callId.isNotBlank()) {
-                            mut.indexOfLast { it is ChatItem.ToolCallItem && it.callId == ev.callId }
-                        } else -1
-                        val tc = ChatItem.ToolCallItem(
-                            id = if (idx >= 0) mut[idx].id else "hist_tc_${ev.eventId}_${mut.size}",
-                            callId = ev.callId,
-                            name = ev.name,
-                            argsPretty = ev.argsPretty,
-                            status = ev.status,
-                            kind = ev.kind,
-                            locations = ev.locations,
-                            diffOld = ev.diffOld,
-                            diffNew = ev.diffNew,
-                            outputPreview = ev.outputPreview,
-                        )
-                        if (idx >= 0) mut[idx] = tc else mut += tc
-                        items = mut
-                    }
-                    is WsEvent.MediaBlockEvent -> {
-                        items = finalizeStreamingItems(items) + ChatItem.MediaBlock(
-                            id = "hist_med_${ev.eventId}_${items.size}",
-                            url = ev.url,
-                            mimeType = ev.mimeType,
-                            alt = ev.alt,
-                            role = ev.role,
-                        )
-                    }
-                    is WsEvent.ResourceCardEvent -> {
-                        items = finalizeStreamingItems(items) + ChatItem.ResourceCard(
-                            id = "hist_res_${ev.eventId}_${items.size}",
-                            uri = ev.uri,
-                            name = ev.name,
-                            mimeType = ev.mimeType,
-                            previewText = ev.previewText,
-                        )
-                    }
-                    is WsEvent.ChoicePromptEvent -> {
-                        items = finalizeStreamingItems(items) + ChatItem.ChoicePrompt(
-                            id = "hist_choice_${ev.eventId}_${items.size}",
-                            callId = ev.callId,
-                            questions = ev.questions,
-                        )
-                    }
-                    is WsEvent.ErrorEvent -> {
-                        items = finalizeStreamingItems(items) + ChatItem.SystemNotice(
-                            id = "hist_err_${ev.eventId}_${items.size}",
-                            text = ev.message,
-                            isError = true,
-                        )
-                    }
-                    else -> Unit
-                }
-            }
-            return finalizeStreamingItems(items, computeDuration = false)
-        }
+        ): List<ChatItem> = SessionStreamStore.buildChatItemsFromEvents(events, imageAttachedLabel)
     }
 }

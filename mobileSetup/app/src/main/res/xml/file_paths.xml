@@ -3,4 +3,10 @@
     <cache-path
         name="apk_updates"
         path="updates" />
+    <cache-path
+        name="camera_temp"
+        path="camera_temp" />
+    <cache-path
+        name="shared_images"
+        path="shared_images" />
 </paths>

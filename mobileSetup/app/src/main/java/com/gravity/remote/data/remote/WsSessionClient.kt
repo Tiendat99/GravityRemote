@@ -20,8 +20,11 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.net.URLEncoder
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToLong
 
 enum class WsConnectionState {
     DISCONNECTED,
@@ -48,8 +51,26 @@ class WsSessionClient(
 
     private val lastEventId = AtomicLong(0L)
     private val intentionallyClosed = AtomicBoolean(false)
-    private var reconnectDelayMs = 1000L
+    private val reconnectAttempt = AtomicInteger(0)
     private var reconnectJob: Job? = null
+
+    companion object {
+        internal val BACKOFF_STEPS_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+
+        /**
+         * Exponential backoff 1s -> 2s -> 4s -> 8s -> 15s -> 30s with ±20% jitter (BUG-13 / EC-42b).
+         * [jitterUnit] in [-1.0, 1.0] controls ±20% variance deterministically in tests.
+         */
+        internal fun computeBackoffDelayMs(
+            attemptIndex: Int,
+            jitterUnit: Double = ThreadLocalRandom.current().nextDouble(-1.0, 1.0),
+        ): Long {
+            val base = BACKOFF_STEPS_MS[attemptIndex.coerceIn(0, BACKOFF_STEPS_MS.lastIndex)]
+            val clampedJitter = jitterUnit.coerceIn(-1.0, 1.0)
+            val multiplier = 1.0 + (clampedJitter * 0.20)
+            return (base * multiplier).roundToLong().coerceAtLeast(200L)
+        }
+    }
 
     @Volatile
     private var activeSocket: WebSocket? = null
@@ -64,8 +85,17 @@ class WsSessionClient(
 
     fun connect() {
         intentionallyClosed.set(false)
+        reconnectAttempt.set(0)
         reconnectJob?.cancel()
         openSocket(isReconnect = false)
+    }
+
+    /** Immediately resets backoff and retries connection (e.g. on foreground resume or network change). */
+    fun reconnectNow() {
+        if (intentionallyClosed.get()) return
+        reconnectAttempt.set(0)
+        reconnectJob?.cancel()
+        openSocket(isReconnect = true)
     }
 
     fun close() {
@@ -123,7 +153,7 @@ class WsSessionClient(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (webSocket !== activeSocket) return
                     webSocket.send(WsProtocol.encodeAuth(token, lastEventId.get()))
-                    reconnectDelayMs = 1000L
+                    reconnectAttempt.set(0)
                     _connectionState.value = WsConnectionState.ONLINE
                 }
 
@@ -189,8 +219,8 @@ class WsSessionClient(
             return
         }
         _connectionState.value = WsConnectionState.RECONNECTING
-        val delayMs = reconnectDelayMs
-        reconnectDelayMs = (reconnectDelayMs * 2L).coerceAtMost(5000L)
+        val attempt = reconnectAttempt.getAndIncrement()
+        val delayMs = computeBackoffDelayMs(attempt)
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
             delay(delayMs)
