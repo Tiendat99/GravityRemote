@@ -29,6 +29,9 @@ private val DETAILS_OPEN_REGEX = Regex("^<details(\\s+open(?:\\s*=\\s*[\"']?[^\"
 private val SUMMARY_INLINE_REGEX = Regex("<summary\\s*>(.*?)</summary>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val DETAILS_CLOSE_REGEX = Regex("</details\\s*>", RegexOption.IGNORE_CASE)
 
+private val BOLD_TAIL_REGEX = Regex("""(?<!\\)\*\*""")
+private val STRIKE_TAIL_REGEX = Regex("""(?<!\\)~~""")
+
 private const val MATH_PLACEHOLDER_START = '\uE000'
 private const val MATH_PLACEHOLDER_END = '\uE001'
 
@@ -39,75 +42,77 @@ private const val MATH_PLACEHOLDER_END = '\uE001'
  */
 fun closeUnfinishedMarkdownSyntax(raw: String): String {
     if (raw.isEmpty()) return raw
-    val normalized = raw.replace("\r\n", "\n")
-    val lines = normalized.lines()
+    return runCatching {
+        val normalized = raw.replace("\r\n", "\n")
+        val lines = normalized.lines()
 
-    // 1. Track open code fences (``` or ~~~) and display math ($$)
-    var openFenceChar: Char? = null
-    var openFenceLen = 0
-    var inDisplayMath = false
-    for (line in lines) {
-        val trimmed = line.trim()
-        if (openFenceChar != null) {
-            if (isFenceCloseLine(trimmed, openFenceChar, openFenceLen)) {
-                openFenceChar = null
-                openFenceLen = 0
+        // 1. Track open code fences (``` or ~~~) and display math ($$)
+        var openFenceChar: Char? = null
+        var openFenceLen = 0
+        var inDisplayMath = false
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (openFenceChar != null) {
+                if (isFenceCloseLine(trimmed, openFenceChar, openFenceLen)) {
+                    openFenceChar = null
+                    openFenceLen = 0
+                }
+                continue
             }
-            continue
+            val fm = FENCE_OPEN_REGEX.matchEntire(trimmed)
+            if (fm != null && !inDisplayMath) {
+                val fence = fm.groupValues[1]
+                openFenceChar = fence[0]
+                openFenceLen = fence.length
+                continue
+            }
+            if (trimmed == "$$") {
+                inDisplayMath = !inDisplayMath
+            } else if (trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$")) {
+                inDisplayMath = true
+            } else if (inDisplayMath && trimmed.endsWith("$$")) {
+                inDisplayMath = false
+            }
         }
-        val fm = FENCE_OPEN_REGEX.matchEntire(trimmed)
-        if (fm != null && !inDisplayMath) {
-            val fence = fm.groupValues[1]
-            openFenceChar = fence[0]
-            openFenceLen = fence.length
-            continue
+
+        if (openFenceChar != null) {
+            return@runCatching normalized + "\n" + openFenceChar.toString().repeat(openFenceLen)
         }
-        if (trimmed == "$$") {
-            inDisplayMath = !inDisplayMath
-        } else if (trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$")) {
-            inDisplayMath = true
-        } else if (inDisplayMath && trimmed.endsWith("$$")) {
-            inDisplayMath = false
+        if (inDisplayMath) {
+            return@runCatching "$normalized\n$$"
         }
-    }
 
-    if (openFenceChar != null) {
-        return normalized + "\n" + openFenceChar.toString().repeat(openFenceLen)
-    }
-    if (inDisplayMath) {
-        return "$normalized\n$$"
-    }
+        // 2. Balance inline delimiters on the trailing active line
+        val lastNl = normalized.lastIndexOf('\n')
+        val prefix = if (lastNl >= 0) normalized.substring(0, lastNl + 1) else ""
+        var tail = if (lastNl >= 0) normalized.substring(lastNl + 1) else normalized
 
-    // 2. Balance inline delimiters on the trailing active line
-    val lastNl = normalized.lastIndexOf('\n')
-    val prefix = if (lastNl >= 0) normalized.substring(0, lastNl + 1) else ""
-    var tail = if (lastNl >= 0) normalized.substring(lastNl + 1) else normalized
-
-    // Unclosed inline code `
-    var backticks = 0
-    var idx = 0
-    while (idx < tail.length) {
-        if (tail[idx] == '\\' && idx + 1 < tail.length) {
-            idx += 2
-            continue
+        // Unclosed inline code `
+        var backticks = 0
+        var idx = 0
+        while (idx < tail.length) {
+            if (tail[idx] == '\\' && idx + 1 < tail.length) {
+                idx += 2
+                continue
+            }
+            if (tail[idx] == '`') backticks++
+            idx++
         }
-        if (tail[idx] == '`') backticks++
-        idx++
-    }
-    if (backticks % 2 == 1) {
-        tail += "`"
-    } else {
-        // Only close bold/strike/math when not inside an unclosed code span
-        val boldCount = Regex("""(?<!\\)\*\*""").findAll(tail).count()
-        if (boldCount % 2 == 1) tail += "**"
+        if (backticks % 2 == 1) {
+            tail += "`"
+        } else {
+            // Only close bold/strike/math when not inside an unclosed code span
+            val boldCount = BOLD_TAIL_REGEX.findAll(tail).count()
+            if (boldCount % 2 == 1) tail += "**"
 
-        val strikeCount = Regex("""(?<!\\)~~""").findAll(tail).count()
-        if (strikeCount % 2 == 1) tail += "~~"
+            val strikeCount = STRIKE_TAIL_REGEX.findAll(tail).count()
+            if (strikeCount % 2 == 1) tail += "~~"
 
-        val singleDollarCount = countUnescapedSingleDollars(tail)
-        if (singleDollarCount % 2 == 1) tail += "$"
-    }
-    return prefix + tail
+            val singleDollarCount = countUnescapedSingleDollars(tail)
+            if (singleDollarCount % 2 == 1) tail += "$"
+        }
+        prefix + tail
+    }.getOrDefault(raw)
 }
 
 private fun isFenceCloseLine(trimmed: String, fenceChar: Char, minLen: Int): Boolean {
@@ -148,10 +153,10 @@ private fun countUnescapedSingleDollars(line: String): Int {
  * Splits top-level markdown into (frozenCompletedPrefix, activeTrailingChunk) at the last safe
  * blank-line boundary outside code fences, `<details>`, and `$$` display math blocks (BUG-10).
  */
-fun splitStableMarkdownPrefix(raw: String): Pair<String, String> {
+fun splitStableMarkdownPrefix(raw: String): Pair<String, String> = runCatching {
     val text = raw.replace("\r\n", "\n")
     val lines = text.lines()
-    if (lines.size < 4) return "" to text
+    if (lines.size < 4) return@runCatching "" to text
 
     var openFenceChar: Char? = null
     var openFenceLen = 0
@@ -198,43 +203,64 @@ fun splitStableMarkdownPrefix(raw: String): Pair<String, String> {
         }
     }
 
-    if (lastSafeBoundaryLine <= 0) return "" to text
+    if (lastSafeBoundaryLine <= 0) return@runCatching "" to text
     val prefix = lines.subList(0, lastSafeBoundaryLine + 1).joinToString("\n")
     val tail = lines.subList(lastSafeBoundaryLine + 1, lines.size).joinToString("\n")
-    return prefix to tail
-}
+    prefix to tail
+}.getOrDefault("" to raw)
+
+data class MarkdownParseResult(
+    val blocks: List<MarkdownBlock>,
+    val isPlainTextFallback: Boolean = false,
+)
 
 /**
  * Stateful per-message incremental block cache (BUG-10):
  * freezes parsed blocks for completed paragraphs/tables/code fences and only re-parses
  * the trailing active block while tokens stream in.
+ * Thread-safe and fail-safe: falls back to plain text on any unexpected parser failure.
  */
 class IncrementalMarkdownCache {
     private var lastPrefix: String = ""
     private var cachedPrefixBlocks: List<MarkdownBlock> = emptyList()
 
-    fun parse(markdown: String, isStreaming: Boolean): List<MarkdownBlock> {
+    @Synchronized
+    fun parse(markdown: String, isStreaming: Boolean): List<MarkdownBlock> =
+        parseSafe(markdown, isStreaming).blocks
+
+    @Synchronized
+    fun parseSafe(markdown: String, isStreaming: Boolean): MarkdownParseResult {
         if (markdown.isEmpty()) {
             lastPrefix = ""
             cachedPrefixBlocks = emptyList()
-            return emptyList()
+            return MarkdownParseResult(emptyList(), isPlainTextFallback = false)
         }
-        if (!isStreaming) {
+        return try {
+            if (!isStreaming) {
+                lastPrefix = ""
+                cachedPrefixBlocks = emptyList()
+                MarkdownParseResult(parseMarkdownBlocksAst(markdown, isStreaming = false))
+            } else {
+                val (prefix, tail) = splitStableMarkdownPrefix(markdown)
+                if (prefix != lastPrefix) {
+                    cachedPrefixBlocks = if (prefix.isEmpty()) emptyList() else parseMarkdownBlocksAst(prefix, isStreaming = false)
+                    lastPrefix = prefix
+                }
+                val tailBlocks = if (tail.isBlank()) {
+                    emptyList()
+                } else {
+                    parseMarkdownBlocksAst(closeUnfinishedMarkdownSyntax(tail), isStreaming = true)
+                }
+                MarkdownParseResult(cachedPrefixBlocks + tailBlocks)
+            }
+        } catch (_: Throwable) {
             lastPrefix = ""
             cachedPrefixBlocks = emptyList()
-            return parseMarkdownBlocksAst(markdown, isStreaming = false)
+            MarkdownParseResult(
+                blocks = listOf(MarkdownBlock.Paragraph(markdown)),
+                isPlainTextFallback = true,
+            )
         }
-        val (prefix, tail) = splitStableMarkdownPrefix(markdown)
-        if (prefix != lastPrefix) {
-            cachedPrefixBlocks = if (prefix.isEmpty()) emptyList() else parseMarkdownBlocksAst(prefix, isStreaming = false)
-            lastPrefix = prefix
-        }
-        val tailBlocks = if (tail.isBlank()) {
-            emptyList()
-        } else {
-            parseMarkdownBlocksAst(closeUnfinishedMarkdownSyntax(tail), isStreaming = true)
-        }
-        return cachedPrefixBlocks + tailBlocks
     }
 }
 
@@ -244,10 +270,16 @@ class IncrementalMarkdownCache {
  * display math (EC-31), `<details><summary>` collapsible blocks (EC-33), GFM tables (EC-28),
  * nested lists (EC-29), callouts, blockquotes, and headings H1..H6 (BUG-04).
  */
-fun parseMarkdownBlocksAst(input: String, isStreaming: Boolean = false): List<MarkdownBlock> {
+fun parseMarkdownBlocksAst(
+    input: String,
+    isStreaming: Boolean = false,
+    depth: Int = 0,
+): List<MarkdownBlock> {
     if (input.isEmpty()) return emptyList()
-    val effective = if (isStreaming) closeUnfinishedMarkdownSyntax(input) else input
-    val lines = effective.replace("\r\n", "\n").lines()
+    if (depth > 8) return listOf(MarkdownBlock.Paragraph(input))
+    return try {
+        val effective = if (isStreaming) closeUnfinishedMarkdownSyntax(input) else input
+        val lines = effective.replace("\r\n", "\n").lines()
     val out = mutableListOf<MarkdownBlock>()
     val paraBuf = mutableListOf<String>()
 
@@ -390,7 +422,9 @@ fun parseMarkdownBlocksAst(input: String, isStreaming: Boolean = false): List<Ma
             } else {
                 fullInner
             }
-            val innerBlocks = if (bodyMd.isNotEmpty()) parseMarkdownBlocksAst(bodyMd, isStreaming = false) else emptyList()
+            val innerBlocks = if (bodyMd.isNotEmpty()) {
+                parseMarkdownBlocksAst(bodyMd, isStreaming = false, depth = depth + 1)
+            } else emptyList()
             out += MarkdownBlock.CollapsibleBlock(
                 summary = summaryText,
                 innerBlocks = innerBlocks,
@@ -499,7 +533,10 @@ fun parseMarkdownBlocksAst(input: String, isStreaming: Boolean = false): List<Ma
     }
 
     flushParagraph()
-    return out
+    out
+    } catch (_: Throwable) {
+        listOf(MarkdownBlock.Paragraph(input))
+    }
 }
 
 // =================================================================================================
@@ -602,26 +639,38 @@ fun buildInlineMarkdownAst(
     onLinkClick: (String) -> Unit,
 ): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString("")
-    val extracted = extractInlineMath(text)
-    val src = extracted.sanitizedText
-    val tree = MarkdownParser(GFM_FLAVOUR).buildMarkdownTreeFromString(src)
-    val linkStyles = TextLinkStyles(
-        style = SpanStyle(
-            color = palette.accent,
-            textDecoration = TextDecoration.Underline,
-            fontWeight = FontWeight.Medium,
+    return try {
+        val extracted = extractInlineMath(text)
+        val src = extracted.sanitizedText
+        val tree = MarkdownParser(GFM_FLAVOUR).buildMarkdownTreeFromString(src)
+        val linkStyles = TextLinkStyles(
+            style = SpanStyle(
+                color = palette.accent,
+                textDecoration = TextDecoration.Underline,
+                fontWeight = FontWeight.Medium,
+            )
         )
-    )
-    return buildAnnotatedString {
-        renderAstChildren(
-            node = tree,
-            src = src,
-            mathExprs = extracted.expressions,
-            palette = palette,
-            linkStyles = linkStyles,
-            onLinkClick = onLinkClick,
-        )
+        buildAnnotatedString {
+            renderAstChildren(
+                node = tree,
+                src = src,
+                mathExprs = extracted.expressions,
+                palette = palette,
+                linkStyles = linkStyles,
+                onLinkClick = onLinkClick,
+                depth = 0,
+            )
+        }
+    } catch (_: Throwable) {
+        AnnotatedString(text)
     }
+}
+
+private fun safeNodeText(node: ASTNode, src: String): String {
+    val start = node.startOffset
+    val end = node.endOffset
+    if (start < 0 || end < start || end > src.length) return ""
+    return src.substring(start, end)
 }
 
 private fun AnnotatedString.Builder.renderAstChildren(
@@ -631,14 +680,19 @@ private fun AnnotatedString.Builder.renderAstChildren(
     palette: GravityPalette,
     linkStyles: TextLinkStyles,
     onLinkClick: (String) -> Unit,
+    depth: Int = 0,
 ) {
+    if (depth > 32) {
+        append(safeNodeText(node, src))
+        return
+    }
     val children = node.children
     for (idx in children.indices) {
         val child = children[idx]
         if (child.type == MarkdownElementTypes.PARAGRAPH && idx > 0 && length > 0) {
             append('\n')
         }
-        renderAstNode(child, src, mathExprs, palette, linkStyles, onLinkClick)
+        renderAstNode(child, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
     }
 }
 
@@ -649,7 +703,12 @@ private fun AnnotatedString.Builder.renderAstNode(
     palette: GravityPalette,
     linkStyles: TextLinkStyles,
     onLinkClick: (String) -> Unit,
+    depth: Int = 0,
 ) {
+    if (depth > 32) {
+        append(safeNodeText(node, src))
+        return
+    }
     when (node.type) {
         MarkdownElementTypes.MARKDOWN_FILE,
         MarkdownElementTypes.PARAGRAPH,
@@ -657,29 +716,29 @@ private fun AnnotatedString.Builder.renderAstNode(
         MarkdownElementTypes.LIST_ITEM,
         MarkdownElementTypes.UNORDERED_LIST,
         MarkdownElementTypes.ORDERED_LIST -> {
-            renderAstChildren(node, src, mathExprs, palette, linkStyles, onLinkClick)
+            renderAstChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
         }
 
         MarkdownElementTypes.STRONG -> {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, MarkdownTokenTypes.EMPH)
+                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, MarkdownTokenTypes.EMPH, depth + 1)
             }
         }
 
         MarkdownElementTypes.EMPH -> {
             withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, MarkdownTokenTypes.EMPH)
+                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, MarkdownTokenTypes.EMPH, depth + 1)
             }
         }
 
         GFMElementTypes.STRIKETHROUGH -> {
             withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = palette.textMuted)) {
-                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, GFMTokenTypes.TILDE)
+                renderDelimitedChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, GFMTokenTypes.TILDE, depth + 1)
             }
         }
 
         MarkdownElementTypes.CODE_SPAN -> {
-            val rawCodeSpan = node.getTextInNode(src).toString()
+            val rawCodeSpan = safeNodeText(node, src)
             val cleaned = unwrapCodeSpan(rawCodeSpan)
             withStyle(
                 SpanStyle(
@@ -696,17 +755,19 @@ private fun AnnotatedString.Builder.renderAstNode(
         MarkdownElementTypes.INLINE_LINK -> {
             val linkTextNode = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
             val destNode = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
-            val rawHref = destNode?.getTextInNode(src)?.toString()?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
+            val rawHref = destNode?.let { safeNodeText(it, src) }?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
             if (rawHref.isNotEmpty() && !rawHref.startsWith("javascript:", ignoreCase = true)) {
+                val startLen = length
                 withLink(LinkAnnotation.Clickable(tag = rawHref, styles = linkStyles) { onLinkClick(rawHref) }) {
                     if (linkTextNode != null) {
-                        renderBracketInnerChildren(linkTextNode, src, mathExprs, palette, linkStyles, onLinkClick)
-                    } else {
+                        renderBracketInnerChildren(linkTextNode, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
+                    }
+                    if (length == startLen) {
                         append(rawHref)
                     }
                 }
             } else if (linkTextNode != null) {
-                renderBracketInnerChildren(linkTextNode, src, mathExprs, palette, linkStyles, onLinkClick)
+                renderBracketInnerChildren(linkTextNode, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
             }
         }
 
@@ -714,8 +775,8 @@ private fun AnnotatedString.Builder.renderAstNode(
             val linkNode = node.children.firstOrNull { it.type == MarkdownElementTypes.INLINE_LINK }
             val altTextNode = linkNode?.children?.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
             val destNode = linkNode?.children?.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
-            val alt = altTextNode?.getTextInNode(src)?.toString()?.removePrefix("[")?.removeSuffix("]")?.trim().orEmpty()
-            val href = destNode?.getTextInNode(src)?.toString()?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
+            val alt = altTextNode?.let { safeNodeText(it, src) }?.removePrefix("[")?.removeSuffix("]")?.trim().orEmpty()
+            val href = destNode?.let { safeNodeText(it, src) }?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
             val label = alt.ifBlank { href.substringAfterLast('/').ifBlank { "Image" } }
             if (href.isNotEmpty() && !href.startsWith("javascript:", ignoreCase = true)) {
                 withLink(LinkAnnotation.Clickable(tag = href, styles = linkStyles) { onLinkClick(href) }) {
@@ -727,8 +788,8 @@ private fun AnnotatedString.Builder.renderAstNode(
         }
 
         MarkdownElementTypes.AUTOLINK -> {
-            val url = node.getTextInNode(src).toString().removePrefix("<").removeSuffix(">").trim()
-            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+            val url = safeNodeText(node, src).removePrefix("<").removeSuffix(">").trim()
+            if (url.isNotEmpty() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                 withLink(LinkAnnotation.Clickable(tag = url, styles = linkStyles) { onLinkClick(url) }) {
                     append(url)
                 }
@@ -738,8 +799,8 @@ private fun AnnotatedString.Builder.renderAstNode(
         }
 
         GFMTokenTypes.GFM_AUTOLINK -> {
-            val url = node.getTextInNode(src).toString().trim()
-            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+            val url = safeNodeText(node, src).trim()
+            if (url.isNotEmpty() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                 withLink(LinkAnnotation.Clickable(tag = url, styles = linkStyles) { onLinkClick(url) }) {
                     append(url)
                 }
@@ -754,14 +815,14 @@ private fun AnnotatedString.Builder.renderAstNode(
 
         else -> {
             if (node.children.isEmpty()) {
-                val rawPiece = node.getTextInNode(src).toString()
-                if (rawPiece == "\\" && node.endOffset < src.length && src[node.endOffset] in ASCII_PUNCTUATION) {
+                val rawPiece = safeNodeText(node, src)
+                if (rawPiece == "\\" && node.endOffset in 0 until src.length && src[node.endOffset] in ASCII_PUNCTUATION) {
                     // Standalone escape slash token before ASCII punctuation
                 } else {
                     appendTextWithMathPlaceholders(rawPiece, mathExprs, palette)
                 }
             } else {
-                renderAstChildren(node, src, mathExprs, palette, linkStyles, onLinkClick)
+                renderAstChildren(node, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
             }
         }
     }
@@ -777,6 +838,7 @@ private fun AnnotatedString.Builder.renderDelimitedChildren(
     linkStyles: TextLinkStyles,
     onLinkClick: (String) -> Unit,
     delimiterType: IElementType,
+    depth: Int = 0,
 ) {
     val children = node.children
     var start = 0
@@ -784,7 +846,7 @@ private fun AnnotatedString.Builder.renderDelimitedChildren(
     while (start < end && children[start].type == delimiterType) start++
     while (end > start && children[end - 1].type == delimiterType) end--
     for (i in start until end) {
-        renderAstNode(children[i], src, mathExprs, palette, linkStyles, onLinkClick)
+        renderAstNode(children[i], src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
     }
 }
 
@@ -795,11 +857,12 @@ private fun AnnotatedString.Builder.renderBracketInnerChildren(
     palette: GravityPalette,
     linkStyles: TextLinkStyles,
     onLinkClick: (String) -> Unit,
+    depth: Int = 0,
 ) {
     val children = linkTextNode.children
     for (child in children) {
         if (child.type == MarkdownTokenTypes.LBRACKET || child.type == MarkdownTokenTypes.RBRACKET) continue
-        renderAstNode(child, src, mathExprs, palette, linkStyles, onLinkClick)
+        renderAstNode(child, src, mathExprs, palette, linkStyles, onLinkClick, depth + 1)
     }
 }
 
@@ -857,6 +920,8 @@ private fun AnnotatedString.Builder.appendTextWithMathPlaceholders(
         val expr = idx?.let { mathExprs.getOrNull(it) }
         if (expr != null) {
             append(formatInlineLatex(expr, palette))
+        } else {
+            append(piece.substring(start, end + 1))
         }
         i = end + 1
     }
@@ -889,119 +954,121 @@ private val ENHANCED_KEYWORDS = setOf(
 
 fun highlightCodeEnhanced(code: String, lang: String, palette: GravityPalette): AnnotatedString {
     if (code.length > 18_000) return AnnotatedString(code)
-    val kwStyle = SpanStyle(color = palette.accent, fontWeight = FontWeight.SemiBold)
-    val commentStyle = SpanStyle(color = palette.textMuted, fontStyle = FontStyle.Italic)
-    val stringStyle = SpanStyle(color = palette.ok)
-    val numberStyle = SpanStyle(color = palette.warn)
-    val annotationStyle = SpanStyle(color = palette.warn, fontWeight = FontWeight.Medium)
-    val jsonKeyStyle = SpanStyle(color = palette.accent)
+    return runCatching {
+        val kwStyle = SpanStyle(color = palette.accent, fontWeight = FontWeight.SemiBold)
+        val commentStyle = SpanStyle(color = palette.textMuted, fontStyle = FontStyle.Italic)
+        val stringStyle = SpanStyle(color = palette.ok)
+        val numberStyle = SpanStyle(color = palette.warn)
+        val annotationStyle = SpanStyle(color = palette.warn, fontWeight = FontWeight.Medium)
+        val jsonKeyStyle = SpanStyle(color = palette.accent)
 
-    val isJson = lang.equals("json", true) || lang.equals("jsonc", true)
-    val supportsHashComment = lang.lowercase() in setOf("py", "python", "sh", "bash", "zsh", "ps1", "powershell", "yaml", "yml", "toml", "rb", "ruby", "r")
-    val supportsMermaidComment = lang.equals("mermaid", true)
+        val isJson = lang.equals("json", true) || lang.equals("jsonc", true)
+        val supportsHashComment = lang.lowercase() in setOf("py", "python", "sh", "bash", "zsh", "ps1", "powershell", "yaml", "yml", "toml", "rb", "ruby", "r")
+        val supportsMermaidComment = lang.equals("mermaid", true)
 
-    return buildAnnotatedString {
-        var i = 0
-        var inBlockComment = false
-        while (i < code.length) {
-            if (inBlockComment) {
-                val end = code.indexOf("*/", i)
-                if (end < 0) {
-                    withStyle(commentStyle) { append(code.substring(i)) }
-                    break
+        buildAnnotatedString {
+            var i = 0
+            var inBlockComment = false
+            while (i < code.length) {
+                if (inBlockComment) {
+                    val end = code.indexOf("*/", i)
+                    if (end < 0) {
+                        withStyle(commentStyle) { append(code.substring(i)) }
+                        break
+                    }
+                    withStyle(commentStyle) { append(code.substring(i, end + 2)) }
+                    i = end + 2
+                    inBlockComment = false
+                    continue
                 }
-                withStyle(commentStyle) { append(code.substring(i, end + 2)) }
-                i = end + 2
-                inBlockComment = false
-                continue
-            }
 
-            val c = code[i]
-            // Block comment /* ... */
-            if (c == '/' && i + 1 < code.length && code[i + 1] == '*') {
-                inBlockComment = true
-                val end = code.indexOf("*/", i + 2)
-                if (end < 0) {
-                    withStyle(commentStyle) { append(code.substring(i)) }
-                    break
+                val c = code[i]
+                // Block comment /* ... */
+                if (c == '/' && i + 1 < code.length && code[i + 1] == '*') {
+                    inBlockComment = true
+                    val end = code.indexOf("*/", i + 2)
+                    if (end < 0) {
+                        withStyle(commentStyle) { append(code.substring(i)) }
+                        break
+                    }
+                    withStyle(commentStyle) { append(code.substring(i, end + 2)) }
+                    i = end + 2
+                    inBlockComment = false
+                    continue
                 }
-                withStyle(commentStyle) { append(code.substring(i, end + 2)) }
-                i = end + 2
-                inBlockComment = false
-                continue
-            }
-            // Inline // comment
-            if (c == '/' && i + 1 < code.length && code[i + 1] == '/') {
-                val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
-                withStyle(commentStyle) { append(code.substring(i, nl)) }
-                i = nl
-                continue
-            }
-            // Mermaid %% comment
-            if (supportsMermaidComment && c == '%' && i + 1 < code.length && code[i + 1] == '%') {
-                val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
-                withStyle(commentStyle) { append(code.substring(i, nl)) }
-                i = nl
-                continue
-            }
-            // Hash # comment (Python / Bash / YAML / TOML)
-            if (supportsHashComment && c == '#') {
-                val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
-                withStyle(commentStyle) { append(code.substring(i, nl)) }
-                i = nl
-                continue
-            }
-            // Strings ("..." or '...') + JSON key detection
-            if (c == '"' || c == '\'') {
-                val quote = c
-                var j = i + 1
-                while (j < code.length && code[j] != quote && code[j] != '\n') {
-                    if (code[j] == '\\' && j + 1 < code.length) j += 2 else j++
+                // Inline // comment
+                if (c == '/' && i + 1 < code.length && code[i + 1] == '/') {
+                    val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
+                    withStyle(commentStyle) { append(code.substring(i, nl)) }
+                    i = nl
+                    continue
                 }
-                if (j < code.length && code[j] == quote) j++
-                var lookahead = j
-                while (lookahead < code.length && (code[lookahead] == ' ' || code[lookahead] == '\t')) lookahead++
-                val style = if (isJson && quote == '"' && lookahead < code.length && code[lookahead] == ':') {
-                    jsonKeyStyle
-                } else {
-                    stringStyle
+                // Mermaid %% comment
+                if (supportsMermaidComment && c == '%' && i + 1 < code.length && code[i + 1] == '%') {
+                    val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
+                    withStyle(commentStyle) { append(code.substring(i, nl)) }
+                    i = nl
+                    continue
                 }
-                withStyle(style) { append(code.substring(i, j)) }
-                i = j
-                continue
-            }
-            // Annotations @Composable, @Test
-            if (c == '@' && i + 1 < code.length && code[i + 1].isLetter()) {
-                var j = i + 2
-                while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '_')) j++
-                withStyle(annotationStyle) { append(code.substring(i, j)) }
-                i = j
-                continue
-            }
-            // Numbers (int / float / hex)
-            if (c.isDigit() && (i == 0 || (!code[i - 1].isLetterOrDigit() && code[i - 1] != '_'))) {
-                var j = i + 1
-                while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '.' || code[j] == '_')) j++
-                withStyle(numberStyle) { append(code.substring(i, j)) }
-                i = j
-                continue
-            }
-            // Identifiers & Keywords
-            if (c.isLetter() || c == '_') {
-                var j = i + 1
-                while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '_')) j++
-                val word = code.substring(i, j)
-                if (word in ENHANCED_KEYWORDS) {
-                    withStyle(kwStyle) { append(word) }
-                } else {
-                    append(word)
+                // Hash # comment (Python / Bash / YAML / TOML)
+                if (supportsHashComment && c == '#') {
+                    val nl = code.indexOf('\n', i).let { if (it < 0) code.length else it }
+                    withStyle(commentStyle) { append(code.substring(i, nl)) }
+                    i = nl
+                    continue
                 }
-                i = j
-                continue
-            }
+                // Strings ("..." or '...') + JSON key detection
+                if (c == '"' || c == '\'') {
+                    val quote = c
+                    var j = i + 1
+                    while (j < code.length && code[j] != quote && code[j] != '\n') {
+                        if (code[j] == '\\' && j + 1 < code.length) j += 2 else j++
+                    }
+                    if (j < code.length && code[j] == quote) j++
+                    var lookahead = j
+                    while (lookahead < code.length && (code[lookahead] == ' ' || code[lookahead] == '\t')) lookahead++
+                    val style = if (isJson && quote == '"' && lookahead < code.length && code[lookahead] == ':') {
+                        jsonKeyStyle
+                    } else {
+                        stringStyle
+                    }
+                    withStyle(style) { append(code.substring(i, j)) }
+                    i = j
+                    continue
+                }
+                // Annotations @Composable, @Test
+                if (c == '@' && i + 1 < code.length && code[i + 1].isLetter()) {
+                    var j = i + 2
+                    while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '_')) j++
+                    withStyle(annotationStyle) { append(code.substring(i, j)) }
+                    i = j
+                    continue
+                }
+                // Numbers (int / float / hex)
+                if (c.isDigit() && (i == 0 || (!code[i - 1].isLetterOrDigit() && code[i - 1] != '_'))) {
+                    var j = i + 1
+                    while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '.' || code[j] == '_')) j++
+                    withStyle(numberStyle) { append(code.substring(i, j)) }
+                    i = j
+                    continue
+                }
+                // Identifiers & Keywords
+                if (c.isLetter() || c == '_') {
+                    var j = i + 1
+                    while (j < code.length && (code[j].isLetterOrDigit() || code[j] == '_')) j++
+                    val word = code.substring(i, j)
+                    if (word in ENHANCED_KEYWORDS) {
+                        withStyle(kwStyle) { append(word) }
+                    } else {
+                        append(word)
+                    }
+                    i = j
+                    continue
+                }
 
-            append(c)
-            i++
+                append(c)
+                i++
+            }
         }
-    }
+    }.getOrElse { AnnotatedString(code) }
 }

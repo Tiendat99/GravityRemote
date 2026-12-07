@@ -410,7 +410,10 @@ private class LatexRecursiveParser(private val s: String) {
             val trimmedRow = rowStr.trim()
             if (trimmedRow.isEmpty()) null
             else trimmedRow.split("&").map { cellStr ->
-                LatexRecursiveParser(cellStr.trim()).parseSequence(stopAt = null, depth = depth + 1)
+                val cellParser = LatexRecursiveParser(cellStr.trim())
+                val cellNodes = cellParser.parseSequence(stopAt = null, depth = depth + 1)
+                if (cellParser.hadFatalError) hadFatalError = true
+                cellNodes
             }
         }
         return MathNode.Matrix(open, close, rows)
@@ -486,16 +489,23 @@ fun formatInlineLatex(raw: String, palette: GravityPalette): AnnotatedString {
             }
         }
     }
-    return buildAnnotatedString {
-        appendInlineMathNodes(ast, palette, baseScale = 1f)
-    }
+    return runCatching {
+        buildAnnotatedString {
+            appendInlineMathNodes(ast, palette, baseScale = 1f, depth = 0)
+        }
+    }.getOrElse { AnnotatedString(raw) }
 }
 
 private fun AnnotatedString.Builder.appendInlineMathNodes(
     nodes: List<MathNode>,
     palette: GravityPalette,
     baseScale: Float,
+    depth: Int = 0,
 ) {
+    if (depth > 24) {
+        append("…")
+        return
+    }
     nodes.forEach { node ->
         when (node) {
             is MathNode.Symbol -> {
@@ -518,34 +528,34 @@ private fun AnnotatedString.Builder.appendInlineMathNodes(
                     append(node.text)
                 }
             }
-            is MathNode.Group -> appendInlineMathNodes(node.children, palette, baseScale)
+            is MathNode.Group -> appendInlineMathNodes(node.children, palette, baseScale, depth + 1)
             is MathNode.Fraction -> {
                 append("(")
-                appendInlineMathNodes(node.num, palette, baseScale * 0.9f)
+                appendInlineMathNodes(node.num, palette, baseScale * 0.9f, depth + 1)
                 append(" / ")
-                appendInlineMathNodes(node.den, palette, baseScale * 0.9f)
+                appendInlineMathNodes(node.den, palette, baseScale * 0.9f, depth + 1)
                 append(")")
             }
             is MathNode.Sqrt -> {
                 if (!node.index.isNullOrEmpty()) {
                     withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 10.sp)) {
-                        appendInlineMathNodes(node.index, palette, baseScale * 0.75f)
+                        appendInlineMathNodes(node.index, palette, baseScale * 0.75f, depth + 1)
                     }
                 }
                 append("√(")
-                appendInlineMathNodes(node.body, palette, baseScale)
+                appendInlineMathNodes(node.body, palette, baseScale, depth + 1)
                 append(")")
             }
             is MathNode.Script -> {
-                appendInlineMathNodes(listOf(node.base), palette, baseScale)
+                appendInlineMathNodes(listOf(node.base), palette, baseScale, depth + 1)
                 if (!node.sub.isNullOrEmpty()) {
-                    withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = (11.5f * baseScale).sp)) {
-                        appendInlineMathNodes(node.sub, palette, baseScale * 0.8f)
+                    withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = (11.5f * baseScale).coerceAtLeast(9f).sp)) {
+                        appendInlineMathNodes(node.sub, palette, baseScale * 0.8f, depth + 1)
                     }
                 }
                 if (!node.sup.isNullOrEmpty()) {
-                    withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = (11.5f * baseScale).sp)) {
-                        appendInlineMathNodes(node.sup, palette, baseScale * 0.8f)
+                    withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = (11.5f * baseScale).coerceAtLeast(9f).sp)) {
+                        appendInlineMathNodes(node.sup, palette, baseScale * 0.8f, depth + 1)
                     }
                 }
             }
@@ -555,23 +565,23 @@ private fun AnnotatedString.Builder.appendInlineMathNodes(
                 }
                 if (!node.lower.isNullOrEmpty()) {
                     withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 10.5.sp)) {
-                        appendInlineMathNodes(node.lower, palette, 0.78f)
+                        appendInlineMathNodes(node.lower, palette, 0.78f, depth + 1)
                     }
                 }
                 if (!node.upper.isNullOrEmpty()) {
                     withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 10.5.sp)) {
-                        appendInlineMathNodes(node.upper, palette, 0.78f)
+                        appendInlineMathNodes(node.upper, palette, 0.78f, depth + 1)
                     }
                 }
                 append(" ")
             }
             is MathNode.Accent -> {
-                appendInlineMathNodes(node.body, palette, baseScale)
+                appendInlineMathNodes(node.body, palette, baseScale, depth + 1)
                 append(node.mark)
             }
             is MathNode.Delimited -> {
                 append(node.open)
-                appendInlineMathNodes(node.body, palette, baseScale)
+                appendInlineMathNodes(node.body, palette, baseScale, depth + 1)
                 append(node.close)
             }
             is MathNode.Matrix -> {
@@ -580,7 +590,7 @@ private fun AnnotatedString.Builder.appendInlineMathNodes(
                     if (rIdx > 0) append("; ")
                     row.forEachIndexed { cIdx, cell ->
                         if (cIdx > 0) append(", ")
-                        appendInlineMathNodes(cell, palette, baseScale * 0.9f)
+                        appendInlineMathNodes(cell, palette, baseScale * 0.9f, depth + 1)
                     }
                 }
                 append(node.close)
@@ -674,13 +684,18 @@ private fun MathNodeRow(
     nodes: List<MathNode>,
     fontSize: TextUnit,
     color: Color,
+    depth: Int = 0,
 ) {
+    if (depth > 16) {
+        Text(text = "…", fontSize = fontSize, color = color)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         nodes.forEach { node ->
-            MathNodeView(node = node, fontSize = fontSize, color = color)
+            MathNodeView(node = node, fontSize = fontSize, color = color, depth = depth + 1)
         }
     }
 }
@@ -690,7 +705,12 @@ private fun MathNodeView(
     node: MathNode,
     fontSize: TextUnit,
     color: Color,
+    depth: Int = 0,
 ) {
+    if (depth > 16) {
+        Text(text = "…", fontSize = fontSize, color = color)
+        return
+    }
     val subSize = (fontSize.value * 0.70f).coerceAtLeast(10f).sp
     when (node) {
         is MathNode.Symbol -> {
@@ -709,14 +729,14 @@ private fun MathNodeView(
             if (node.text.isNotEmpty()) {
                 Text(
                     text = node.text,
-                    fontSize = (fontSize.value * 0.9f).sp,
+                    fontSize = (fontSize.value * 0.9f).coerceAtLeast(10f).sp,
                     fontFamily = FontFamily.Default,
                     color = color,
                     modifier = Modifier.padding(horizontal = 2.dp),
                 )
             }
         }
-        is MathNode.Group -> MathNodeRow(nodes = node.children, fontSize = fontSize, color = color)
+        is MathNode.Group -> MathNodeRow(nodes = node.children, fontSize = fontSize, color = color, depth = depth + 1)
         is MathNode.Fraction -> {
             val fracSize = (fontSize.value * 0.85f).coerceAtLeast(11f).sp
             Column(
@@ -726,7 +746,7 @@ private fun MathNodeView(
                     .padding(horizontal = 4.dp),
             ) {
                 Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)) {
-                    MathNodeRow(nodes = node.num, fontSize = fracSize, color = color)
+                    MathNodeRow(nodes = node.num, fontSize = fracSize, color = color, depth = depth + 1)
                 }
                 HorizontalDivider(
                     modifier = Modifier.fillMaxWidth(),
@@ -734,7 +754,7 @@ private fun MathNodeView(
                     color = color,
                 )
                 Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)) {
-                    MathNodeRow(nodes = node.den, fontSize = fracSize, color = color)
+                    MathNodeRow(nodes = node.den, fontSize = fracSize, color = color, depth = depth + 1)
                 }
             }
         }
@@ -742,7 +762,7 @@ private fun MathNodeView(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 2.dp)) {
                 if (!node.index.isNullOrEmpty()) {
                     Box(modifier = Modifier.padding(bottom = 10.dp)) {
-                        MathNodeRow(nodes = node.index, fontSize = subSize, color = color)
+                        MathNodeRow(nodes = node.index, fontSize = subSize, color = color, depth = depth + 1)
                     }
                 }
                 Text(
@@ -754,14 +774,14 @@ private fun MathNodeView(
                 Column(modifier = Modifier.width(IntrinsicSize.Max)) {
                     HorizontalDivider(modifier = Modifier.fillMaxWidth(), thickness = 1.1.dp, color = color)
                     Box(modifier = Modifier.padding(start = 2.dp, end = 3.dp, top = 2.dp)) {
-                        MathNodeRow(nodes = node.body, fontSize = fontSize, color = color)
+                        MathNodeRow(nodes = node.body, fontSize = fontSize, color = color, depth = depth + 1)
                     }
                 }
             }
         }
         is MathNode.Script -> {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MathNodeView(node = node.base, fontSize = fontSize, color = color)
+                MathNodeView(node = node.base, fontSize = fontSize, color = color, depth = depth + 1)
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.Start,
@@ -769,12 +789,12 @@ private fun MathNodeView(
                 ) {
                     if (!node.sup.isNullOrEmpty()) {
                         Box(modifier = Modifier.padding(bottom = if (node.sub != null) 2.dp else 8.dp)) {
-                            MathNodeRow(nodes = node.sup, fontSize = subSize, color = color)
+                            MathNodeRow(nodes = node.sup, fontSize = subSize, color = color, depth = depth + 1)
                         }
                     }
                     if (!node.sub.isNullOrEmpty()) {
                         Box(modifier = Modifier.padding(top = if (node.sup != null) 2.dp else 8.dp)) {
-                            MathNodeRow(nodes = node.sub, fontSize = subSize, color = color)
+                            MathNodeRow(nodes = node.sub, fontSize = subSize, color = color, depth = depth + 1)
                         }
                     }
                 }
@@ -787,7 +807,7 @@ private fun MathNodeView(
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 if (!node.upper.isNullOrEmpty()) {
-                    MathNodeRow(nodes = node.upper, fontSize = subSize, color = color)
+                    MathNodeRow(nodes = node.upper, fontSize = subSize, color = color, depth = depth + 1)
                 }
                 Text(
                     text = node.symbol,
@@ -797,14 +817,14 @@ private fun MathNodeView(
                     color = color,
                 )
                 if (!node.lower.isNullOrEmpty()) {
-                    MathNodeRow(nodes = node.lower, fontSize = subSize, color = color)
+                    MathNodeRow(nodes = node.lower, fontSize = subSize, color = color, depth = depth + 1)
                 }
             }
         }
         is MathNode.Accent -> {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(text = node.mark, fontSize = subSize, color = color)
-                MathNodeRow(nodes = node.body, fontSize = fontSize, color = color)
+                MathNodeRow(nodes = node.body, fontSize = fontSize, color = color, depth = depth + 1)
             }
         }
         is MathNode.Delimited -> {
@@ -812,7 +832,7 @@ private fun MathNodeView(
                 if (node.open.isNotEmpty()) {
                     Text(node.open, fontSize = (fontSize.value * 1.15f).sp, fontFamily = FontFamily.Serif, color = color)
                 }
-                MathNodeRow(nodes = node.body, fontSize = fontSize, color = color)
+                MathNodeRow(nodes = node.body, fontSize = fontSize, color = color, depth = depth + 1)
                 if (node.close.isNotEmpty()) {
                     Text(node.close, fontSize = (fontSize.value * 1.15f).sp, fontFamily = FontFamily.Serif, color = color)
                 }
@@ -833,7 +853,7 @@ private fun MathNodeView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             row.forEach { cell ->
-                                MathNodeRow(nodes = cell, fontSize = (fontSize.value * 0.88f).sp, color = color)
+                                MathNodeRow(nodes = cell, fontSize = (fontSize.value * 0.88f).coerceAtLeast(10f).sp, color = color, depth = depth + 1)
                             }
                         }
                     }
@@ -898,48 +918,49 @@ private val FLOW_EDGE_ALT_LABEL_REGEX = Regex(
 )
 private val SEQ_PARTICIPANT_REGEX = Regex("""^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$""", RegexOption.IGNORE_CASE)
 private val SEQ_MSG_REGEX = Regex("""^([^\s:-]+)\s*(-->>|->>|-->|->)\s*([^\s:]+)\s*:\s*(.*)$""")
-private val STATE_EDGE_REGEX = Regex("""^(\[\*]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$""")
+private val STATE_EDGE_REGEX = Regex("""^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$""")
+private val MERMAID_NODE_PATTERNS: List<Pair<Regex, MermaidNodeShape>> = listOf(
+    Regex("""^([A-Za-z0-9_.-]+)\(\(\s*"?(.+?)"?\s*\)\)$""") to MermaidNodeShape.CIRCLE,
+    Regex("""^([A-Za-z0-9_.-]+)\(\[\s*"?(.+?)"?\s*\]\)$""") to MermaidNodeShape.ROUNDED,
+    Regex("""^([A-Za-z0-9_.-]+)\{\s*"?(.+?)"?\s*\}$""") to MermaidNodeShape.DIAMOND,
+    Regex("""^([A-Za-z0-9_.-]+)\[\(\s*"?(.+?)"?\s*\)\]$""") to MermaidNodeShape.ROUNDED,
+    Regex("""^([A-Za-z0-9_.-]+)\[\s*"?(.+?)"?\s*\]$""") to MermaidNodeShape.RECT,
+    Regex("""^([A-Za-z0-9_.-]+)\(\s*"?(.+?)"?\s*\)$""") to MermaidNodeShape.ROUNDED,
+)
 
 /**
  * Parses common Mermaid diagrams (`flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`)
  * with full Vietnamese UTF-8 & quoted label support (EC-32).
- * Returns null for unsupported diagram types so [MermaidDiagramCard] gracefully shows Source view.
+ * Returns null for unsupported diagram types or parse/size errors so [MermaidDiagramCard] gracefully shows Source view.
  */
-fun parseMermaidDiagram(rawCode: String): MermaidDiagram? {
+fun parseMermaidDiagram(rawCode: String): MermaidDiagram? = runCatching {
+    if (rawCode.length > 16_000) return@runCatching null
     val lines = rawCode
         .replace("\r\n", "\n")
         .lines()
         .map { it.trim() }
         .filter { it.isNotEmpty() && !it.startsWith("%%") }
-    if (lines.isEmpty()) return null
+    if (lines.isEmpty()) return@runCatching null
 
     val header = lines.first()
     FLOW_HEADER_REGEX.find(header)?.let { m ->
         val dir = m.groupValues[1].uppercase()
         val horizontal = dir == "LR" || dir == "RL"
-        return parseFlowchartBody(lines.drop(1), horizontal, "Flowchart $dir")
+        return@runCatching parseFlowchartBody(lines.drop(1), horizontal, "Flowchart $dir")
     }
     if (header.startsWith("sequenceDiagram", ignoreCase = true)) {
-        return parseSequenceBody(lines.drop(1))
+        return@runCatching parseSequenceBody(lines.drop(1))
     }
     if (header.startsWith("stateDiagram", ignoreCase = true)) {
-        return parseStateBody(lines.drop(1))
+        return@runCatching parseStateBody(lines.drop(1))
     }
-    return null
-}
+    null
+}.getOrNull()
 
 private fun parseNodeToken(rawToken: String): MermaidGraphNode {
     val t = rawToken.trim().trimEnd(';')
     // Match id["label"], id(["label"]), id((label)), id{label}, id(label), id[label]
-    val patterns: List<Pair<Regex, MermaidNodeShape>> = listOf(
-        Regex("""^([A-Za-z0-9_.-]+)\(\(\s*"?(.+?)"?\s*\)\)$""") to MermaidNodeShape.CIRCLE,
-        Regex("""^([A-Za-z0-9_.-]+)\(\[\s*"?(.+?)"?\s*]\)$""") to MermaidNodeShape.ROUNDED,
-        Regex("""^([A-Za-z0-9_.-]+)\{\s*"?(.+?)"?\s*}$""") to MermaidNodeShape.DIAMOND,
-        Regex("""^([A-Za-z0-9_.-]+)\[\(\s*"?(.+?)"?\s*\)]$""") to MermaidNodeShape.ROUNDED,
-        Regex("""^([A-Za-z0-9_.-]+)\[\s*"?(.+?)"?\s*]$""") to MermaidNodeShape.RECT,
-        Regex("""^([A-Za-z0-9_.-]+)\(\s*"?(.+?)"?\s*\)$""") to MermaidNodeShape.ROUNDED,
-    )
-    for ((regex, shape) in patterns) {
+    for ((regex, shape) in MERMAID_NODE_PATTERNS) {
         val m = regex.matchEntire(t)
         if (m != null) {
             val id = m.groupValues[1]
@@ -1014,7 +1035,7 @@ private fun parseFlowchartBody(
         }
     }
 
-    if (nodeMap.isEmpty()) return null
+    if (nodeMap.isEmpty() || nodeMap.size > 80 || edges.size > 160) return null
     return MermaidDiagram.Flowchart(
         horizontal = horizontal,
         nodes = nodeMap.values.toList(),
@@ -1051,7 +1072,7 @@ private fun parseSequenceBody(lines: List<String>): MermaidDiagram.Sequence? {
             )
         }
     }
-    if (participants.isEmpty() || steps.isEmpty()) return null
+    if (participants.isEmpty() || steps.isEmpty() || participants.size > 30 || steps.size > 120) return null
     return MermaidDiagram.Sequence(
         participants = participants.values.distinct(),
         steps = steps,
@@ -1088,7 +1109,7 @@ private fun parseStateBody(lines: List<String>): MermaidDiagram.Flowchart? {
         )
         edges += MermaidGraphEdge(fromId, toId, label)
     }
-    if (nodeMap.isEmpty()) return null
+    if (nodeMap.isEmpty() || nodeMap.size > 80 || edges.size > 160) return null
     return MermaidDiagram.Flowchart(
         horizontal = false,
         nodes = nodeMap.values.toList(),
@@ -1391,24 +1412,26 @@ private fun FlowchartCanvas(
                 dashEffect = dashEffect,
             )
             if (edge.label.isNotBlank()) {
-                val measured = textMeasurer.measure(
-                    text = edge.label.take(24),
-                    style = edgeLabelStyle,
-                    maxLines = 1,
-                )
-                val mid = Offset((start.x + end.x) / 2f, (start.y + end.y) / 2f)
-                val pillW = measured.size.width + 12f
-                val pillH = measured.size.height + 6f
-                drawRoundRect(
-                    color = palette.panelSurface,
-                    topLeft = Offset(mid.x - pillW / 2f, mid.y - pillH / 2f),
-                    size = Size(pillW, pillH),
-                    cornerRadius = CornerRadius(6f, 6f),
-                )
-                drawText(
-                    textLayoutResult = measured,
-                    topLeft = Offset(mid.x - measured.size.width / 2f, mid.y - measured.size.height / 2f),
-                )
+                runCatching {
+                    val measured = textMeasurer.measure(
+                        text = edge.label.take(24),
+                        style = edgeLabelStyle,
+                        maxLines = 1,
+                    )
+                    val mid = Offset((start.x + end.x) / 2f, (start.y + end.y) / 2f)
+                    val pillW = measured.size.width + 12f
+                    val pillH = measured.size.height + 6f
+                    drawRoundRect(
+                        color = palette.panelSurface,
+                        topLeft = Offset(mid.x - pillW / 2f, mid.y - pillH / 2f),
+                        size = Size(pillW, pillH),
+                        cornerRadius = CornerRadius(6f, 6f),
+                    )
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(mid.x - measured.size.width / 2f, mid.y - measured.size.height / 2f),
+                    )
+                }
             }
         }
 
@@ -1457,20 +1480,22 @@ private fun FlowchartCanvas(
                 }
             }
 
-            val measured = textMeasurer.measure(
-                text = node.label,
-                style = labelStyle,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                constraints = Constraints(maxWidth = (boxSize.width - 14f).toInt().coerceAtLeast(24)),
-            )
-            drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(
-                    topLeft.x + (boxSize.width - measured.size.width) / 2f,
-                    topLeft.y + (boxSize.height - measured.size.height) / 2f,
-                ),
-            )
+            runCatching {
+                val measured = textMeasurer.measure(
+                    text = node.label,
+                    style = labelStyle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    constraints = Constraints(maxWidth = (boxSize.width - 14f).toInt().coerceAtLeast(24)),
+                )
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(
+                        topLeft.x + (boxSize.width - measured.size.width) / 2f,
+                        topLeft.y + (boxSize.height - measured.size.height) / 2f,
+                    ),
+                )
+            }
         }
     }
 }
@@ -1518,17 +1543,19 @@ private fun SequenceCanvas(
                 cornerRadius = CornerRadius(10f, 10f),
                 style = Stroke(2f),
             )
-            val measured = textMeasurer.measure(
-                text = name,
-                style = titleStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                constraints = Constraints(maxWidth = (boxW - 10f).toInt().coerceAtLeast(24)),
-            )
-            drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(cx - measured.size.width / 2f, pad + (hh - measured.size.height) / 2f),
-            )
+            runCatching {
+                val measured = textMeasurer.measure(
+                    text = name,
+                    style = titleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    constraints = Constraints(maxWidth = (boxW - 10f).toInt().coerceAtLeast(24)),
+                )
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(cx - measured.size.width / 2f, pad + (hh - measured.size.height) / 2f),
+                )
+            }
             // Vertical lifeline
             drawLine(
                 color = palette.border,
@@ -1551,17 +1578,19 @@ private fun SequenceCanvas(
                 dashEffect = dashEffect,
             )
             if (step.message.isNotBlank()) {
-                val measured = textMeasurer.measure(
-                    text = step.message.take(36),
-                    style = msgStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val midX = (fromX + toX) / 2f
-                drawText(
-                    textLayoutResult = measured,
-                    topLeft = Offset(midX - measured.size.width / 2f, y - measured.size.height - 6f),
-                )
+                runCatching {
+                    val measured = textMeasurer.measure(
+                        text = step.message.take(36),
+                        style = msgStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val midX = (fromX + toX) / 2f
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(midX - measured.size.width / 2f, y - measured.size.height - 6f),
+                    )
+                }
             }
         }
     }

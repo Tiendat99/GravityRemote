@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-07
+
+### Fixed
+- **Markdown, LaTeX, ANSI & Chat List Resilience (`MarkdownAstParser.kt`, `MarkdownCodeView.kt`, `MathMermaidViews.kt`, `RichChatComponents.kt`, `WorkspaceScreen.kt`)**:
+  - Added `parseSafe()` / `MarkdownParseResult(isPlainTextFallback = true)` and `runCatching` guards in `closeUnfinishedMarkdownSyntax()` so pathological or malformed Markdown falls back cleanly to plain text without crashing.
+  - Added an oversized table guard (`colCount > 24 || rows > 200`) in `MarkdownTableView` to render raw monospace Markdown instead of triggering heavy multi-pass layout work.
+  - Added recursion depth caps in `MathMermaidViews.kt` (`depth > 24` for inline math, `depth > 16` for `MathNodeRow`/`MathNodeView`), `runCatching` fallback in `formatInlineLatex`, and propagated `hadFatalError` from LaTeX matrix cells.
+  - Precompiled regexes and added `runCatching` guards to `extractQuickReplySuggestions()` and `parseAnsiAnnotatedString()` in `RichChatComponents.kt`.
+  - Deduplicated `DisplayChatRow` keys (`uniqueId`) in `collapseChatDisplayItems()` (`WorkspaceScreen.kt`) so duplicate `ChatItem` IDs never crash `LazyColumn`.
+- **Android Test Suite (`Sprint11AstMathMermaidTest.kt`)**:
+  - Added Turn 2 rich format + Mermaid diamond rendering test (`conversationTurn2RichFormatsAndMermaidDiamondRenderWithoutCrash`, wrapped in `verticalScroll` with `performScrollTo()`) and pathological/malformed input fallback test (`pathologicalAndMalformedInputsFallBackToSafeTextWithoutThrowing`) — **56/56 Android unit & Compose UI tests passing**.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added

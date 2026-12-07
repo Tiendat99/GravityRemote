@@ -1,12 +1,18 @@
 package com.gravity.remote
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.gravity.remote.data.model.AppLanguage
+import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.ui.components.IncrementalMarkdownCache
 import com.gravity.remote.ui.components.MarkdownBlock
@@ -19,9 +25,11 @@ import com.gravity.remote.ui.components.formatInlineLatex
 import com.gravity.remote.ui.components.highlightCodeEnhanced
 import com.gravity.remote.ui.components.parseLatexToAst
 import com.gravity.remote.ui.components.parseMarkdownBlocks
+import com.gravity.remote.ui.components.parseMarkdownBlocksAst
 import com.gravity.remote.ui.components.parseMermaidDiagram
 import com.gravity.remote.ui.i18n.AppStrings
 import com.gravity.remote.ui.i18n.LocalAppStrings
+import com.gravity.remote.ui.screens.collapseChatDisplayItems
 import com.gravity.remote.ui.theme.DarkGravityPalette
 import com.gravity.remote.ui.theme.GravityRemoteTheme
 import com.gravity.remote.ui.theme.LightGravityPalette
@@ -242,5 +250,151 @@ class Sprint11AstMathMermaidTest {
         // Frozen prefix blocks are identical across streaming updates
         assertEquals(blocks1[0], blocks2[0])
         assertEquals(blocks1[1], blocks2[1])
+    }
+
+    @Test
+    fun conversationTurn2RichFormatsAndMermaidDiamondRenderWithoutCrash() {
+        val turn2Markdown = """
+            Dưới đây là các định dạng nâng cao bổ sung để bạn kiểm tra:
+
+            ---
+
+            ### 1. Biểu đồ Mermaid
+            ```mermaid
+            flowchart LR
+                A["Mobile App"] -->|WebSocket| B("PC Server")
+                B --> C{"Xử lý lệnh"}
+                C -->|Thành công| D["Trả kết quả"]
+                C -->|Lỗi| E["Báo lỗi"]
+            ```
+
+            ---
+
+            ### 2. GitHub Alerts
+            > [!NOTE]
+            > Đây là thông báo dạng **NOTE**.
+
+            > [!TIP]
+            > Mẹo: Bạn có thể nhấn `Ctrl + C` để hủy lệnh.
+
+            > [!WARNING]
+            > Cảnh báo: Kiểm tra kỹ trước khi chạy.
+
+            ---
+
+            ### 3. Công thức Toán học (LaTeX / KaTeX)
+            - Inline: ${'$'}E = mc^2${'$'} và ${'$'}\sum_{i=1}^{n} i = \frac{n(n+1)}{2}${'$'}
+            - Block:
+            ${'$'}${'$'}
+            f(x) = \int_{-\infty}^{\infty} \hat{f}(\xi)\,e^{2\pi i \xi x}\,d\xi
+            ${'$'}${'$'}
+
+            ---
+
+            ### 4. Khối Diff (So sánh code)
+            ```diff
+            - let old_version = "1.2.0";
+            + let new_version = "1.3.0";
+              println!("Updated!");
+            ```
+
+            ---
+
+            ### 5. Thẻ HTML phổ biến (`<details>`, `<kbd>`, `<sub>`/`<sup>`)
+            <details>
+            <summary>Nhấn để mở rộng nội dung ẩn (Collapsible)</summary>
+
+            Nội dung bên trong `<details>` gồm **chữ đậm** và `code`.
+
+            </details>
+
+            Phím tắt: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>  
+            Chỉ số: H<sub>2</sub>O và X<sup>2</sup> + Y<sup>2</sup>
+
+            ---
+
+            ### 6. Chú thích cuối trang (Footnotes)
+            Đây là câu có gắn chú thích[^1] và một chú thích khác[^note].
+
+            [^1]: Nội dung chú thích số 1.
+            [^note]: Nội dung chú thích dạng chữ.
+
+            ---
+
+            ### 7. Bảng căn lề & Ký tự đặc biệt
+
+            | Trái | Giữa | Phải | Ký tự thoát |
+            | :--- | :---: | ---: | :--- |
+            | Left | Center | Right | \*không nghiêng\* |
+            | 100 | 200 | 300 | \`không phải code\` |
+        """.trimIndent()
+
+        // Verify Mermaid diamond node parses cleanly
+        val diagram = parseMermaidDiagram(
+            """
+            flowchart LR
+                A["Mobile App"] -->|WebSocket| B("PC Server")
+                B --> C{"Xử lý lệnh"}
+                C -->|Thành công| D["Trả kết quả"]
+                C -->|Lỗi| E["Báo lỗi"]
+            """.trimIndent()
+        ) as? MermaidDiagram.Flowchart
+        assertNotNull(diagram)
+        assertEquals(5, diagram!!.nodes.size)
+        assertEquals(4, diagram.edges.size)
+
+        // Verify incremental cache never throws across progressive streaming prefixes
+        val cache = IncrementalMarkdownCache()
+        for (len in 40..turn2Markdown.length step 45) {
+            val res = cache.parseSafe(turn2Markdown.substring(0, len), isStreaming = true)
+            assertTrue(res.blocks.isNotEmpty())
+        }
+        val finalResult = cache.parseSafe(turn2Markdown, isStreaming = false)
+        assertFalse(finalResult.isPlainTextFallback)
+        assertTrue(finalResult.blocks.any { it is MarkdownBlock.MermaidBlock })
+        assertTrue(finalResult.blocks.any { it is MarkdownBlock.MathBlock })
+        assertTrue(finalResult.blocks.any { it is MarkdownBlock.CollapsibleBlock })
+        assertTrue(finalResult.blocks.any { it is MarkdownBlock.TableBlock })
+
+        // Render complete Turn 2 in Compose
+        val strings = AppStrings.resolve(AppLanguage.VI, Locale("vi"))
+        composeRule.setContent {
+            GravityRemoteTheme(themePreference = ThemePreference.DARK, language = AppLanguage.VI) {
+                CompositionLocalProvider(LocalAppStrings provides strings) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        MarkdownCodeView(markdown = turn2Markdown, isStreaming = false)
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithText("Mermaid · Flowchart LR").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("NOTE").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Nhấn để mở rộng nội dung ẩn (Collapsible)").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun pathologicalAndMalformedInputsFallBackToSafeTextWithoutThrowing() {
+        // Deeply nested <details> should be depth-capped cleanly
+        val deepDetails = "<details><summary>top</summary>\n".repeat(14) + "leaf" + "\n</details>".repeat(14)
+        val deepBlocks = parseMarkdownBlocksAst(deepDetails, isStreaming = false)
+        assertTrue(deepBlocks.isNotEmpty())
+
+        // Deeply nested brackets in inline markdown should not StackOverflow
+        val deepBrackets = "[".repeat(120) + "text" + "]".repeat(120)
+        val inlineRes = buildInlineMarkdownAst(deepBrackets, LightGravityPalette) {}
+        assertTrue(inlineRes.text.contains("text"))
+
+        // Malformed LaTeX matrix & inline formulas fall back cleanly
+        assertNull(parseLatexToAst("""\begin{pmatrix} \frac{1}{ & 2 \end{pmatrix}"""))
+        val badInline = formatInlineLatex("""\frac{1}{""", LightGravityPalette)
+        assertTrue(badInline.text.contains("frac"))
+
+        // Duplicate ChatItem IDs produce unique LazyColumn keys
+        val dupItems = listOf(
+            ChatItem.UserMessage(id = "same", text = "one"),
+            ChatItem.AssistantMessage(id = "same", text = "two"),
+        )
+        val rows = collapseChatDisplayItems(dupItems)
+        assertEquals(2, rows.map { it.id }.distinct().size)
     }
 }

@@ -177,9 +177,10 @@ import java.util.UUID
 sealed class DisplayChatRow {
     abstract val id: String
 
-    data class SingleItem(val item: ChatItem) : DisplayChatRow() {
-        override val id: String get() = item.id
-    }
+    data class SingleItem(
+        val item: ChatItem,
+        override val id: String = item.id,
+    ) : DisplayChatRow()
 
     data class ActivityGroup(
         override val id: String,
@@ -195,6 +196,15 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
     if (items.isEmpty()) return emptyList()
     val out = ArrayList<DisplayChatRow>(items.size)
     val buffer = ArrayList<ChatItem>()
+    val seenIds = HashSet<String>(items.size)
+
+    fun uniqueId(base: String): String {
+        val clean = base.ifBlank { "row" }
+        if (seenIds.add(clean)) return clean
+        var n = 2
+        while (!seenIds.add("${clean}#$n")) n++
+        return "${clean}#$n"
+    }
 
     fun flushBuffer() {
         if (buffer.isEmpty()) return
@@ -211,7 +221,7 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
         val toolCount = buffer.count { it is ChatItem.ToolCallItem }
         val thoughtCount = buffer.count { it is ChatItem.ThoughtBlock }
         out += DisplayChatRow.ActivityGroup(
-            id = "act_$firstId",
+            id = uniqueId("act_$firstId"),
             steps = buffer.toList(),
             isActive = isActive,
             isCurrentlyThinking = isCurrentlyThinking,
@@ -226,7 +236,7 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
             buffer += item
         } else {
             flushBuffer()
-            out += DisplayChatRow.SingleItem(item)
+            out += DisplayChatRow.SingleItem(item, id = uniqueId(item.id))
         }
     }
     flushBuffer()

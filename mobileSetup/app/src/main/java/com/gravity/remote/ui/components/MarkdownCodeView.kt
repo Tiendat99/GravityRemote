@@ -154,19 +154,20 @@ fun MarkdownCodeView(
     val palette = GravityTheme.colors
     val context = LocalContext.current
     val incrementalCache = remember { IncrementalMarkdownCache() }
-    val syncBlocks = remember(markdown, isStreaming) {
-        if (markdown.length <= 1_800) incrementalCache.parse(markdown, isStreaming) else null
+    val syncResult = remember(markdown, isStreaming) {
+        if (markdown.length <= 1_800) incrementalCache.parseSafe(markdown, isStreaming) else null
     }
-    val asyncBlocks by produceState(
-        initialValue = syncBlocks ?: emptyList(),
+    val asyncResult by produceState(
+        initialValue = syncResult ?: MarkdownParseResult(emptyList(), isPlainTextFallback = true),
         key1 = markdown,
         key2 = isStreaming,
     ) {
-        value = syncBlocks ?: withContext(Dispatchers.Default) {
-            incrementalCache.parse(markdown, isStreaming)
+        value = syncResult ?: withContext(Dispatchers.Default) {
+            incrementalCache.parseSafe(markdown, isStreaming)
         }
     }
-    val blocks = syncBlocks ?: asyncBlocks
+    val parseResult = syncResult ?: asyncResult
+    val blocks = parseResult.blocks
     var fullscreenPayload by remember { mutableStateOf<FullscreenPayload?>(null) }
 
     val openUrl: (String) -> Unit = remember(onOpenExternalUrl, context) {
@@ -201,18 +202,28 @@ fun MarkdownCodeView(
     }
 
     val content: @Composable () -> Unit = {
-        MarkdownBlocksColumn(
-            blocks = blocks,
-            codeFontSizeSp = codeFontSizeSp,
-            palette = palette,
-            openHref = openHref,
-            mediaBaseUrl = mediaBaseUrl,
-            accessToken = accessToken,
-            httpClient = httpClient,
-            onExpandCode = { title, code -> fullscreenPayload = FullscreenPayload.Code(title, code) },
-            onExpandTable = { table -> fullscreenPayload = FullscreenPayload.Table(table) },
-            modifier = modifier,
-        )
+        if (parseResult.isPlainTextFallback) {
+            Text(
+                text = markdown,
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                color = palette.textPrimary,
+                modifier = modifier,
+            )
+        } else {
+            MarkdownBlocksColumn(
+                blocks = blocks,
+                codeFontSizeSp = codeFontSizeSp,
+                palette = palette,
+                openHref = openHref,
+                mediaBaseUrl = mediaBaseUrl,
+                accessToken = accessToken,
+                httpClient = httpClient,
+                onExpandCode = { title, code -> fullscreenPayload = FullscreenPayload.Code(title, code) },
+                onExpandTable = { table -> fullscreenPayload = FullscreenPayload.Table(table) },
+                modifier = modifier,
+            )
+        }
     }
 
     if (isStreaming) {
@@ -634,7 +645,8 @@ private fun MarkdownTableView(
         }
     }
 
-    val colCount = table.headers.size.coerceAtLeast(1)
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val isOversizedTable = colCount > 24 || table.rows.size > 200
 
     Column(
         modifier = Modifier
@@ -678,11 +690,28 @@ private fun MarkdownTableView(
             }
         }
 
-        SyncedMarkdownTableGrid(
-            table = table,
-            onLinkClick = onLinkClick,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (isOversizedTable) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = table.rawMarkdown,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.textPrimary,
+                )
+            }
+        } else {
+            SyncedMarkdownTableGrid(
+                table = table,
+                onLinkClick = onLinkClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -787,6 +816,10 @@ private fun SyncedMarkdownTableGrid(
                 val dividerPx = 1.dp.roundToPx().coerceAtLeast(1)
                 val dividerCount = (rowCount - 1).coerceAtLeast(0)
                 val cellStartOffset = rowCount + dividerCount
+                val expectedMeasurables = cellStartOffset + rowCount * colCount
+                if (measurables.size < expectedMeasurables || rowCount <= 0 || colCount <= 0) {
+                    return@Layout layout(0, 0) {}
+                }
 
                 // Pass 1: measure natural intrinsic width per column across header + all rows
                 val colWidths = IntArray(colCount) { minColPx }
@@ -819,22 +852,23 @@ private fun SyncedMarkdownTableGrid(
                 val cellPlaceables = Array(rowCount) { r ->
                     Array(colCount) { c ->
                         measurables[cellStartOffset + r * colCount + c].measure(
-                            Constraints.fixedWidth(colWidths[c])
+                            Constraints.fixedWidth(colWidths[c].coerceAtLeast(1))
                         )
                     }
                 }
                 val rowHeights = IntArray(rowCount) { r ->
-                    cellPlaceables[r].maxOfOrNull { it.height } ?: 0
+                    (cellPlaceables[r].maxOfOrNull { it.height } ?: 0).coerceAtLeast(0)
                 }
+                val safeTotalWidth = totalWidth.coerceAtLeast(1)
                 val bgPlaceables = Array(rowCount) { r ->
-                    measurables[r].measure(Constraints.fixed(totalWidth, rowHeights[r]))
+                    measurables[r].measure(Constraints.fixed(safeTotalWidth, rowHeights[r]))
                 }
                 val dividerPlaceables = Array(dividerCount) { d ->
-                    measurables[rowCount + d].measure(Constraints.fixed(totalWidth, dividerPx))
+                    measurables[rowCount + d].measure(Constraints.fixed(safeTotalWidth, dividerPx))
                 }
 
-                val totalHeight = rowHeights.sum() + dividerCount * dividerPx
-                layout(totalWidth, totalHeight) {
+                val totalHeight = (rowHeights.sum() + dividerCount * dividerPx).coerceAtLeast(0)
+                layout(safeTotalWidth, totalHeight) {
                     var y = 0
                     for (r in 0 until rowCount) {
                         bgPlaceables[r].placeRelative(0, y)
@@ -1026,9 +1060,9 @@ private fun CalloutCard(
 
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?[\\s:-]+\\|[\\s|:-]*$")
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
-private val CALLOUT_REGEX = Regex("^>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\\s*(.*)$", RegexOption.IGNORE_CASE)
-private val IMAGE_LINE_REGEX = Regex("^!\\[([^\\]]*)]\\(([^)]+)\\)$")
-private val TASK_LINE_REGEX = Regex("^([ \\t]*)[-*+]\\s+\\[([ xX])]\\s+(.*)$")
+private val CALLOUT_REGEX = Regex("^>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*(.*)$", RegexOption.IGNORE_CASE)
+private val IMAGE_LINE_REGEX = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$")
+private val TASK_LINE_REGEX = Regex("^([ \\t]*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$")
 private val BULLET_LINE_REGEX = Regex("^([ \\t]*)[-*+]\\s+(.*)$")
 private val ORDERED_LINE_REGEX = Regex("^([ \\t]*)(\\d+)\\.\\s+(.*)$")
 private val DIVIDER_REGEX = Regex("^\\s*(?:---+|\\*\\*\\*+|___+)\\s*$")

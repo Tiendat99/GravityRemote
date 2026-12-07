@@ -127,6 +127,21 @@ data class ParsedFileLink(
 
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")
 
+private val FILE_LINK_LINE_REGEX = Regex("^L?(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE)
+private val QUICK_REPLY_NUM_REGEX = Regex("^([1-4])[.)]\\s+\\*{0,2}([^*\\n]{2,44})\\*{0,2}.*$")
+private val PLAIN_HEADING_REGEX = Regex("^#{1,6}\\s+")
+private val PLAIN_CALLOUT_REGEX = Regex("^>\\s?\\[![A-Z]+\\]\\s*")
+private val PLAIN_QUOTE_REGEX = Regex("^>\\s?")
+private val PLAIN_TASK_REGEX = Regex("^\\s*[-*+]\\s+\\[[xX ]]\\s+")
+private val PLAIN_IMAGE_REGEX = Regex("!\\[([^\\]]*)\\]\\([^)]*\\)")
+private val PLAIN_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\([^)]*\\)")
+private val PLAIN_BOLD_ITALIC_REGEX = Regex("\\*\\*\\*([^*]+)\\*\\*\\*")
+private val PLAIN_BOLD_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+private val PLAIN_UNDERLINE_BOLD_REGEX = Regex("__([^_]+)__")
+private val PLAIN_STRIKE_REGEX = Regex("~~([^~]+)~~")
+private val PLAIN_CODE_REGEX = Regex("`([^`]+)`")
+private val PLAIN_ITALIC_REGEX = Regex("(?<!\\*)\\*([^*\n]+)\\*(?!\\*)")
+
 /**
  * Parses `file:///D:/repo/file.kt#L10-L25`, `file:///e%3A/path/with%20space.md#L5`, or workspace relative paths (EC-22).
  */
@@ -156,7 +171,7 @@ fun parseFileLinkUri(rawUri: String): ParsedFileLink? {
 
     var startLine: Int? = null
     var endLine: Int? = null
-    val lineMatch = Regex("^L?(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE).matchEntire(fragment.trim())
+    val lineMatch = FILE_LINK_LINE_REGEX.matchEntire(fragment.trim())
     if (lineMatch != null) {
         startLine = lineMatch.groupValues[1].toIntOrNull()
         endLine = lineMatch.groupValues[2].toIntOrNull() ?: startLine
@@ -174,22 +189,21 @@ fun parseFileLinkUri(rawUri: String): ParsedFileLink? {
 /**
  * Extracts short quick-reply suggestions when the AI ends with a short numbered choice list or Yes/No prompt.
  */
-fun extractQuickReplySuggestions(text: String): List<String> {
-    if (text.length < 12) return emptyList()
+fun extractQuickReplySuggestions(text: String): List<String> = runCatching {
+    if (text.length < 12) return@runCatching emptyList()
     val tail = text.takeLast(600).trim()
     val lines = tail.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.isEmpty()) return emptyList()
+    if (lines.isEmpty()) return@runCatching emptyList()
 
     val numbered = mutableListOf<String>()
-    val numRegex = Regex("^([1-4])[.)]\\s+\\*{0,2}([^*\\n]{2,44})\\*{0,2}.*$")
     for (line in lines.takeLast(6)) {
-        val m = numRegex.matchEntire(line)
+        val m = QUICK_REPLY_NUM_REGEX.matchEntire(line)
         if (m != null) {
             val label = m.groupValues[2].trim().trimEnd(':', '.', '-')
             if (label.length in 2..42) numbered += "${m.groupValues[1]}. $label"
         }
     }
-    if (numbered.size in 2..4) return numbered
+    if (numbered.size in 2..4) return@runCatching numbered
 
     val lastLine = lines.last().lowercase()
     if (lastLine.endsWith("?") && (
@@ -199,7 +213,7 @@ fun extractQuickReplySuggestions(text: String): List<String> {
                 lastLine.contains("triển khai")
             )
     ) {
-        return listOf("Có, tiến hành đi", "Chưa, để mình xem lại")
+        return@runCatching listOf("Có, tiến hành đi", "Chưa, để mình xem lại")
     }
     if (lastLine.endsWith("?") && (
             lastLine.contains("proceed") ||
@@ -208,10 +222,10 @@ fun extractQuickReplySuggestions(text: String): List<String> {
                 lastLine.contains("shall i")
             )
     ) {
-        return listOf("Yes, proceed", "No, wait")
+        return@runCatching listOf("Yes, proceed", "No, wait")
     }
-    return emptyList()
-}
+    emptyList()
+}.getOrDefault(emptyList())
 
 /**
  * Shared Coil 3 ImageLoader with RAM + 64MB Disk Cache, SVG & GIF decoders, and OkHttp transport
@@ -1018,36 +1032,77 @@ fun parseAnsiAnnotatedString(
     raw: String,
     isDark: Boolean,
     defaultColor: Color,
-): AnnotatedString = buildAnnotatedString {
-    if (raw.isEmpty()) return@buildAnnotatedString
-    var fg: Color? = null
-    var bold = false
-    var dim = false
+): AnnotatedString = runCatching {
+    buildAnnotatedString {
+        if (raw.isEmpty()) return@buildAnnotatedString
+        var fg: Color? = null
+        var bold = false
+        var dim = false
 
-    fun mapSgrColor(code: Int): Color? = when (code) {
-        30 -> if (isDark) Color(0xFF6B7280) else Color(0xFF1F2937)
-        31 -> if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
-        32 -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
-        33 -> if (isDark) Color(0xFFFACC15) else Color(0xFFCA8A04)
-        34 -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-        35 -> if (isDark) Color(0xFFC084FC) else Color(0xFF9333EA)
-        36 -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
-        37 -> if (isDark) Color(0xFFE5E7EB) else Color(0xFF4B5563)
-        90 -> Color(0xFF9CA3AF)
-        91 -> if (isDark) Color(0xFFFCA5A5) else Color(0xFFEF4444)
-        92 -> if (isDark) Color(0xFF86EFAC) else Color(0xFF22C55E)
-        93 -> if (isDark) Color(0xFFFDE047) else Color(0xFFEAB308)
-        94 -> if (isDark) Color(0xFF93C5FD) else Color(0xFF3B82F6)
-        95 -> if (isDark) Color(0xFFD8B4FE) else Color(0xFFA855F7)
-        96 -> if (isDark) Color(0xFF67E8F9) else Color(0xFF06B6D4)
-        97 -> if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
-        else -> null
-    }
+        fun mapSgrColor(code: Int): Color? = when (code) {
+            30 -> if (isDark) Color(0xFF6B7280) else Color(0xFF1F2937)
+            31 -> if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+            32 -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+            33 -> if (isDark) Color(0xFFFACC15) else Color(0xFFCA8A04)
+            34 -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+            35 -> if (isDark) Color(0xFFC084FC) else Color(0xFF9333EA)
+            36 -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
+            37 -> if (isDark) Color(0xFFE5E7EB) else Color(0xFF4B5563)
+            90 -> Color(0xFF9CA3AF)
+            91 -> if (isDark) Color(0xFFFCA5A5) else Color(0xFFEF4444)
+            92 -> if (isDark) Color(0xFF86EFAC) else Color(0xFF22C55E)
+            93 -> if (isDark) Color(0xFFFDE047) else Color(0xFFEAB308)
+            94 -> if (isDark) Color(0xFF93C5FD) else Color(0xFF3B82F6)
+            95 -> if (isDark) Color(0xFFD8B4FE) else Color(0xFFA855F7)
+            96 -> if (isDark) Color(0xFF67E8F9) else Color(0xFF06B6D4)
+            97 -> if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+            else -> null
+        }
 
-    var cursor = 0
-    for (match in ANSI_CSI_REGEX.findAll(raw)) {
-        if (match.range.first > cursor) {
-            val chunk = raw.substring(cursor, match.range.first)
+        var cursor = 0
+        for (match in ANSI_CSI_REGEX.findAll(raw)) {
+            if (match.range.first > cursor) {
+                val chunk = raw.substring(cursor, match.range.first)
+                val color = (fg ?: defaultColor).let { if (dim) it.copy(alpha = 0.65f) else it }
+                val start = length
+                append(chunk)
+                addStyle(
+                    SpanStyle(
+                        color = color,
+                        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                    start,
+                    length,
+                )
+            }
+            val cmd = match.groupValues[2]
+            if (cmd == "m") {
+                val params = match.groupValues[1]
+                    .split(';')
+                    .mapNotNull { it.toIntOrNull() }
+                    .ifEmpty { listOf(0) }
+                for (code in params) {
+                    when (code) {
+                        0 -> {
+                            fg = null
+                            bold = false
+                            dim = false
+                        }
+                        1 -> bold = true
+                        2 -> dim = true
+                        22 -> {
+                            bold = false
+                            dim = false
+                        }
+                        39 -> fg = null
+                        in 30..37, in 90..97 -> fg = mapSgrColor(code)
+                    }
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < raw.length) {
+            val chunk = raw.substring(cursor)
             val color = (fg ?: defaultColor).let { if (dim) it.copy(alpha = 0.65f) else it }
             val start = length
             append(chunk)
@@ -1060,53 +1115,14 @@ fun parseAnsiAnnotatedString(
                 length,
             )
         }
-        val cmd = match.groupValues[2]
-        if (cmd == "m") {
-            val params = match.groupValues[1]
-                .split(';')
-                .mapNotNull { it.toIntOrNull() }
-                .ifEmpty { listOf(0) }
-            for (code in params) {
-                when (code) {
-                    0 -> {
-                        fg = null
-                        bold = false
-                        dim = false
-                    }
-                    1 -> bold = true
-                    2 -> dim = true
-                    22 -> {
-                        bold = false
-                        dim = false
-                    }
-                    39 -> fg = null
-                    in 30..37, in 90..97 -> fg = mapSgrColor(code)
-                }
-            }
-        }
-        cursor = match.range.last + 1
     }
-    if (cursor < raw.length) {
-        val chunk = raw.substring(cursor)
-        val color = (fg ?: defaultColor).let { if (dim) it.copy(alpha = 0.65f) else it }
-        val start = length
-        append(chunk)
-        addStyle(
-            SpanStyle(
-                color = color,
-                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            ),
-            start,
-            length,
-        )
-    }
-}
+}.getOrElse { AnnotatedString(raw) }
 
 /**
  * Strips common Markdown syntax to clean readable plain text for "Copy Plain Text".
  */
-fun stripMarkdownToPlainText(md: String): String {
-    if (md.isBlank()) return ""
+fun stripMarkdownToPlainText(md: String): String = runCatching {
+    if (md.isBlank()) return@runCatching ""
     val out = StringBuilder()
     var inFence = false
     val lines = md.replace("\r\n", "\n").lines()
@@ -1127,25 +1143,25 @@ fun stripMarkdownToPlainText(md: String): String {
             continue
         }
         var clean = line
-            .replace(Regex("^#{1,6}\\s+"), "")
-            .replace(Regex("^>\\s?\\[![A-Z]+\\]\\s*"), "")
-            .replace(Regex("^>\\s?"), "")
-            .replace(Regex("^\\s*[-*+]\\s+\\[[xX ]]\\s+"), "- ")
-            .replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
-            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
-            .replace(Regex("\\*\\*\\*([^*]+)\\*\\*\\*"), "$1")
-            .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
-            .replace(Regex("__([^_]+)__"), "$1")
-            .replace(Regex("~~([^~]+)~~"), "$1")
-            .replace(Regex("`([^`]+)`"), "$1")
-            .replace(Regex("(?<!\\*)\\*([^*\n]+)\\*(?!\\*)"), "$1")
+            .replace(PLAIN_HEADING_REGEX, "")
+            .replace(PLAIN_CALLOUT_REGEX, "")
+            .replace(PLAIN_QUOTE_REGEX, "")
+            .replace(PLAIN_TASK_REGEX, "- ")
+            .replace(PLAIN_IMAGE_REGEX, "$1")
+            .replace(PLAIN_LINK_REGEX, "$1")
+            .replace(PLAIN_BOLD_ITALIC_REGEX, "$1")
+            .replace(PLAIN_BOLD_REGEX, "$1")
+            .replace(PLAIN_UNDERLINE_BOLD_REGEX, "$1")
+            .replace(PLAIN_STRIKE_REGEX, "$1")
+            .replace(PLAIN_CODE_REGEX, "$1")
+            .replace(PLAIN_ITALIC_REGEX, "$1")
         if (clean.trim().startsWith("|") && clean.trim().endsWith("|")) {
             clean = clean.trim().trim('|').split('|').joinToString("\t") { it.trim() }
         }
         out.appendLine(clean)
     }
-    return out.toString().trimEnd()
-}
+    out.toString().trimEnd()
+}.getOrDefault(md)
 
 /**
  * Formats turn duration and throughput stats (e.g. "4.2s · 185 ch/s").
