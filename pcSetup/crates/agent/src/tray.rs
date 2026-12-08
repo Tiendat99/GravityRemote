@@ -21,6 +21,8 @@ const TRAY_ICON_RGBA: &[u8] = include_bytes!("../../../assets/tray_icon_32x32.rg
 #[derive(Clone, Copy)]
 enum TrayCmd {
     OpenDashboard,
+    OpenLastSessionTerminal,
+    ToggleFocusMode,
     ToggleGamingMode,
     CheckUpdates,
     OpenConfigDir,
@@ -72,9 +74,33 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
             .to_string()
         }
     };
+    let focus_label = move |enabled: bool| -> String {
+        if enabled {
+            lang.tr(
+                "✓ Chế độ Tập trung (Focus Mode — Đang bật, không ngủ)",
+                "✓ Focus Mode (ON — Awake, AI-dedicated)",
+            )
+            .to_string()
+        } else {
+            lang.tr(
+                "Chế độ Tập trung (Focus Mode — Tắt màn hình, giữ PC chạy ngầm)",
+                "Focus Mode (Display off, keep PC awake for prompts)",
+            )
+            .to_string()
+        }
+    };
+    let focus_item = MenuItem::new(focus_label(false), true, None);
     let gaming_item = MenuItem::new(gaming_label(initial_cfg.gaming_mode_manual), true, None);
     let open_dash = MenuItem::new(
         lang.tr("Mở bảng điều khiển & mã QR", "Open Setup & QR Dashboard"),
+        true,
+        None,
+    );
+    let open_terminal = MenuItem::new(
+        lang.tr(
+            "Mở Terminal tại Project gần nhất (Desktop Handoff)",
+            "Open Terminal at Recent Session (Desktop Handoff)",
+        ),
         true,
         None,
     );
@@ -99,8 +125,10 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
         None,
     );
 
+    let focus_id = focus_item.id().clone();
     let gaming_id = gaming_item.id().clone();
     let open_dash_id = open_dash.id().clone();
+    let open_terminal_id = open_terminal.id().clone();
     let check_updates_id = check_updates.id().clone();
     let open_cfg_id = open_cfg.id().clone();
     let restart_id = restart_srv.id().clone();
@@ -108,8 +136,10 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
 
     let _ = menu.append(&status_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&focus_item);
     let _ = menu.append(&gaming_item);
     let _ = menu.append(&open_dash);
+    let _ = menu.append(&open_terminal);
     let _ = menu.append(&check_updates);
     let _ = menu.append(&open_cfg);
     let _ = menu.append(&restart_srv);
@@ -130,6 +160,10 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if event.id == open_dash_id {
             let _ = proxy.send_event(TrayCmd::OpenDashboard);
+        } else if event.id == open_terminal_id {
+            let _ = proxy.send_event(TrayCmd::OpenLastSessionTerminal);
+        } else if event.id == focus_id {
+            let _ = proxy.send_event(TrayCmd::ToggleFocusMode);
         } else if event.id == gaming_id {
             let _ = proxy.send_event(TrayCmd::ToggleGamingMode);
         } else if event.id == check_updates_id {
@@ -156,6 +190,16 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
         *control_flow = ControlFlow::Wait;
         if let Event::UserEvent(cmd) = event {
             match cmd {
+                TrayCmd::ToggleFocusMode => {
+                    if let Some(st) = active_state.lock().unwrap().as_ref() {
+                        let next = !st.sessions.is_focus_mode();
+                        st.sessions.set_focus_mode(next, next);
+                        focus_item.set_text(focus_label(next));
+                        if next {
+                            gaming_item.set_text(gaming_label(false));
+                        }
+                    }
+                }
                 TrayCmd::ToggleGamingMode => {
                     let mut cfg = load_or_default_config();
                     let next = !cfg.gaming_mode_manual;
@@ -163,12 +207,47 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                     let _ = save_config(&cfg);
                     set_current_process_priority(next);
                     gaming_item.set_text(gaming_label(next));
+                    if next {
+                        focus_item.set_text(focus_label(false));
+                    }
                     if let Some(st) = active_state.lock().unwrap().as_ref() {
                         st.sessions.set_gaming_mode_manual(next);
                         if let Ok(mut g) = st.config.write() {
                             g.gaming_mode_manual = next;
                         }
                         st.mark_config_saved();
+                    }
+                }
+                TrayCmd::OpenLastSessionTerminal => {
+                    let target_cwd = active_state
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|st| {
+                            let (tot, agy, cld, cdx) = st.sessions.active_provider_breakdown();
+                            let cfg_now = load_or_default_config();
+                            status_item.set_text(format!(
+                                "Gravity Remote v{} · Port {} · Active: {} (AGY:{}, CLD:{}, CDX:{})",
+                                gravity_remote_core::APP_VERSION,
+                                cfg_now.port,
+                                tot,
+                                agy,
+                                cld,
+                                cdx
+                            ));
+                            st.sessions.most_recent_session_cwd()
+                        })
+                        .or_else(|| {
+                            let cfg = load_or_default_config();
+                            cfg.managed_projects
+                                .first()
+                                .map(|p| p.path.clone())
+                                .or_else(|| cfg.allowed_roots.first().cloned())
+                        });
+                    if let Some(dir) = target_cwd {
+                        let _ = std::process::Command::new("cmd.exe")
+                            .args(["/C", "start", "powershell.exe", "-NoExit", "-Command", &format!("Set-Location -LiteralPath '{}'", dir.replace('\'', "''"))])
+                            .spawn();
                     }
                 }
                 TrayCmd::OpenDashboard => {

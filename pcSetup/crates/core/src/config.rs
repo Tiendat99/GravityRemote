@@ -7,6 +7,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::providers::{default_provider, ProviderId, ProvidersConfig};
 use crate::win::clean_windows_path;
 
 pub const DEFAULT_PORT: u16 = 8765;
@@ -23,6 +24,8 @@ pub struct ManagedProjectConfig {
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_mode: Option<String>,
+    #[serde(default)]
+    pub default_provider: Option<ProviderId>,
     #[serde(default)]
     pub pinned: bool,
 }
@@ -67,8 +70,12 @@ pub struct BridgeConfig {
     pub gaming_mode_manual: bool,
     #[serde(default = "default_idle_session_timeout_minutes")]
     pub idle_session_timeout_minutes: u64,
-    #[serde(default = "default_max_live_acp_sessions")]
+    #[serde(default = "default_max_live_acp_sessions", alias = "max_live_sessions")]
     pub max_live_acp_sessions: usize,
+    #[serde(default = "default_provider")]
+    pub default_provider: ProviderId,
+    #[serde(default)]
+    pub providers: ProvidersConfig,
 }
 
 fn default_host() -> String {
@@ -171,6 +178,22 @@ impl Default for BridgeConfig {
             gaming_mode_manual: false,
             idle_session_timeout_minutes: default_idle_session_timeout_minutes(),
             max_live_acp_sessions: default_max_live_acp_sessions(),
+            default_provider: default_provider(),
+            providers: ProvidersConfig::default(),
+        }
+    }
+}
+
+impl BridgeConfig {
+    /// Synchronizes legacy `agy_executable` with `providers.antigravity.executable`
+    /// while preserving 100% backward compatibility with v1.x configs.
+    pub fn sync_provider_compat(&mut self) {
+        if let Some(ref exe) = self.providers.antigravity.executable {
+            if !exe.trim().is_empty() {
+                self.agy_executable = exe.trim().to_string();
+            }
+        } else if !self.agy_executable.trim().is_empty() && self.agy_executable.trim() != "agy" {
+            self.providers.antigravity.executable = Some(self.agy_executable.trim().to_string());
         }
     }
 }
@@ -272,6 +295,8 @@ pub struct ProjectInfo {
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_mode: Option<String>,
+    #[serde(default)]
+    pub default_provider: Option<ProviderId>,
 }
 
 pub fn project_id_for_path(path: &Path) -> String {
@@ -367,6 +392,7 @@ pub fn discover_projects_with_config(cfg: &BridgeConfig) -> Vec<ProjectInfo> {
             pinned: mp.pinned,
             default_model: mp.default_model.clone(),
             default_mode: mp.default_mode.clone(),
+            default_provider: mp.default_provider,
         };
         if !by_id.contains_key(&id) {
             order.push(id.clone());
@@ -430,6 +456,7 @@ fn push_project_if_new(
         pinned: false,
         default_model: None,
         default_mode: None,
+        default_provider: None,
     });
 }
 
@@ -541,6 +568,7 @@ pub fn add_or_update_managed_project(
             },
             default_model: cleaned_model,
             default_mode: cleaned_mode,
+            default_provider: None,
             pinned: pinned.unwrap_or(false),
         });
     }
@@ -640,6 +668,7 @@ pub fn edit_managed_project(
                 .unwrap_or(cur.default_mode)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            default_provider: cur.default_provider,
             pinned: pinned.unwrap_or(cur.pinned),
         });
     }
@@ -724,6 +753,7 @@ pub fn resolve_project_by_id_or_path(
                 pinned: false,
                 default_model: None,
                 default_mode: None,
+                default_provider: None,
             });
         }
     }
@@ -1049,6 +1079,16 @@ mod tests {
         let cfg: BridgeConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.language, "vi");
         assert_eq!(cfg.port, 8765);
+        assert_eq!(cfg.default_provider, ProviderId::Antigravity);
+        assert!(cfg.providers.antigravity.enabled);
+        assert!(cfg.providers.claude_code.enabled);
+        assert!(cfg.providers.codex.enabled);
+        assert_eq!(cfg.max_live_acp_sessions, 2);
+
+        let v2_alias = r#"{"port":8765,"max_live_sessions":4,"default_provider":"claude_code"}"#;
+        let cfg2: BridgeConfig = serde_json::from_str(v2_alias).unwrap();
+        assert_eq!(cfg2.max_live_acp_sessions, 4);
+        assert_eq!(cfg2.default_provider, ProviderId::ClaudeCode);
     }
 
     #[test]

@@ -77,6 +77,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.ConversationRecord
 import com.gravity.remote.data.model.DrawerViewMode
 import com.gravity.remote.data.model.ThemePreference
@@ -103,6 +106,10 @@ fun HistoryDrawerContent(
     activePc: PcRuntimeState?,
     pcStates: Map<String, PcRuntimeState> = emptyMap(),
     onSelectPc: (String) -> Unit = {},
+    activeProviderId: String = AiProvider.ANTIGRAVITY.id,
+    drawerScopeAllProviders: Boolean = false,
+    onSelectSubAccount: (String, String) -> Unit = { _, _ -> },
+    onToggleDrawerScopeAllProviders: (Boolean) -> Unit = {},
     themePreference: ThemePreference,
     dirtyFilesCount: Int,
     onNewChat: () -> Unit,
@@ -143,7 +150,19 @@ fun HistoryDrawerContent(
         ).value
     } else 0f
 
-    val pcConversations = remember(conversations, activePcId, searchQuery) {
+    val availableProviders = remember(activePc?.providers) {
+        activePc?.providers?.filter { it.enabled && it.installed }.orEmpty()
+    }
+    val hasMultiProviders = availableProviders.size > 1
+
+    val pcConversations = remember(
+        conversations,
+        activePcId,
+        activeProviderId,
+        drawerScopeAllProviders,
+        hasMultiProviders,
+        searchQuery,
+    ) {
         if (activePcId.isNullOrBlank()) {
             emptyList()
         } else {
@@ -151,6 +170,9 @@ fun HistoryDrawerContent(
             conversations
                 .asSequence()
                 .filter { it.pcId == activePcId }
+                .filter { conv ->
+                    !hasMultiProviders || drawerScopeAllProviders || conv.provider.equals(activeProviderId, ignoreCase = true)
+                }
                 .distinctBy { it.id }
                 .filter { conv ->
                     q.isEmpty() ||
@@ -329,6 +351,65 @@ fun HistoryDrawerContent(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+            }
+
+            // 2-tier CLI Sub-Account Switcher strip (PC -> CLI) when multiple engines are installed
+            if (activePc != null && hasMultiProviders) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    availableProviders.forEach { pDto ->
+                        val prov = AiProvider.fromId(pDto.id)
+                        val selected = !drawerScopeAllProviders && prov.id.equals(activeProviderId, ignoreCase = true)
+                        val (bg, fg, brd) = GravityTheme.providerBadgeColors(prov, palette.isDark)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (selected) bg else palette.panelElevated)
+                                .border(
+                                    width = if (selected) 1.2.dp else 0.7.dp,
+                                    color = if (selected) brd else palette.border,
+                                    shape = RoundedCornerShape(99.dp),
+                                )
+                                .clickable {
+                                    onToggleDrawerScopeAllProviders(false)
+                                    onSelectSubAccount(activePc.profile.id, prov.id)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = prov.shortBadge,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) fg else palette.textSecondary,
+                            )
+                            Text(
+                                text = prov.displayName,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) fg else palette.textPrimary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isVi) "Tất cả CLI" else "All CLIs",
+                        fontSize = 11.sp,
+                        fontWeight = if (drawerScopeAllProviders) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (drawerScopeAllProviders) palette.onAccentContainer else palette.textSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (drawerScopeAllProviders) palette.accentContainer else palette.panelElevated)
+                            .clickable { onToggleDrawerScopeAllProviders(!drawerScopeAllProviders) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
                 }
             }
 

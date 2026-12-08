@@ -520,6 +520,134 @@ pub fn local_conversations_fingerprint() -> u64 {
     hasher.finish()
 }
 
+/// Normalizes SQLite timestamp formats (e.g. `2026-12-02 12:01:40.3411905+00:00`) to RFC3339 (`T` separator).
+fn normalize_sqlite_timestamp(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 19 && trimmed.as_bytes().get(10) == Some(&b' ') {
+        let mut s = trimmed.to_string();
+        s.replace_range(10..11, "T");
+        s
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Extracts and normalizes the primary workspace path from Antigravity's `workspace_uris` JSON column.
+fn parse_first_workspace_uri(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
+        for item in arr {
+            if let Some(uri) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let norm = normalize_acp_cwd(uri);
+                if !norm.is_empty() {
+                    return norm;
+                }
+            }
+        }
+    }
+    normalize_acp_cwd(trimmed)
+}
+
+/// Reads Antigravity conversation summaries directly from a `conversation_summaries.db` SQLite file
+/// in read-only mode (< 2ms, 0 subprocesses — eliminates spawning `agy acp --stdio`).
+pub fn list_local_acp_conversations_from_db(
+    db_path: &Path,
+    default_app_data_dir: &str,
+) -> Result<Vec<AcpConversationSummary>, String> {
+    use rusqlite::{Connection, OpenFlags};
+
+    if !db_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, flags)
+        .map_err(|e| format!("Failed opening {}: {}", db_path.display(), e))?;
+    let _ = conn.busy_timeout(Duration::from_millis(250));
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT conversation_id, title, last_modified_time, workspace_uris, app_data_dir \
+             FROM conversation_summaries \
+             WHERE COALESCE(parent_conversation_id, '') = '' \
+             ORDER BY last_modified_time DESC \
+             LIMIT 300",
+        )
+        .map_err(|e| format!("Failed preparing query on {}: {}", db_path.display(), e))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            let session_id: String = row.get::<_, String>(0).unwrap_or_default();
+            let title: String = row.get::<_, String>(1).unwrap_or_default();
+            let updated_raw: String = row.get::<_, String>(2).unwrap_or_default();
+            let ws_uris: String = row.get::<_, String>(3).unwrap_or_default();
+            let app_dir: String = row.get::<_, String>(4).unwrap_or_default();
+            Ok((session_id, title, updated_raw, ws_uris, app_dir))
+        })
+        .map_err(|e| format!("Failed querying {}: {}", db_path.display(), e))?;
+
+    let mut out = Vec::new();
+    for r in rows.flatten() {
+        let (session_id, title, updated_raw, ws_uris, app_dir) = r;
+        let sid = session_id.trim().to_string();
+        if sid.is_empty() {
+            continue;
+        }
+        let dir_tag = if app_dir.trim().is_empty() {
+            default_app_data_dir.to_string()
+        } else {
+            app_dir.trim().to_string()
+        };
+        out.push(AcpConversationSummary {
+            session_id: sid,
+            cwd: parse_first_workspace_uri(&ws_uris),
+            title: title.trim().to_string(),
+            updated_at: normalize_sqlite_timestamp(&updated_raw),
+            app_data_dir: dir_tag,
+        });
+    }
+    Ok(out)
+}
+
+/// Zero-subprocess reader merging local Antigravity Desktop (`antigravity`) and CLI (`antigravity-cli`)
+/// `conversation_summaries.db` stores directly in RAM (< 3ms).
+pub fn list_local_acp_conversations() -> Vec<AcpConversationSummary> {
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
+        return Vec::new();
+    };
+    let gemini = Path::new(&home).join(".gemini");
+    let mut by_id: std::collections::HashMap<String, AcpConversationSummary> =
+        std::collections::HashMap::new();
+
+    for sub in ["antigravity", "antigravity-cli"] {
+        let db = gemini.join(sub).join("conversation_summaries.db");
+        if let Ok(items) = list_local_acp_conversations_from_db(&db, sub) {
+            for item in items {
+                match by_id.get(&item.session_id) {
+                    Some(prev) => {
+                        let replace = item.updated_at > prev.updated_at
+                            || (item.updated_at == prev.updated_at
+                                && prev.cwd.is_empty()
+                                && !item.cwd.is_empty());
+                        if replace {
+                            by_id.insert(item.session_id.clone(), item);
+                        }
+                    }
+                    None => {
+                        by_id.insert(item.session_id.clone(), item);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut merged: Vec<AcpConversationSummary> = by_id.into_values().collect();
+    merged.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    merged
+}
+
 pub async fn list_all_acp_conversations(agy_exe: &str) -> Result<Vec<AcpConversationSummary>, String> {
     let (desktop_res, cli_res) = tokio::join!(
         list_acp_conversations_for_dir(agy_exe, "antigravity", None),
@@ -628,5 +756,45 @@ mod tests {
         assert_eq!(list[0].app_data_dir, "antigravity");
         #[cfg(windows)]
         assert_eq!(list[0].cwd, "e:\\Anti\\gravity-remote");
+    }
+
+    #[test]
+    fn test_list_local_acp_conversations_from_sqlite_zero_subprocess() {
+        let tmp = std::env::temp_dir().join(format!(
+            "gr_sqlite_conv_test_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = rusqlite::Connection::open(&tmp).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    last_modified_time DATETIME NOT NULL,
+                    workspace_uris TEXT NOT NULL,
+                    parent_conversation_id TEXT NOT NULL DEFAULT '',
+                    app_data_dir TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO conversation_summaries VALUES
+                    ('conv-1', 'Main Chat', '2026-12-07 10:15:30.123+00:00', '[\"file:///d%3A/My%20App\"]', '', 'antigravity'),
+                    ('conv-sub', 'Subagent Child', '2026-12-07 10:16:00+00:00', '[\"file:///d%3A/My%20App\"]', 'conv-1', 'antigravity'),
+                    ('conv-2', 'CLI Chat', '2026-12-07 09:00:00+00:00', '[\"file:///d%3A/repo\"]', '', '');",
+            )
+            .unwrap();
+        }
+        let t0 = Instant::now();
+        let rows = list_local_acp_conversations_from_db(&tmp, "antigravity-cli").unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].session_id, "conv-1");
+        assert_eq!(rows[0].title, "Main Chat");
+        assert_eq!(rows[0].updated_at, "2026-12-07T10:15:30.123+00:00");
+        assert_eq!(rows[0].app_data_dir, "antigravity");
+        #[cfg(windows)]
+        assert_eq!(rows[0].cwd, "d:\\My App");
+        assert_eq!(rows[1].session_id, "conv-2");
+        assert_eq!(rows[1].app_data_dir, "antigravity-cli");
+        let _ = std::fs::remove_file(&tmp);
     }
 }

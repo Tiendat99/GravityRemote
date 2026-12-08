@@ -358,6 +358,17 @@
       <!-- PAGE 3: SETTINGS & DIAGNOSTICS -->
       <div id="page-settings" class="page">
         <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <h2 id="set-providers-title">AI CLI Engines (Đa nhà cung cấp)</h2>
+              <div class="muted" id="set-providers-sub">Tự động nhận diện Antigravity, Claude Code và OpenAI Codex từ Registry PATH.</div>
+            </div>
+            <button class="btn btn-tonal" id="btn-refresh-providers" type="button">Xác minh &amp; Đồng bộ</button>
+          </div>
+          <div id="providers-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;"></div>
+        </div>
+
+        <div class="card">
           <h2 id="set-conn-title">Cấu hình kết nối</h2>
           <div class="grid-2">
             <label class="field">
@@ -1053,6 +1064,73 @@
   $("qr-tab-lan").onclick = () => { activeQrMode = "lan"; renderActiveQr(); };
   $("qr-tab-ts").onclick = () => { activeQrMode = "ts"; renderActiveQr(); };
 
+  function renderProviders(providers) {
+    const grid = $("providers-grid");
+    if (!grid) return;
+    grid.innerHTML = "";
+    const vi = curLang !== "en";
+    (providers || []).forEach((p) => {
+      const card = document.createElement("div");
+      card.style.cssText = "border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--panel-elevated,rgba(255,255,255,0.03));";
+      let pillClass = "idle";
+      let badgeText = vi ? "Chưa cài đặt" : "Not installed";
+      if (!p.enabled) {
+        pillClass = "idle";
+        badgeText = vi ? "Đang tắt" : "Disabled";
+      } else if (p.installed && p.auth_state === "authenticated") {
+        pillClass = "ok";
+        badgeText = vi ? "Sẵn sàng" : "Ready";
+      } else if (p.installed) {
+        pillClass = "warn";
+        badgeText = vi ? "Chưa đăng nhập" : "Sign-in needed";
+      }
+      const ver = p.version ? "v" + p.version : "-";
+      const hdr = document.createElement("div");
+      hdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = p.display_name || p.id;
+      const badge = document.createElement("span");
+      badge.className = "pill " + pillClass;
+      badge.textContent = badgeText;
+      hdr.appendChild(nameEl);
+      hdr.appendChild(badge);
+      card.appendChild(hdr);
+
+      const meta = document.createElement("div");
+      meta.className = "muted mono";
+      meta.style.fontSize = "11.5px";
+      meta.textContent = `${ver} · ${p.auth_detail || ""}`;
+      card.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "btn-row";
+      actions.style.marginTop = "4px";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-tonal";
+      toggleBtn.textContent = p.enabled ? (vi ? "Tắt" : "Disable") : (vi ? "Bật" : "Enable");
+      toggleBtn.onclick = () => sendWithSpinner("toggle_provider", { provider: p.id, enabled: !p.enabled }, toggleBtn);
+      actions.appendChild(toggleBtn);
+
+      const guideBtn = document.createElement("button");
+      guideBtn.type = "button";
+      guideBtn.className = "btn btn-primary";
+      const guideMode = p.installed ? "login" : "install";
+      guideBtn.textContent = p.installed ? (vi ? "Đăng nhập CLI" : "CLI Login") : (vi ? "Cài đặt hướng dẫn" : "Guided Install");
+      guideBtn.onclick = () => sendWithSpinner("guided_cli_terminal", { provider: p.id, mode: guideMode }, guideBtn);
+      actions.appendChild(guideBtn);
+
+      card.appendChild(actions);
+      grid.appendChild(card);
+    });
+  }
+
+  const refreshProvBtn = $("btn-refresh-providers");
+  if (refreshProvBtn) {
+    refreshProvBtn.onclick = () => sendWithSpinner("refresh_providers", {}, refreshProvBtn);
+  }
+
   window.__onRustEvent = (ev) => {
     if (ev.type === "action_status") {
       if (ev.status === "done" || ev.status === "error") {
@@ -1103,6 +1181,7 @@
       if (ev.checks) renderChecks(ev.checks);
       if (ev.tests) renderTests(ev.tests);
       if (ev.projects) renderProjects(ev.projects);
+      if (ev.providers) renderProviders(ev.providers);
 
       latestQrLan = ev.qr_svg || "";
       latestQrTs = ev.qr_ts_svg || "";

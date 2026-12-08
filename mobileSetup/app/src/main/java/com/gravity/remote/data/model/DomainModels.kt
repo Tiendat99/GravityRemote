@@ -22,14 +22,52 @@ enum class DrawerViewMode {
 }
 
 @Serializable
+enum class AiProvider(
+    val id: String,
+    val displayName: String,
+    val shortBadge: String,
+) {
+    ANTIGRAVITY("antigravity", "Antigravity", "AGY"),
+    CLAUDE_CODE("claude_code", "Claude Code", "CLD"),
+    CODEX("codex", "OpenAI Codex", "CDX");
+
+    companion object {
+        fun fromId(raw: String?): AiProvider {
+            val norm = raw?.trim()?.lowercase().orEmpty()
+            return when (norm) {
+                "claude_code", "claude-code", "claude", "cld" -> CLAUDE_CODE
+                "codex", "openai_codex", "openai-codex", "cdx" -> CODEX
+                else -> ANTIGRAVITY
+            }
+        }
+    }
+}
+
+@Serializable
+data class CliAccountKey(
+    val pcId: String,
+    val providerId: String = AiProvider.ANTIGRAVITY.id,
+) {
+    val provider: AiProvider get() = AiProvider.fromId(providerId)
+    val scopePrefix: String get() = "$pcId:$providerId"
+}
+
+@Serializable
 data class WorkspaceSessionState(
     val lastActivePcId: String? = null,
+    val lastActiveProviderId: String = AiProvider.ANTIGRAVITY.id,
     val lastProjectByPc: Map<String, String> = emptyMap(),
+    val lastProjectBySubAccount: Map<String, String> = emptyMap(),
     val lastConversationByScope: Map<String, String> = emptyMap(),
     val lastActiveConversationId: String? = null,
     val lastModelByScope: Map<String, String> = emptyMap(),
     val lastModeByScope: Map<String, String> = emptyMap(),
+    val lastEffortByScope: Map<String, String> = emptyMap(),
+    val lastInteractionAtByPc: Map<String, Long> = emptyMap(),
+    val lastInteractionAtBySubAccount: Map<String, Long> = emptyMap(),
     val drawerViewMode: DrawerViewMode = DrawerViewMode.BY_PROJECT,
+    val drawerScopeAllProviders: Boolean = false,
+    val autoSwitchToOnlinePcOnStart: Boolean = true,
     val collapsedProjectIdsByPc: Map<String, Set<String>> = emptyMap(),
     val composerDraftByScope: Map<String, String> = emptyMap(),
 )
@@ -216,6 +254,7 @@ data class ConversationRecord(
     val updatedAt: String = "",
     val inAllowedRoots: Boolean = true,
     val activeSessionId: String? = null,
+    val provider: String = AiProvider.ANTIGRAVITY.id,
 )
 
 data class PromptImageAttachment(

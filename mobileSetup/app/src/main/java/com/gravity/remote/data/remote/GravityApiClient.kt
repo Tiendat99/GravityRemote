@@ -12,6 +12,9 @@ import com.gravity.remote.data.model.DeleteProjectResponse
 import com.gravity.remote.data.model.DeleteSessionResponse
 import com.gravity.remote.data.model.DesktopProjectsResponse
 import com.gravity.remote.data.model.DevicesResponse
+import com.gravity.remote.data.model.FocusDisplayOffResponse
+import com.gravity.remote.data.model.FocusModeRequest
+import com.gravity.remote.data.model.FocusModeResponse
 import com.gravity.remote.data.model.GamingModeRequest
 import com.gravity.remote.data.model.GamingModeResponse
 import com.gravity.remote.data.model.GitActionResponse
@@ -21,7 +24,12 @@ import com.gravity.remote.data.model.GitCheckoutResponse
 import com.gravity.remote.data.model.GitCommitRequest
 import com.gravity.remote.data.model.GitStageRequest
 import com.gravity.remote.data.model.GitSuggestCommitResponse
+import com.gravity.remote.data.model.HandoffSessionRequest
+import com.gravity.remote.data.model.HandoffSessionResponse
 import com.gravity.remote.data.model.HealthResponse
+import com.gravity.remote.data.model.HostUpdateApplyRequest
+import com.gravity.remote.data.model.HostUpdateApplyResponse
+import com.gravity.remote.data.model.HostUpdateInfoResponse
 import com.gravity.remote.data.model.ModelsResponse
 import com.gravity.remote.data.model.OpenConversationResponse
 import com.gravity.remote.data.model.PairRequest
@@ -35,6 +43,8 @@ import com.gravity.remote.data.model.ProjectMutationResponse
 import com.gravity.remote.data.model.ProjectTasksResponse
 import com.gravity.remote.data.model.ProjectTreeResponse
 import com.gravity.remote.data.model.ProjectsResponse
+import com.gravity.remote.data.model.ProvidersListResponse
+import com.gravity.remote.data.model.RefreshProviderResponse
 import com.gravity.remote.data.model.RevokeDeviceResponse
 import com.gravity.remote.data.model.RunTaskRequest
 import com.gravity.remote.data.model.RunTaskResponse
@@ -229,10 +239,106 @@ class GravityApiClient(
         baseUrl: String,
         token: String,
         projectId: String,
+        provider: String? = null,
     ): ProjectCapabilitiesResponse {
         val enc = encSeg(projectId)
-        return executeJson(baseUrl, "/api/projects/$enc/capabilities", "GET", token) {
+        val q = if (!provider.isNullOrBlank()) "?provider=${encSeg(provider)}" else ""
+        return executeJson(baseUrl, "/api/projects/$enc/capabilities$q", "GET", token) {
             json.decodeFromString<ProjectCapabilitiesResponse>(it)
+        }
+    }
+
+    suspend fun getProviders(
+        baseUrl: String,
+        token: String,
+        refresh: Boolean = false,
+    ): ProvidersListResponse {
+        val q = if (refresh) "?refresh=1" else ""
+        return executeJson(baseUrl, "/api/providers$q", "GET", token) {
+            json.decodeFromString<ProvidersListResponse>(it)
+        }
+    }
+
+    suspend fun refreshProvider(
+        baseUrl: String,
+        token: String,
+        providerId: String,
+        deepAuth: Boolean = true,
+    ): RefreshProviderResponse {
+        val enc = encSeg(providerId)
+        val q = if (deepAuth) "?deep_auth=1" else "?deep_auth=0"
+        return executeJson(baseUrl, "/api/providers/$enc/refresh$q", "POST", token, "{}") {
+            json.decodeFromString<RefreshProviderResponse>(it)
+        }
+    }
+
+    suspend fun getFocusMode(baseUrl: String, token: String): FocusModeResponse =
+        executeJson(baseUrl, "/api/focus-mode", "GET", token) {
+            json.decodeFromString<FocusModeResponse>(it)
+        }
+
+    suspend fun setFocusMode(
+        baseUrl: String,
+        token: String,
+        enabled: Boolean,
+        turnOffDisplay: Boolean = true,
+    ): FocusModeResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/focus-mode",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(FocusModeRequest(enabled = enabled, turn_off_display = turnOffDisplay)),
+        ) { json.decodeFromString<FocusModeResponse>(it) }
+
+    suspend fun turnOffHostDisplay(baseUrl: String, token: String): FocusDisplayOffResponse =
+        executeJson(baseUrl, "/api/focus-mode/display-off", "POST", token, "{}") {
+            json.decodeFromString<FocusDisplayOffResponse>(it)
+        }
+
+    suspend fun checkHostUpdate(
+        baseUrl: String,
+        token: String,
+        refresh: Boolean = true,
+    ): HostUpdateInfoResponse {
+        val q = if (refresh) "?refresh=1" else ""
+        return executeJson(baseUrl, "/api/host/update$q", "GET", token) {
+            json.decodeFromString<HostUpdateInfoResponse>(it)
+        }
+    }
+
+    suspend fun applyHostUpdate(
+        baseUrl: String,
+        token: String,
+        force: Boolean = false,
+    ): HostUpdateApplyResponse = withContext(Dispatchers.IO) {
+        val bodyJson = json.encodeToString(HostUpdateApplyRequest(force = force))
+        val req = Request.Builder()
+            .url("${cleanBase(baseUrl)}/api/host/update/apply")
+            .header("Authorization", "Bearer $token")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+        try {
+            baseClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 401) throw ApiException.Unauthorized(parseError(raw, 401))
+                if (resp.code == 429) throw ApiException.LockedOut(parseError(raw, 429))
+                if (resp.code == 409) {
+                    return@withContext runCatching {
+                        json.decodeFromString<HostUpdateApplyResponse>(raw)
+                    }.getOrElse {
+                        throw ApiException.HttpFailure(409, parseError(raw, 409))
+                    }
+                }
+                if (!resp.isSuccessful) {
+                    throw ApiException.HttpFailure(resp.code, parseError(raw, resp.code))
+                }
+                json.decodeFromString<HostUpdateApplyResponse>(raw)
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiException.NetworkFailure(e.message ?: "Không thể kết nối tới PC")
         }
     }
 
@@ -282,22 +388,31 @@ class GravityApiClient(
         }
     }
 
-    suspend fun getModels(baseUrl: String, token: String): ModelsResponse =
-        executeJson(baseUrl, "/api/models", "GET", token) {
+    suspend fun getModels(baseUrl: String, token: String, provider: String? = null): ModelsResponse {
+        val q = if (!provider.isNullOrBlank()) "?provider=${encSeg(provider)}" else ""
+        return executeJson(baseUrl, "/api/models$q", "GET", token) {
             json.decodeFromString<ModelsResponse>(it)
         }
+    }
 
-    suspend fun getUsage(baseUrl: String, token: String): UsageResponse =
-        executeJson(baseUrl, "/api/usage", "GET", token) {
+    suspend fun getUsage(baseUrl: String, token: String, provider: String? = null): UsageResponse {
+        val q = if (!provider.isNullOrBlank()) "?provider=${encSeg(provider)}" else ""
+        return executeJson(baseUrl, "/api/usage$q", "GET", token) {
             json.decodeFromString<UsageResponse>(it)
         }
+    }
 
     suspend fun getConversations(
         baseUrl: String,
         token: String,
         refresh: Boolean = false,
+        provider: String? = null,
     ): ConversationsResponse {
-        val q = if (refresh) "?refresh=1" else ""
+        val params = buildList {
+            if (refresh) add("refresh=1")
+            if (!provider.isNullOrBlank()) add("provider=${encSeg(provider)}")
+        }
+        val q = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
         return executeJson(baseUrl, "/api/conversations$q", "GET", token) {
             json.decodeFromString<ConversationsResponse>(it)
         }
@@ -325,13 +440,17 @@ class GravityApiClient(
         projectId: String,
         model: String? = null,
         mode: String? = null,
+        provider: String? = null,
+        reasoningEffort: String? = null,
     ): CreateSessionResponse =
         executeJson(
             baseUrl = baseUrl,
             path = "/api/sessions",
             method = "POST",
             token = token,
-            bodyJson = json.encodeToString(CreateSessionRequest(projectId, model, mode)),
+            bodyJson = json.encodeToString(
+                CreateSessionRequest(projectId, model, mode, provider, reasoningEffort)
+            ),
         ) { json.decodeFromString<CreateSessionResponse>(it) }
 
     suspend fun patchSession(
@@ -340,6 +459,7 @@ class GravityApiClient(
         sessionId: String,
         model: String? = null,
         mode: String? = null,
+        reasoningEffort: String? = null,
     ): SessionSummaryDto {
         val enc = encSeg(sessionId)
         return executeJson(
@@ -347,8 +467,26 @@ class GravityApiClient(
             path = "/api/sessions/$enc",
             method = "PATCH",
             token = token,
-            bodyJson = json.encodeToString(PatchSessionRequest(model, mode)),
+            bodyJson = json.encodeToString(PatchSessionRequest(model, mode, reasoningEffort)),
         ) { json.decodeFromString<SessionSummaryDto>(it) }
+    }
+
+    suspend fun handoffSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        targetProvider: String,
+        model: String? = null,
+        mode: String? = null,
+    ): HandoffSessionResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$enc/handoff",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(HandoffSessionRequest(targetProvider, model, mode)),
+        ) { json.decodeFromString<HandoffSessionResponse>(it) }
     }
 
     suspend fun getSessionHistory(

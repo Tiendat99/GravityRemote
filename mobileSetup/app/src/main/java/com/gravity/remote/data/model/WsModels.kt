@@ -174,11 +174,32 @@ sealed class WsEvent {
         override val eventId: Long = 0L,
         val gamingMode: Boolean = false,
         val gamingModeManual: Boolean = false,
+        val focusMode: Boolean? = null,
         val activeSessionsCount: Int = 0,
+    ) : WsEvent()
+
+    data class FocusModeChanged(
+        override val eventId: Long = 0L,
+        val enabled: Boolean = false,
+        val startedAt: String? = null,
+    ) : WsEvent()
+
+    data class HostUpdateStatus(
+        override val eventId: Long = 0L,
+        val status: String = "idle",
+        val targetVersion: String = "",
+        val message: String = "",
+        val error: String? = null,
     ) : WsEvent()
 
     data class PcConfigUpdated(
         override val eventId: Long = 0L,
+        val syncVersion: Long = 0L,
+    ) : WsEvent()
+
+    data class ProvidersUpdated(
+        override val eventId: Long = 0L,
+        val provider: String? = null,
         val syncVersion: Long = 0L,
     ) : WsEvent()
 
@@ -188,10 +209,12 @@ sealed class WsEvent {
         val conversationsV: Long = 0L,
         val sessionsV: Long = 0L,
         val configV: Long = 0L,
+        val providersV: Long = 0L,
         val projectsChanged: Boolean = false,
         val conversationsChanged: Boolean = false,
         val sessionsChanged: Boolean = false,
         val configChanged: Boolean = false,
+        val providersChanged: Boolean = false,
         val gamingMode: Boolean = false,
         val activeSessionsCount: Int = 0,
     ) : WsEvent()
@@ -475,10 +498,28 @@ object WsProtocol {
                 eventId = eventId,
                 gamingMode = obj["gaming_mode"]?.jsonPrimitive?.booleanOrNull == true,
                 gamingModeManual = obj["gaming_mode_manual"]?.jsonPrimitive?.booleanOrNull == true,
+                focusMode = obj["focus_mode"]?.jsonPrimitive?.booleanOrNull,
                 activeSessionsCount = obj["active_sessions_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+            )
+            "focus_mode_changed" -> WsEvent.FocusModeChanged(
+                eventId = eventId,
+                enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull == true,
+                startedAt = obj.str("started_at").takeIf { it.isNotBlank() },
+            )
+            "host_update_status" -> WsEvent.HostUpdateStatus(
+                eventId = eventId,
+                status = obj.str("status").ifBlank { "idle" },
+                targetVersion = obj.str("target_version"),
+                message = obj.str("message"),
+                error = obj.str("error").takeIf { it.isNotBlank() },
             )
             "pc_config_updated" -> WsEvent.PcConfigUpdated(
                 eventId = eventId,
+                syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "providers_updated" -> WsEvent.ProvidersUpdated(
+                eventId = eventId,
+                provider = obj.str("provider").takeIf { it.isNotBlank() },
                 syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
             )
             "sync_delta" -> {
@@ -489,10 +530,12 @@ object WsProtocol {
                     conversationsV = v?.get("conversations_v")?.jsonPrimitive?.longOrNull ?: 0L,
                     sessionsV = v?.get("sessions_v")?.jsonPrimitive?.longOrNull ?: 0L,
                     configV = v?.get("config_v")?.jsonPrimitive?.longOrNull ?: 0L,
+                    providersV = v?.get("providers_v")?.jsonPrimitive?.longOrNull ?: 0L,
                     projectsChanged = obj["projects_changed"]?.jsonPrimitive?.booleanOrNull == true,
                     conversationsChanged = obj["conversations_changed"]?.jsonPrimitive?.booleanOrNull == true,
                     sessionsChanged = obj["sessions_changed"]?.jsonPrimitive?.booleanOrNull == true,
                     configChanged = obj["config_changed"]?.jsonPrimitive?.booleanOrNull == true,
+                    providersChanged = obj["providers_changed"]?.jsonPrimitive?.booleanOrNull == true,
                     gamingMode = obj["gaming_mode"]?.jsonPrimitive?.booleanOrNull == true,
                     activeSessionsCount = obj["active_sessions_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
                 )

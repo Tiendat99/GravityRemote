@@ -4,7 +4,7 @@
 
 # Gravity Remote
 
-**Điều khiển và giám sát các phiên làm việc Antigravity trên PC Windows từ điện thoại Android qua Wi-Fi LAN hoặc Tailscale.**
+**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ điện thoại Android qua Wi-Fi LAN hoặc Tailscale.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
@@ -41,21 +41,21 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 <td width="50%" valign="top">
 
 ### Ứng dụng PC Windows (`pcSetup/`)
-- **Cài đặt & Chạy nền 1 chạm**: Bảng điều khiển WebView2 song ngữ (`VI` / `EN`) 3 trang (**Bắt đầu & Kết nối**, **Dự án**, **Cài đặt**) với Loading Spinner đồng nhất, Toast phản hồi, 3 bước hướng dẫn trực quan, System Tray và Windows Scheduled Task.
-- **Chạy nền Không Lag & Chế độ Chơi game Tự động**: Lấy IP/MAC bằng Win32 native (không gọi PowerShell định kỳ), đọc `.git/HEAD` trực tiếp, Windows Job Object diệt sạch tiến trình con, tự ngủ phiên ACP nhàn rỗi, khóa chạy đơn (Named Mutex) và tự kích hoạt **Chế độ Chơi game** khi chạy game DirectX toàn màn hình (`SHQueryUserNotificationState`) + nút bật/tắt trên Tray.
-- **Đồng bộ Tự động Tức thì & Cầu nối ACP (`agy acp --stdio`)**: Win32 FileSystem Watcher theo dõi `config.json`, lịch sử Antigravity và `.git/HEAD`, đẩy delta realtime qua `/ws/events` (`sync_hello`), stream terminal tác vụ dự án hỗ trợ ANSI & dừng `Ctrl+C` (`/ws/projects/{id}/tasks/stream`) và phục vụ ảnh `/api/media` an toàn.
-- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) Sáng/Tối tại `assets/web_ui/` hỗ trợ render Markdown/bảng an toàn, Drawer thu gọn/mở rộng kèm 3 bộ lọc, nút duyệt lệnh động và ghép đôi nhanh qua `?pin=`.
-- **Nâng cấp an toàn**: Khi chạy `Gravity Remote Setup.exe` bản mới hơn, trình cài đặt dừng gọn các listener đang chạy, giữ nguyên `config.json` & `tokens.json`, cập nhật tệp thực thi và khởi động lại agent.
+- **Đa CLI trên 1 Agent duy nhất (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Chạy song song cả 3 AI CLI trên cùng 1 `GravityRemoteAgent.exe`, tự động nhận diện qua Win32 Registry PATH, bảng điều khiển 3 thẻ Guided Install/Login, hot-plug không cần restart, đọc lịch sử 0-subprocess (SQLite `conversation_summaries.db` + JSONL) và **Bàn giao phiên (Session Handoff)** chéo CLI (`POST /api/sessions/{id}/handoff`).
+- **Focus Mode & Chế độ Chơi game Không Lag**: Bật **Focus Mode** từ Android hoặc System Tray để tắt màn hình PC ngay lập tức (tự sáng lại khi đụng phím/chuột), giữ PC thức hoàn toàn không ngủ (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), nâng độ ưu tiên xử lý prompt AI (`NORMAL_PRIORITY_CLASS`) và tạm dừng quét nền thừa. Hỗ trợ **Chế độ Chơi game** tự động (`SHQueryUserNotificationState`), Win32 native IP/MAC, `ProcessJobObject` và tự ngủ phiên nhàn rỗi.
+- **Đồng bộ Tức thì & Stream Realtime**: Win32 FileSystem Watcher (`config.json`, 3 kho lịch sử CLI, `.git/HEAD`), đồng bộ delta `/ws/events` (`sync_hello`), stream terminal tác vụ ANSI + dừng `Ctrl+C`, nút **Desktop Handoff** trên Tray và phục vụ ảnh `/api/media` an toàn.
+- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) Sáng/Tối tại `assets/web_ui/` hỗ trợ Markdown/bảng, Drawer thu gọn/mở rộng, nút duyệt lệnh động và ghép đôi nhanh qua `?pin=`.
+- **Tự cập nhật từ xa & tại chỗ an toàn**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc chạy `Gravity Remote Setup.exe` — tải HTTPS từ GitHub Releases, xác thực **SHA-256**, dừng gọn listener cũ, giữ nguyên `config.json` & `tokens.json`, thay binary ngầm và tự khởi chạy lại agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Ứng dụng Android (`mobileSetup/`)
-- **Tìm PC tức thì, Ghi nhớ Ngữ cảnh & Deep-Link**: Quét Wi-Fi `/24`, mDNS (`NsdHelper`), quét QR offline (CameraX + ZXing), chuyển mạng Tailscale tự động, Wake-on-LAN (`WoL`), khôi phục trọn vẹn PC/Project/Hội thoại/Model/Mode/Bản nháp sau Cold Start và bấm thông báo nhảy đúng máy & hội thoại.
-- **Nav Bar Thông minh & Quản lý Đa PC**: Quản lý nhiều máy tính, CRUD dự án qua `ProjectManagerSheet` (nhập từ Desktop, `git init`), và `HistoryDrawer` hỗ trợ **Thu gọn/Mở rộng theo Dự án** cùng 3 chế độ lọc (**Theo dự án**, **Đang chạy**, **Gần đây**).
-- **Bộ Render Chat Thế hệ mới (AST + LaTeX + Mermaid) & Điều khiển Turn**: Parser CommonMark/GFM AST (`org.jetbrains:markdown`) kèm Incremental Block Cache & Streaming Closure Buffer, bảng GFM đồng bộ cột 2-pass (cuộn ngang + bảng toàn màn hình thật + chép CSV/MD), danh sách lồng nhau nhiều cấp, **LaTeX toán học Native Compose** (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), thẻ **sơ đồ Mermaid Native** (`flowchart`, `sequence`, `state` + phóng to toàn màn hình), thẻ thu gọn HTML `<details>`, Callout GitHub có icon semantic, liên kết `https://` & `file:///` mở Code Viewer tự cuộn tới `#L` + highlight cú pháp, ảnh Coil 3 RAM/Disk cache + Lightbox Pro (double-tap zoom, Lưu & Chia sẻ), Camera full-res EXIF & chọn nhiều ảnh, Long-Press Action Sheet + Chọn văn bản, Tìm trong chat giữ ngữ cảnh (`1/N`), xếp hàng gửi prompt lúc AI đang chạy, thẻ lựa chọn & duyệt lệnh retry-safe, Quick Reply chips, Xuất `.md` và thống kê Turn.
-- **Git Thông minh & Terminal Tác vụ Stream**: Xem diff tô màu, thực hiện **Stage / Commit (gợi ý Commit Message) / Pull / Push / Chuyển nhánh Git**, và chạy tác vụ dự án với log ANSI thời gian thực + nút **Dừng (Ctrl+C)**.
-- **Bảo mật & Hệ sinh thái**: Tương phản chuẩn WCAG Sáng/Tối, mã hóa token **fail-closed** bằng Android Keystore (`AES-256-GCM`) + chặn sao lưu dữ liệu Android 12+, **Khóa ứng dụng bằng Sinh trắc học / Mã khóa**, và **Widget Màn hình chính Android** (trạng thái PC, lệnh chờ duyệt, % Quota, mở nhanh Workspace & Giọng nói).
+- **Sub-Account 2 Tầng (`PC -> CLI`) & Smart Startup**: Chuyển nhanh `PC -> Antigravity / Claude Code / Codex` (`AGY`/`CLD`/`CDX`) với Model, Mode, Reasoning Effort cô lập và bàn giao phiên chéo CLI. **Deterministic Smart Startup** (grace `1.5s`, ưu tiên #0 Deep-Link, tự chuyển mềm sang PC Online kèm Banner Quay lại/WoL & Anti-Surprise chip), quét Wi-Fi `/24`, mDNS, quét QR offline, Tailscale failover và Wake-on-LAN.
+- **Điều khiển Focus Mode & Cập nhật Host từ xa**: Bật/tắt **Focus Mode** cho PC, nút 1 chạm **Tắt màn hình PC**, và kiểm tra / kích hoạt **Cập nhật PC Host từ GitHub Releases** kèm tiến trình realtime & cảnh báo phiên AI đang chạy ngay trên `PcFleetScreen` và `WorkspaceScreen`.
+- **Nav Bar Thông minh & Quản lý Đa PC**: Quản lý nhiều máy tính, CRUD dự án qua `ProjectManagerSheet` (nhập hợp nhất 3 CLI từ Desktop, `git init`), và `HistoryDrawer` hỗ trợ chuyển Sub-Account, công tắc *"Tất cả CLI"*, **Thu gọn/Mở rộng theo Dự án** và 3 chế độ lọc.
+- **Bộ Render Chat Thế hệ mới (AST + LaTeX + Mermaid) & Điều khiển Turn**: Parser CommonMark/GFM AST (`org.jetbrains:markdown`) kèm Incremental Block Cache & Streaming Closure Buffer, bảng GFM 2-pass, danh sách lồng nhau, **LaTeX Native Compose**, **sơ đồ Mermaid Native**, HTML `<details>`, Callout GitHub, liên kết `file:///` mở Code Viewer highlight cú pháp, ảnh Coil 3 + Lightbox Pro, Camera full-res EXIF & chọn nhiều ảnh, Long-Press Action Sheet + Chọn văn bản, Tìm trong chat (`1/N`), xếp hàng prompt, thẻ lựa chọn & duyệt lệnh retry-safe, Quick Reply chips và Xuất `.md`.
+- **Git, Terminal Stream, Bảo mật & Hệ sinh thái**: Xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa Sinh trắc học**, và **Widget Màn hình chính Android**.
 
 </td>
 </tr>
@@ -113,7 +113,7 @@ flowchart LR
 Cả ứng dụng **PC** và **Android** kiểm tra phiên bản mới trực tiếp qua GitHub Releases API của [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Kiểm tra chủ động (Manual-Only Check)**: Ứng dụng **không tự động gọi API khi khởi động**. Việc kiểm tra chỉ chạy khi bạn chủ động bấm nút:
-  - **Trên PC**: Mở `Gravity Remote Setup.exe` → **Cài đặt → Cập nhật ứng dụng → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), hoặc chạy CLI `Gravity Remote Setup.exe --check-update`.
+  - **Trên PC**: Mở `Gravity Remote Setup.exe` → **Cài đặt → Cập nhật ứng dụng → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), chạy CLI `Gravity Remote Setup.exe --check-update`, hoặc bấm trực tiếp từ Android (**Máy tính → Cập nhật Host**).
   - **Trên Android**: Mở **Cài đặt → Cập nhật ứng dụng (GitHub Releases) → Kiểm tra cập nhật**.
 - **Xác thực toàn vẹn**:
   - Chỉ cho phép tải qua `HTTPS` từ GitHub Releases.

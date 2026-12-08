@@ -21,6 +21,10 @@ use gravity_remote_core::config::{
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
 use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
+use gravity_remote_core::providers::claude::list_local_claude_conversations;
+use gravity_remote_core::providers::codex::list_local_codex_conversations;
+use gravity_remote_core::providers::registry::probe_provider_sync;
+use gravity_remote_core::providers::ProviderId;
 use gravity_remote_core::startup;
 use gravity_remote_core::updater::{self, UpdateCheckResult};
 use gravity_remote_core::win::{run_hidden_powershell, spawn_hidden_detached};
@@ -152,6 +156,13 @@ fn push_full_state(
     let checks = session_state.checks.lock().unwrap().clone();
     let auto_upgrade_notice = session_state.auto_upgrade_notice.lock().unwrap().clone();
     let projects = discover_projects_with_config(cfg);
+    let providers: Vec<Value> = ProviderId::ALL
+        .iter()
+        .map(|id| {
+            let st = probe_provider_sync(*id, cfg, true, false);
+            serde_json::to_value(st).unwrap_or_else(|_| json!({}))
+        })
+        .collect();
 
     push_event(
         proxy,
@@ -164,6 +175,7 @@ fn push_full_state(
             "config": cfg,
             "readiness": readiness,
             "projects": projects,
+            "providers": providers,
             "checks": checks,
             "tests": tests,
             "qr_svg": qr_svg,
@@ -719,13 +731,17 @@ fn handle_ipc_message(
         "discover_desktop_projects" => {
             let cfg = load_or_default_config();
             let lang = Lang::from_code(&cfg.language);
-            let exe = agy::discover_agy_executable().unwrap_or_else(|| cfg.agy_executable.clone());
             let existing = discover_projects_with_config(&cfg);
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
-            let convs = rt.block_on(acp::list_all_acp_conversations(&exe)).unwrap_or_default();
+            let mut convs = acp::list_local_acp_conversations();
+            convs.extend(list_local_claude_conversations());
+            convs.extend(list_local_codex_conversations());
             let mut by_path: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
             for c in convs {
-                if c.app_data_dir != "antigravity" || c.cwd.trim().is_empty() {
+                if c.cwd.trim().is_empty()
+                    || (c.app_data_dir != "antigravity"
+                        && c.app_data_dir != "claude_code"
+                        && c.app_data_dir != "codex")
+                {
                     continue;
                 }
                 let norm = normalize_windows_path_str(&c.cwd);
@@ -757,8 +773,84 @@ fn handle_ipc_message(
                 "discover_desktop_projects",
                 "done",
                 &match lang {
-                    Lang::Vi => format!("Đã tìm thấy {} workspace từ Antigravity Desktop.", count),
-                    Lang::En => format!("Found {} workspaces from Antigravity Desktop.", count),
+                    Lang::Vi => format!("Đã tìm thấy {} workspace từ Antigravity / Claude / Codex.", count),
+                    Lang::En => format!("Found {} workspaces from Antigravity / Claude / Codex.", count),
+                },
+            );
+        }
+        "toggle_provider" => {
+            let mut cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let id_raw = val.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+            let enabled = val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            if let Some(pid) = ProviderId::from_str_loose(id_raw) {
+                cfg.providers.get_mut(pid).enabled = enabled;
+                let _ = save_config(&cfg);
+                push_full_state(proxy, &cfg, session_state, false);
+                push_action_status(
+                    proxy,
+                    "toggle_provider",
+                    "done",
+                    &format!(
+                        "{}: {}",
+                        pid.display_name(),
+                        if enabled {
+                            lang.tr("Đã bật", "Enabled")
+                        } else {
+                            lang.tr("Đã tắt", "Disabled")
+                        }
+                    ),
+                );
+            } else {
+                push_action_status(proxy, "toggle_provider", "error", "Unknown provider");
+            }
+        }
+        "refresh_providers" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(
+                proxy,
+                "refresh_providers",
+                "done",
+                lang.tr(
+                    "Đã xác minh lại Registry PATH & trạng thái 3 AI CLI.",
+                    "Verified Registry PATH & all 3 AI CLI engines.",
+                ),
+            );
+        }
+        "guided_cli_terminal" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let id_raw = val.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+            let mode = val.get("mode").and_then(|v| v.as_str()).unwrap_or("install");
+            let Some(pid) = ProviderId::from_str_loose(id_raw) else {
+                push_action_status(proxy, "guided_cli_terminal", "error", "Unknown provider");
+                return;
+            };
+            let cmd_str = match (pid, mode) {
+                (ProviderId::Antigravity, "login") => "agy acp --login",
+                (ProviderId::Antigravity, _) => "irm https://antigravity.google/install.ps1 | iex",
+                (ProviderId::ClaudeCode, "login") => "claude login",
+                (ProviderId::ClaudeCode, _) => "irm https://claude.ai/install.ps1 | iex",
+                (ProviderId::Codex, "login") => "codex login",
+                (ProviderId::Codex, _) => "npm install -g @openai/codex",
+            };
+            let title = format!("Gravity Remote · {} ({})", pid.display_name(), mode);
+            let ps_script = format!(
+                "$Host.UI.RawUI.WindowTitle = '{}'; Write-Host '=== {} ===' -ForegroundColor Cyan; Write-Host 'Command: {}' -ForegroundColor Yellow; {}; Write-Host ''; Write-Host 'Xong! Hay quay lai Gravity Remote Setup va bam Xac minh & Dong bo.' -ForegroundColor Green",
+                title, title, cmd_str, cmd_str
+            );
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", "start", "powershell.exe", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+                .spawn();
+            push_action_status(
+                proxy,
+                "guided_cli_terminal",
+                "done",
+                &match lang {
+                    Lang::Vi => format!("Đã mở cửa sổ Terminal hướng dẫn cho {}. Sau khi xong hãy bấm 'Xác minh & Đồng bộ'.", pid.display_name()),
+                    Lang::En => format!("Opened guided terminal for {}. Click 'Verify & Sync' once complete.", pid.display_name()),
                 },
             );
         }

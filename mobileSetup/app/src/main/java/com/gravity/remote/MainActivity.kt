@@ -228,6 +228,7 @@ class MainActivity : ComponentActivity() {
             coordinator.requestVoiceLaunch()
         }
         val pcId = intent?.getStringExtra(ApprovalNotifier.EXTRA_PC_ID)?.takeIf { it.isNotBlank() } ?: return
+        val providerId = intent.getStringExtra(ApprovalNotifier.EXTRA_PROVIDER_ID)?.takeIf { it.isNotBlank() }
         val sessionId = intent.getStringExtra(ApprovalNotifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
         val conversationId = intent.getStringExtra(ApprovalNotifier.EXTRA_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
         val projectId = intent.getStringExtra(ApprovalNotifier.EXTRA_PROJECT_ID)?.takeIf { it.isNotBlank() }
@@ -235,6 +236,7 @@ class MainActivity : ComponentActivity() {
             ?: "${pcId}:${sessionId ?: conversationId ?: ""}"
 
         intent.removeExtra(ApprovalNotifier.EXTRA_PC_ID)
+        intent.removeExtra(ApprovalNotifier.EXTRA_PROVIDER_ID)
         intent.removeExtra(ApprovalNotifier.EXTRA_SESSION_ID)
         intent.removeExtra(ApprovalNotifier.EXTRA_CONVERSATION_ID)
         intent.removeExtra(ApprovalNotifier.EXTRA_PROJECT_ID)
@@ -246,6 +248,7 @@ class MainActivity : ComponentActivity() {
                 sessionId = sessionId,
                 conversationId = conversationId ?: sessionId,
                 projectId = projectId,
+                providerId = providerId,
                 nonce = nonce,
             )
         )
@@ -267,6 +270,7 @@ private fun GravityMainShell(
     val activeSessionKey by coordinator.activeSessionKey.collectAsState()
     val activeConversationId by coordinator.activeConversationId.collectAsState()
     val activePcId by coordinator.activePcId.collectAsState()
+    val activeProviderId by coordinator.activeProviderId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val conversations by coordinator.conversations.collectAsState()
@@ -537,6 +541,10 @@ private fun GravityMainShell(
                     activePc = activePc,
                     pcStates = pcStates,
                     onSelectPc = { pcId -> coordinator.selectPc(pcId) },
+                    activeProviderId = activeProviderId,
+                    drawerScopeAllProviders = workspaceState.drawerScopeAllProviders,
+                    onSelectSubAccount = { pcId, provId -> coordinator.selectSubAccount(pcId, provId) },
+                    onToggleDrawerScopeAllProviders = { all -> coordinator.setDrawerScopeAllProviders(all) },
                     themePreference = settings.themePreference,
                     dirtyFilesCount = if (activeProject?.dirty == true) 1 else 0,
                     drawerViewMode = workspaceState.drawerViewMode,

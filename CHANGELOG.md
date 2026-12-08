@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-08
+
+### Added
+- **Sprint 13 — PC Multi-CLI Provider Abstraction, Auto-Detect & Zero-Spawn ACP History (`pcSetup/`)**:
+  - Added `crates/core/src/providers/{mod.rs, registry.rs, antigravity.rs}` defining `ProviderId` (`antigravity`, `claude_code`, `codex`), `ProviderCapabilities`, `ProviderStatus`, normalized `ProviderEvent`, `ProviderDriver`, and parallel singleflight `ProviderRegistry` with zero-cost auth detection and hot-plug refresh (`EC-43`, `EC-63`).
+  - Added zero-subprocess in-process SQLite reader (`acp::list_local_acp_conversations` via `rusqlite` bundled) for Antigravity's `conversation_summaries.db`, eliminating passive `agy acp --stdio` spawns on cache misses.
+  - Replaced PowerShell Registry PATH lookup in `win::read_process_path_from_registry()` with native Win32 Registry API (`RegOpenKeyExW` / `RegQueryValueExW`) + `read_fresh_windows_path_entries()`.
+  - Extended `BridgeConfig` (`default_provider`, `providers`, `max_live_sessions` alias, per-project `default_provider`), `SessionManager` (`provider`, `provider_session_id`, `reasoning_effort`, `providers_v`, `running_sessions_count`, `last_activity_at`), and backward-compatible HTTP/WS APIs (`GET /api/providers`, `POST /api/providers/{id}/refresh`, extended `/api/health`, `/api/models`, `/api/usage`, `/api/conversations`, `/api/sessions`, and `/ws/events` `providers_v` / `providers_updated`) (`EC-56`).
+  - Modularized PC Agent (`server/{mod,projects,providers,ws,media,tasks}.rs`, `session_manager/{mod,acp_loop,acp_codec}.rs`) and Android (`WorkspaceScreen.kt`, `WorkspaceComposer.kt`, `WorkspaceChatComponents.kt`, `CoordinatorModels.kt`, `TaskTerminalController.kt`), and archived v1.0–v1.5.1 plan history to `docs/PLAN_ARCHIVE_V1.md`.
+  - Expanded Rust workspace unit & integration tests from 33 to **38 passing tests** (`cargo clippy --workspace --all-targets -- -D warnings` clean).
+- **Sprint 14 — Claude Code & OpenAI Codex Drivers (PC End-to-End) (`pcSetup/`)**:
+  - Implemented `crates/core/src/providers/claude.rs` (`ClaudeCodeDriver`, `ClaudeProcess` bidirectional `stream-json` over stdio with `HIDDEN_BG_CREATION_FLAGS` + `ProcessJobObject`, inline `Edit`/`Write` diff extraction, `TodoWrite` plan mapping, `AskUserQuestion` choice prompts, `control_request` approval & `interrupt`/`set_model`/`set_permission_mode`, zero-subprocess `~/.claude/projects` JSONL reader with Unicode/space Windows `cwd` support, and `CLAUDE.md`/`.claude/commands`/`.mcp.json` capability discovery).
+  - Implemented `crates/core/src/providers/codex.rs` (`CodexDriver`, `CodexAppServerProcess` JSON-RPC 2.0 over stdio, automatic capability detection + graceful `codex exec --json` fallback for older CLI builds, `commandExecution`/`fileChange` approval + `accept-edits` auto-approve, `localImage` attachments, zero-subprocess `~/.codex/sessions` rollout reader, and `AGENTS.md`/`config.toml` capability discovery).
+  - Added `crates/agent/src/session_manager/provider_loops.rs` wiring live multi-provider session dispatch (`Antigravity`, `ClaudeCode`, `Codex`) into `SessionManager` with shared `ReplayBuffer`, JSONL persistence, LRU cap, 3s interrupt fallback, and lock-screen REST approval compatibility.
+  - Extended `watcher.rs` to monitor `~/.claude/projects` and `~/.codex/sessions` (zero-subprocess, Gaming Mode aware) and updated `/api/models`, `/api/usage`, `/api/desktop/projects`, and `/api/projects/{id}/capabilities?provider=...` per provider.
+  - Expanded Rust workspace tests from 38 to **47 passing tests** (Golden Fixture codecs + mock stdio E2E tests for Claude Code approval roundtrip and Codex `exec --json` fallback).
+- **Sprint 15 — PC Setup Guided CLI Dashboard, Session Handoff & Android Sub-Accounts + Smart Startup (`pcSetup/` & `mobileSetup/`)**:
+  - **PC (`pcSetup/`)**:
+    - Added `POST /api/sessions/{id}/handoff` and `SessionManager::create_handoff_session()` preserving the source session while starting a target-provider session preloaded with a bounded 6–8 KB transcript + `git status -sb` summary (`EC-57`).
+    - Added 3-card **AI CLI Engines** Guided Dashboard in `setup_ui/index.html` + `gui.rs` (`toggle_provider`, `refresh_providers`, `guided_cli_terminal` opening visible PowerShell with official Antigravity/Claude/Codex install & login commands, plus merged zero-subprocess 3-CLI project discovery) (`EC-62`).
+    - Extended `diagnostics.rs` (`PreflightSummary.providers`) and `tray.rs` (per-engine active session breakdown + **Desktop Handoff** menu item opening Terminal in the most recent active project `cwd`).
+  - **Android (`mobileSetup/`)**:
+    - Added `AiProvider` (`ANTIGRAVITY` / `CLAUDE_CODE` / `CODEX`), `CliAccountKey`, WCAG AA provider badge colors (`Theme.kt`), backward-compatible `WorkspaceSessionState` + API/WS DTOs (`ApiModels.kt`, `WsModels.kt`, `GravityApiClient.kt`) (`EC-56`).
+    - Added `SmartStartupResolver.kt` (1.5s grace window, Priority #0 deep-link override, soft auto-switch without mutating `lastActivePcId`, and Anti-Surprise late-online return chip) integrated into `MultiPcCoordinator.kt` and `WorkspaceScreen.kt` (`EC-51`, `EC-52`, `EC-58..EC-61`).
+    - Added 2-tier CLI Sub-Account switcher + *"All CLIs"* toggle in `HistoryDrawer.kt`, provider context ribbon & Smart Startup banner in `WorkspaceScreen.kt`, provider-scoped models + `reasoningEffort` selector + Handoff actions in `SessionControlSheet.kt`, and `EXTRA_PROVIDER_ID` notification deep-linking in `ApprovalNotifier.kt` / `MainActivity.kt`.
+  - **Verification**: Expanded automated test suites to **48/48 Rust tests** (`cargo clippy --workspace --all-targets -- -D warnings` 0 warnings) and **64/64 Android unit tests** (`Sprint15MultiProviderSmartStartupTest.kt` + existing suites with JDK 21).
+- **Remote Host Self-Update & Focus Mode (`pcSetup/` & `mobileSetup/`)**:
+  - **Focus Mode (Headless Prompt-Dedicated Host)**:
+    - Added thread-affine `FocusPowerGuard` in `pcSetup/crates/core/src/win.rs` (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` without `ES_DISPLAY_REQUIRED`, plus non-blocking `SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)` so host displays turn off immediately and wake natively on keyboard/mouse input while keeping the PC awake).
+    - Promoted Agent & child AI CLI process priority to `NORMAL_PRIORITY_CLASS` during Focus Mode, suppressed Gaming Mode throttling, extended idle session TTL to ≥ 30 minutes, paused passive disk/git/health polling in `watcher.rs` & `server/mod.rs`, and added a **Focus Mode** toggle to `tray.rs`.
+    - Added authenticated endpoints `GET/POST /api/focus-mode` and `POST /api/focus-mode/display-off` in `pcSetup/crates/agent/src/server/host_control.rs`, `focus_mode` fields/capabilities in `/api/health`, and realtime WS event `focus_mode_changed`.
+  - **Client-Triggered Remote Host Self-Update**:
+    - Added `GET /api/host/update` and `POST /api/host/update/apply` in `pcSetup/crates/agent/src/server/host_control.rs` backed by `updater.rs` (HTTPS-only GitHub Releases `Tiendat99/GravityRemote/releases/latest`, PE + SHA-256 verification, single-flight lock, `409 requires_force` guard when AI sessions are running, headless `--auto-update --wait-pid` relaunch without popping GUI windows, and realtime WS `host_update_status` progress).
+  - **Android UI & Coordinator**:
+    - Extended `ApiModels.kt`, `WsModels.kt`, `CoordinatorModels.kt`, `GravityApiClient.kt`, and `MultiPcCoordinator.kt` with `setFocusMode`, `turnOffHostDisplay`, `checkHostUpdate`, `applyHostUpdate`, and automatic post-update `/api/health` reconnect polling.
+    - Added quick **Focus Mode**, **Display Off**, and **Update Host (GitHub)** controls + `HostUpdateDialog` in `PcFleetScreen.kt`, and a Focus Mode action button + live Focus Mode / Host Update ribbons in `WorkspaceScreen.kt`.
+  - **Verification**: Expanded automated suites to **51/51 Rust tests** (`cargo clippy --workspace --all-targets -- -D warnings` 0 warnings) and **67/67 Android unit tests** (`HostControlAndFocusModeTest.kt` + existing suites with JDK 21).
+
 ## [1.5.1] - 2026-12-07
 
 ### Fixed

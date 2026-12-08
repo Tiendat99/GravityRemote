@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.RulePreset
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.ui.i18n.GravityStrings
@@ -54,6 +55,12 @@ fun SessionControlSheet(
     onDismiss: () -> Unit,
     onOpenProjectManager: (() -> Unit)? = null,
     isUpdatingConfig: Boolean = false,
+    activeProviderId: String = AiProvider.ANTIGRAVITY.id,
+    selectedEffort: String? = null,
+    onSelectEffort: ((String) -> Unit)? = null,
+    hasActiveSession: Boolean = false,
+    isHandingOff: Boolean = false,
+    onHandoffToProvider: ((AiProvider) -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -153,10 +160,13 @@ fun SessionControlSheet(
                 }
             }
 
-            if (activePc != null && activePc.models.isNotEmpty()) {
+            val scopedModels = activePc?.let { pc ->
+                pc.modelsByProvider[activeProviderId]?.takeIf { it.isNotEmpty() } ?: pc.models
+            }.orEmpty()
+            if (activePc != null && scopedModels.isNotEmpty()) {
                 SectionLabel(strings.modelSection)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    activePc.models.forEach { m ->
+                    scopedModels.forEach { m ->
                         val selected = m.id == selectedModelId
                         Row(
                             modifier = Modifier
@@ -240,6 +250,52 @@ fun SessionControlSheet(
                                 contentDescription = null,
                                 tint = palette.onAccentContainer,
                                 modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val activeProv = AiProvider.fromId(activeProviderId)
+            if (activeProv != AiProvider.ANTIGRAVITY && onSelectEffort != null) {
+                SectionLabel(if (strings.isVietnamese) "Mức suy luận (Reasoning Effort)" else "Reasoning Effort")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("low", "medium", "high").forEach { eff ->
+                        ChoicePill(
+                            label = eff.replaceFirstChar { it.uppercase() },
+                            selected = selectedEffort.equals(eff, ignoreCase = true),
+                            onClick = { onSelectEffort(eff) },
+                        )
+                    }
+                }
+            }
+
+            if (hasActiveSession && onHandoffToProvider != null && activePc != null) {
+                val otherProviders = activePc.providers
+                    .filter { it.enabled && it.installed && !it.id.equals(activeProviderId, ignoreCase = true) }
+                    .map { AiProvider.fromId(it.id) }
+                if (otherProviders.isNotEmpty()) {
+                    SectionLabel(
+                        if (strings.isVietnamese) "Bàn giao phiên sang CLI khác (Handoff)"
+                        else "Handoff Session to Another CLI"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        otherProviders.forEach { targetProv ->
+                            ChoicePill(
+                                label = if (isHandingOff) "..." else "${targetProv.shortBadge} · ${targetProv.displayName}",
+                                selected = false,
+                                onClick = {
+                                    if (!isHandingOff) {
+                                        onHandoffToProvider(targetProv)
+                                        onDismiss()
+                                    }
+                                },
                             )
                         }
                     }

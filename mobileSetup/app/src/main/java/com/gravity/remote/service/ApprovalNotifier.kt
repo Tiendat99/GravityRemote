@@ -26,6 +26,7 @@ object ApprovalNotifier {
     const val MONITOR_NOTIFICATION_ID = 1001
 
     const val EXTRA_PC_ID = "extra_pc_id"
+    const val EXTRA_PROVIDER_ID = "extra_provider_id"
     const val EXTRA_SESSION_ID = "extra_session_id"
     const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
     const val EXTRA_PROJECT_ID = "extra_project_id"
@@ -196,6 +197,7 @@ object ApprovalNotifier {
         conversationId: String = sessionId,
         projectId: String = "",
         title: String = "",
+        providerId: String = "antigravity",
     ) {
         ensureChannels(context, strings)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -205,6 +207,7 @@ object ApprovalNotifier {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (pcId.isNotBlank()) putExtra(EXTRA_PC_ID, pcId)
+            if (providerId.isNotBlank()) putExtra(EXTRA_PROVIDER_ID, providerId)
             if (sessionId.isNotBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
             if (conversationId.isNotBlank()) putExtra(EXTRA_CONVERSATION_ID, conversationId)
             if (projectId.isNotBlank()) putExtra(EXTRA_PROJECT_ID, projectId)

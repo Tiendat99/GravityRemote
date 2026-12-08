@@ -4,7 +4,7 @@
 
 # Gravity Remote
 
-**Control and monitor your Windows Antigravity sessions from Android over LAN Wi-Fi or Tailscale.**
+**Control and monitor your Windows AI coding sessions (Antigravity, Claude Code & OpenAI Codex) from Android over LAN Wi-Fi or Tailscale.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
@@ -41,21 +41,21 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 <td width="50%" valign="top">
 
 ### Windows PC Host (`pcSetup/`)
-- **One-Click Setup & Tray Agent**: Bilingual (`VI` / `EN`) 3-page WebView2 dashboard (**Start & Connect**, **Projects**, **Settings**) with unified loading spinners, toast feedback, 3-step onboarding wizard, system tray controls, and Windows Scheduled Task.
-- **Zero-Lag Background & Auto Gaming Mode**: Win32 native IP/MAC discovery (zero periodic PowerShell), direct `.git/HEAD` reads, Windows Job Object process-tree cleanup, idle ACP session reaper, single-instance guard, and automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`) + Tray toggle.
-- **Real-Time Auto-Sync & ACP Bridge (`agy acp --stdio`)**: Event-driven Win32 FileSystem Watcher (`config.json`, Antigravity history, `.git/HEAD`), versioned `/ws/events` delta sync (`sync_hello`), streaming ANSI project task terminal (`/ws/projects/{id}/tasks/stream` with `Ctrl+C` stop), and secure `/api/media` serving.
-- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface (`assets/web_ui/`) with safe Markdown/table rendering, expandable project drawer filters, dynamic approval buttons, and `?pin=` quick pairing.
-- **Safe Auto-Upgrade**: Launching a newer `Gravity Remote Setup.exe` gracefully stops running listeners, preserves `config.json` & `tokens.json`, updates binaries, and restarts the agent.
+- **Multi-CLI Single Agent (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Run all 3 AI CLIs concurrently through a single `GravityRemoteAgent.exe` with native Win32 Registry PATH auto-detection, Guided Install/Login 3-card dashboard, hot-plug refresh, zero-subprocess local history readers (SQLite `conversation_summaries.db` + JSONL), and cross-provider **Session Handoff** (`POST /api/sessions/{id}/handoff`).
+- **Focus Mode & Zero-Lag Gaming Mode**: Toggle **Focus Mode** from Mobile or System Tray to turn off the host display immediately (wakes natively on keyboard/mouse), keep the PC awake (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), boost AI prompt priority (`NORMAL_PRIORITY_CLASS`), and pause passive background scans. Includes automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`), Win32 native IP/MAC discovery, `ProcessJobObject` tree cleanup, and idle session reaping.
+- **Real-Time Auto-Sync & Streaming**: Event-driven Win32 FileSystem Watcher (`config.json`, 3 CLI history stores, `.git/HEAD`), versioned `/ws/events` delta sync (`sync_hello`), streaming ANSI project task terminal (`/ws/projects/{id}/tasks/stream` with `Ctrl+C` stop), Tray **Desktop Handoff**, and secure `/api/media` serving.
+- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface (`assets/web_ui/`) with Markdown/table rendering, expandable project drawer filters, dynamic approval buttons, and `?pin=` quick pairing.
+- **Remote & Local Safe Auto-Upgrade**: Trigger PC Host updates directly from Android (**PC Fleet → Update Host**) or locally via `Gravity Remote Setup.exe` — downloads HTTPS GitHub Releases, verifies **SHA-256**, stops running listeners, preserves `config.json` & `tokens.json`, swaps binaries headless, and automatically restarts the agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Android Client (`mobileSetup/`)
-- **Instant Discovery, State Restore & Deep-Links**: Automatic `/24` LAN subnet sweep, mDNS (`NsdHelper`), offline CameraX + ZXing QR scanner, Tailscale failover, Wake-on-LAN (`WoL`), full Cold-Start workspace state restore (PC/Project/Chat/Model/Mode/Drafts), and accurate notification deep-links.
-- **Smart Unified Drawer & Multi-PC Fleet**: Manage multiple PCs, CRUD projects via `ProjectManagerSheet` (Desktop import, `git init`), and navigate via `HistoryDrawer` with animated **Project Expand/Collapse** and 3 instant filter modes (**By Project**, **Running Only**, **Recent**).
-- **Rich Chat Engine (AST + LaTeX + Mermaid) & Turn Controls**: CommonMark/GFM AST parser (`org.jetbrains:markdown`) with Incremental Block Cache & Streaming Closure Buffer, 2-pass column-synced GFM tables (horizontal scroll + fullscreen rendered table + CSV/MD copy), multi-level nested lists, Native Compose **LaTeX math** (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), Native **Mermaid diagram cards** (`flowchart`, `sequence`, `state` + fullscreen pinch-to-zoom), collapsible HTML `<details>`, GitHub callouts with semantic icons, clickable `https://` & `file:///` links (opening auto-scrolling syntax-highlighted Code Viewer), Coil 3 RAM/Disk-cached images + Lightbox Pro (double-tap zoom, Save & Share), full-res EXIF Camera & multi-photo picker, Long-Press Action Sheet + Select Text, context-preserving `1/N` In-Chat Search, Queue/Steer prompts while running, interactive choice & retry-safe dynamic approval cards, Quick Reply chips, Export `.md`, and turn timing stats.
-- **Git, Branch Switcher & Streaming Task Terminal**: Inspect colorized Git diffs, run **Stage / Commit (with AI commit suggestion) / Pull / Push / Switch Branch**, and run project tasks with live ANSI log streaming + `Ctrl+C` stop.
-- **Security & Ecosystem**: WCAG Light/Dark contrast, fail-closed Android Keystore (`AES-256-GCM`) token encryption + Android 12+ backup exclusion rules, **Biometric / Device Lock**, and an **Android Home Screen Widget** (PC status, pending approvals, quota %, 1-tap Workspace & Voice Prompt).
+- **2-Tier Sub-Accounts (`PC -> CLI`) & Smart Startup**: Switch seamlessly between `PC -> Antigravity / Claude Code / Codex` (`AGY`/`CLD`/`CDX`) with isolated models, modes, reasoning effort, and session handoff. **Deterministic Smart Startup** (`1.5s` grace window, Priority #0 deep-links, soft auto-switch to online PC with Undo/WoL banner, and Anti-Surprise return chip) plus `/24` LAN scan, mDNS, offline QR scanner, Tailscale failover, and Wake-on-LAN.
+- **Host Focus Mode & Remote Host Updater**: Toggle PC **Focus Mode** (turn off host monitor & keep PC awake for prompts), trigger 1-tap **Display Off**, and remotely check/apply **GitHub Releases Host Updates** with live progress & active-session safety confirmation directly from `PcFleetScreen` and `WorkspaceScreen`.
+- **Smart Unified Drawer & Multi-PC Fleet**: Manage multiple PCs, CRUD projects via `ProjectManagerSheet` (merged 3-CLI Desktop import, `git init`), and navigate via `HistoryDrawer` with Sub-Account switching, *"All CLIs"* filter, animated **Project Expand/Collapse**, and 3 filter modes (**By Project**, **Running Only**, **Recent**).
+- **Rich Chat Engine (AST + LaTeX + Mermaid) & Turn Controls**: CommonMark/GFM AST parser (`org.jetbrains:markdown`) with Incremental Block Cache & Streaming Closure Buffer, 2-pass column-synced GFM tables (horizontal scroll + fullscreen rendered table + CSV/MD copy), multi-level nested lists, Native Compose **LaTeX math**, Native **Mermaid diagram cards**, collapsible HTML `<details>`, GitHub callouts, clickable `file:///` Code Viewer, Coil 3 cached images + Lightbox Pro, full-res EXIF Camera & multi-photo picker, Long-Press Action Sheet + Select Text, `1/N` In-Chat Search, Queue/Steer prompts, interactive choice & retry-safe dynamic approval cards, Quick Reply chips, and Export `.md`.
+- **Git, Task Terminal, Security & Ecosystem**: Colorized Git diffs + **Stage / Commit (AI suggestion) / Pull / Push / Switch Branch**, streaming ANSI Task Terminal + `Ctrl+C`, fail-closed Android Keystore (`AES-256-GCM`) token vault, **Biometric / Device Lock**, and **Android Home Screen Widget**.
 
 </td>
 </tr>
@@ -113,7 +113,7 @@ flowchart LR
 Both **PC** and **Android** apps check for updates directly via the GitHub Releases API of [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Manual-Only Check**: No background update API calls on startup. Updates are checked only when you trigger them:
-  - **PC**: Open `Gravity Remote Setup.exe` → **Settings → App Updates → Check for Updates**, use the System Tray menu (**Check for Updates...**), or run `Gravity Remote Setup.exe --check-update`.
+  - **PC**: Open `Gravity Remote Setup.exe` → **Settings → App Updates → Check for Updates**, use the System Tray menu (**Check for Updates...**), run `Gravity Remote Setup.exe --check-update`, or trigger directly from Android (**PC Fleet → Update Host**).
   - **Android**: Open **Setup → App Updates (GitHub Releases) → Check for Updates**.
 - **Integrity Verification**:
   - Enforces `HTTPS` downloads strictly from GitHub Releases.

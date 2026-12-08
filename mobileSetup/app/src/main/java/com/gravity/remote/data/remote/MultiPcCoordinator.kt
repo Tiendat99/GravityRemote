@@ -4,6 +4,7 @@ import android.content.Context
 import com.gravity.remote.data.local.AppPreferencesRepository
 import com.gravity.remote.data.local.ConversationCacheRepository
 import com.gravity.remote.data.model.AgentMode
+import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.ChatItem
@@ -16,6 +17,8 @@ import com.gravity.remote.data.model.DiscoveredPc
 import com.gravity.remote.data.model.DrawerViewMode
 import com.gravity.remote.data.model.FileTreeEntryDto
 import com.gravity.remote.data.model.GitBranchesResponse
+import com.gravity.remote.data.model.HostUpdateApplyResponse
+import com.gravity.remote.data.model.HostUpdateInfoResponse
 import com.gravity.remote.data.model.ModelInfoDto
 import com.gravity.remote.data.model.PairedDeviceDto
 import com.gravity.remote.data.model.PatchProjectRequest
@@ -64,107 +67,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-
-data class SessionKey(
-    val pcId: String,
-    val sessionId: String,
-)
-
-data class DeepLinkTarget(
-    val pcId: String,
-    val sessionId: String? = null,
-    val conversationId: String? = null,
-    val projectId: String? = null,
-    val nonce: String = UUID.randomUUID().toString(),
-)
-
-data class TaskTerminalState(
-    val taskId: String,
-    val taskLabel: String,
-    val command: String = "",
-    val output: String = "",
-    val isRunning: Boolean = false,
-    val exitCode: Int? = null,
-    val success: Boolean = false,
-    val cancelled: Boolean = false,
-    val durationMs: Long = 0L,
-    val error: String? = null,
-)
-
-private data class PcSyncVersions(
-    val projectsV: Long = 0L,
-    val conversationsV: Long = 0L,
-    val sessionsV: Long = 0L,
-    val configV: Long = 0L,
-)
-
-data class PcRuntimeState(
-    val profile: PcProfile,
-    val isOnline: Boolean = false,
-    val latencyMs: Long = -1L,
-    val activeUrl: String = profile.activeBaseUrl,
-    val agyVersion: String = profile.lastAgyVersion,
-    val gamingMode: Boolean = false,
-    val projects: List<ProjectDto> = emptyList(),
-    val models: List<ModelInfoDto> = emptyList(),
-    val defaultModel: String = "",
-    val usage: UsageResponse? = null,
-    val sessions: List<SessionSummaryDto> = emptyList(),
-    val devices: List<PairedDeviceDto> = emptyList(),
-    val tokenExpired: Boolean = false,
-    val isLoading: Boolean = false,
-    val lastError: String? = null,
-)
-
-data class SessionLiveState(
-    val key: SessionKey,
-    val pcName: String,
-    val projectId: String,
-    val projectName: String,
-    val title: String = "",
-    val model: String,
-    val mode: String,
-    val wsState: WsConnectionState = WsConnectionState.DISCONNECTED,
-    val isRunning: Boolean = false,
-    val isHistoryLoading: Boolean = false,
-    val isSendingApproval: Boolean = false,
-    val chatItems: List<ChatItem> = emptyList(),
-    val planSteps: List<PlanStepItem> = emptyList(),
-    val pendingApproval: WsEvent.ApprovalRequired? = null,
-    val activeToolCallId: String? = null,
-    val contextUsed: Long? = null,
-    val contextSize: Long? = null,
-)
-
-private data class PendingOutgoingPrompt(
-    val finalPrompt: String,
-    val images: List<PromptImageAttachment>,
-    val clientMsgId: String,
-)
-
-private class DeltaBuffer {
-    val lock = Any()
-    val thought = StringBuilder()
-    val text = StringBuilder()
-    var flushJob: Job? = null
-}
 
 class MultiPcCoordinator(
     private val appContext: Context,
@@ -205,6 +112,16 @@ class MultiPcCoordinator(
 
     private val _activePcId = MutableStateFlow<String?>(null)
     val activePcId: StateFlow<String?> = _activePcId.asStateFlow()
+
+    private val _activeProviderId = MutableStateFlow(AiProvider.ANTIGRAVITY.id)
+    val activeProviderId: StateFlow<String> = _activeProviderId.asStateFlow()
+
+    private val _smartStartupNotice = MutableStateFlow<SmartStartupNotice?>(null)
+    val smartStartupNotice: StateFlow<SmartStartupNotice?> = _smartStartupNotice.asStateFlow()
+
+    private var smartStartupResolved = false
+    private var softAutoSwitchedFromPcId: String? = null
+    private var softAutoSwitchedFromPcName: String? = null
 
     private val _activeProjectId = MutableStateFlow<String?>(null)
     val activeProjectId: StateFlow<String?> = _activeProjectId.asStateFlow()
@@ -256,10 +173,13 @@ class MultiPcCoordinator(
         _pendingVoiceLaunchNonce.value = null
     }
 
-    private val _taskTerminalState = MutableStateFlow<TaskTerminalState?>(null)
-    val taskTerminalState: StateFlow<TaskTerminalState?> = _taskTerminalState.asStateFlow()
-    private var activeTaskStreamWs: WebSocket? = null
-    private val taskJson = Json { ignoreUnknownKeys = true }
+    private val taskTerminalController = TaskTerminalController(
+        apiClient = apiClient,
+        scope = scope,
+        genericErrorLabel = { strings().genericError },
+        fallbackRestRunner = { pcId, projectId, taskId -> runProjectTask(pcId, projectId, taskId) },
+    )
+    val taskTerminalState: StateFlow<TaskTerminalState?> = taskTerminalController.state
 
     private val wsClients = ConcurrentHashMap<SessionKey, WsSessionClient>()
     private val wsJobs = ConcurrentHashMap<SessionKey, Job>()
@@ -328,10 +248,13 @@ class MultiPcCoordinator(
                     val savedPcId = wsState.lastActivePcId?.takeIf { id -> profiles.any { it.id == id } }
                         ?: legacyActivePcId?.takeIf { id -> profiles.any { it.id == id } }
                         ?: profiles.firstOrNull()?.id
+                    val savedProviderId = AiProvider.fromId(wsState.lastActiveProviderId).id
+                    _activeProviderId.value = savedProviderId
 
                     if (deepLinkPending == null && savedPcId != null) {
                         _activePcId.value = savedPcId
-                        val savedProj = wsState.lastProjectByPc[savedPcId]
+                        val savedProj = wsState.lastProjectBySubAccount["$savedPcId:$savedProviderId"]
+                            ?: wsState.lastProjectByPc[savedPcId]
                             ?: profiles.firstOrNull { it.id == savedPcId }?.preferredProjectId
                         if (!savedProj.isNullOrBlank()) {
                             _activeProjectId.value = savedProj
@@ -447,9 +370,132 @@ class MultiPcCoordinator(
         conversationId: String? = _activeConversationId.value,
         model: String? = null,
         mode: String? = null,
-    ) = workspaceStateStore.persistScope(pcId, projectId, conversationId, model, mode)
+        providerId: String? = _activeProviderId.value,
+        effort: String? = null,
+    ) = workspaceStateStore.persistScope(pcId, projectId, conversationId, model, mode, providerId, effort)
 
     fun setDrawerViewMode(mode: DrawerViewMode) = workspaceStateStore.setDrawerViewMode(mode)
+
+    fun setDrawerScopeAllProviders(all: Boolean) = workspaceStateStore.setDrawerScopeAllProviders(all)
+
+    fun setAutoSwitchToOnlinePcOnStart(enabled: Boolean) =
+        workspaceStateStore.setAutoSwitchToOnlinePcOnStart(enabled)
+
+    fun dismissSmartStartupNotice() {
+        _smartStartupNotice.value = null
+    }
+
+    fun returnToPreviousStartupPc() {
+        val prevId = softAutoSwitchedFromPcId ?: _smartStartupNotice.value?.previousPcId ?: return
+        softAutoSwitchedFromPcId = null
+        softAutoSwitchedFromPcName = null
+        _smartStartupNotice.value = null
+        selectPc(prevId)
+    }
+
+    fun selectSubAccount(pcId: String, providerId: String) {
+        val normProv = AiProvider.fromId(providerId).id
+        softAutoSwitchedFromPcId = null
+        _smartStartupNotice.value = null
+        val pcChanged = _activePcId.value != pcId
+        _activePcId.value = pcId
+        _activeProviderId.value = normProv
+        val pc = _pcStates.value[pcId]
+        val savedProj = _workspaceState.value.lastProjectBySubAccount["$pcId:$normProv"]
+            ?: _workspaceState.value.lastProjectByPc[pcId]
+        val resolvedProj = savedProj?.takeIf { pid -> pc?.projects?.any { it.id == pid } == true }
+            ?: resolveDefaultProjectIdForPc(pcId, pc)
+        _activeProjectId.value = resolvedProj
+        if (pcChanged) {
+            restoreScopeSessionOrClear(pcId, resolvedProj)
+        } else {
+            val activeSess = _activeSessionKey.value?.let { _sessionStates.value[it] }
+            if (activeSess != null && !activeSess.provider.equals(normProv, ignoreCase = true)) {
+                _activeSessionKey.value = null
+                _activeConversationId.value = null
+            }
+        }
+        persistCurrentWorkspaceScope(pcId, resolvedProj, _activeConversationId.value, providerId = normProv)
+        if (resolvedProj != null) {
+            refreshProjectContext(pcId, resolvedProj, force = true)
+        }
+    }
+
+    fun refreshProviders(pcId: String, refresh: Boolean = true) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            if (!profile.hasValidToken) return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.getProviders(base, profile.accessToken, refresh) }
+                .onSuccess { resp ->
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(
+                            providers = resp.providers,
+                            defaultProvider = resp.default_provider,
+                        ))
+                    }
+                }
+        }
+    }
+
+    suspend fun handoffActiveSession(
+        targetProvider: AiProvider,
+        model: String? = null,
+        mode: String? = null,
+    ): Result<SessionKey> {
+        val activeKey = _activeSessionKey.value
+            ?: return Result.failure(IllegalStateException("No active session to hand off"))
+        val pcId = activeKey.pcId
+        val pcState = _pcStates.value[pcId]
+            ?: return Result.failure(IllegalStateException(strings().errPcNotFound))
+        val profile = pcState.profile
+        val base = resolveReachableBaseUrl(profile)
+        val busyKey = "handoff:${activeKey.sessionId}"
+        setBusyAction(busyKey, true)
+        return try {
+            runCatching {
+                val res = apiClient.handoffSession(
+                    baseUrl = base,
+                    token = profile.accessToken,
+                    sessionId = activeKey.sessionId,
+                    targetProvider = targetProvider.id,
+                    model = model,
+                    mode = mode,
+                )
+                val summary = SessionSummaryDto(
+                    id = res.session_id,
+                    project_id = res.project_id,
+                    project_name = res.project_name.ifBlank { res.project_id },
+                    model = res.model,
+                    mode = res.mode,
+                    status = res.status.ifBlank { "idle" },
+                    title = res.title.ifBlank { "Handoff" },
+                    provider = res.provider,
+                )
+                val newKey = SessionKey(pcId, res.session_id)
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(sessions = listOf(summary) + cur.sessions.filterNot { it.id == summary.id }))
+                }
+                _activeProviderId.value = res.provider
+                _activeSessionKey.value = newKey
+                _activeConversationId.value = res.session_id
+                persistCurrentWorkspaceScope(
+                    pcId = pcId,
+                    projectId = res.project_id,
+                    conversationId = res.session_id,
+                    model = res.model,
+                    mode = res.mode,
+                    providerId = res.provider,
+                )
+                ensureSessionSocketConnected(pcId, summary)
+                newKey
+            }
+        } finally {
+            setBusyAction(busyKey, false)
+        }
+    }
 
     fun toggleProjectCollapsed(pcId: String, projectId: String) =
         workspaceStateStore.toggleProjectCollapsed(pcId, projectId)
@@ -500,6 +546,10 @@ class MultiPcCoordinator(
     private fun executeDeepLinkNavigation(target: DeepLinkTarget) {
         restoredInitialConversation = true
         _activePcId.value = target.pcId
+        val targetProv = target.providerId?.takeIf { it.isNotBlank() }?.let { AiProvider.fromId(it).id }
+        if (targetProv != null) {
+            _activeProviderId.value = targetProv
+        }
         if (!target.projectId.isNullOrBlank()) {
             _activeProjectId.value = target.projectId
         }
@@ -511,6 +561,7 @@ class MultiPcCoordinator(
             pcId = target.pcId,
             projectId = target.projectId ?: _activeProjectId.value,
             conversationId = targetConvId,
+            providerId = targetProv ?: _activeProviderId.value,
         )
 
         if (targetConvId.isNullOrBlank()) return
@@ -544,6 +595,7 @@ class MultiPcCoordinator(
                     pcName = pcName,
                     projectId = projId,
                     projectName = pcState?.projects?.firstOrNull { it.id == projId }?.name ?: projId,
+                    provider = targetProv ?: _activeProviderId.value,
                     model = pcState?.defaultModel.orEmpty(),
                     mode = pcState?.profile?.preferredMode ?: AgentMode.DEFAULT.cliValue,
                     isHistoryLoading = true,
@@ -570,16 +622,19 @@ class MultiPcCoordinator(
                 runCatching { apiClient.openConversation(base, livePc.profile.accessToken, targetConvId) }
                     .onSuccess { opened ->
                         val realKey = SessionKey(target.pcId, opened.session_id)
+                        val openedProvider = opened.provider.ifBlank { targetProv ?: _activeProviderId.value }
                         val summary = SessionSummaryDto(
                             id = opened.session_id,
                             project_id = opened.project_id,
                             project_name = opened.project_name,
+                            provider = openedProvider,
                             model = opened.model,
                             mode = opened.mode,
                             status = opened.status,
                             title = opened.title,
                             acp_session_id = opened.acp_session_id,
                         )
+                        _activeProviderId.value = AiProvider.fromId(openedProvider).id
                         _activeProjectId.value = summary.project_id
                         _activeSessionKey.value = realKey
                         _activeConversationId.value = summary.id
@@ -591,6 +646,7 @@ class MultiPcCoordinator(
                                 projectId = summary.project_id,
                                 projectName = summary.project_name.ifBlank { summary.project_id },
                                 title = summary.title,
+                                provider = summary.provider,
                                 model = summary.model,
                                 mode = summary.mode,
                                 isRunning = summary.status == "running",
@@ -600,7 +656,7 @@ class MultiPcCoordinator(
                             ))
                         }
                         lastSessionByScope["${target.pcId}:${summary.project_id}"] = realKey
-                        persistCurrentWorkspaceScope(target.pcId, summary.project_id, summary.id, summary.model, summary.mode)
+                        persistCurrentWorkspaceScope(target.pcId, summary.project_id, summary.id, summary.model, summary.mode, providerId = summary.provider)
                         ensureSessionSocketConnected(target.pcId, summary)
                         refreshProjectContext(target.pcId, summary.project_id)
                     }
@@ -728,11 +784,13 @@ class MultiPcCoordinator(
                 var agyVer = p.lastAgyVersion
                 var mac: String? = p.macAddress
                 var gamingMode = false
+                var healthResp: com.gravity.remote.data.model.HealthResponse? = null
                 for (url in candidates) {
                     val res = runCatching { apiClient.health(url, 1500L) }.getOrNull()
                     if (res != null) {
                         connectedUrl = url
                         latency = res.second
+                        healthResp = res.first
                         agyVer = res.first.agy_version
                         gamingMode = res.first.gaming_mode
                         mac = res.first.mac_addresses.firstOrNull() ?: mac
@@ -751,10 +809,35 @@ class MultiPcCoordinator(
                             isOnline = true,
                             latencyMs = latency,
                             activeUrl = connectedUrl,
+                            agentVersion = healthResp?.agent_version?.ifBlank { cur.agentVersion } ?: cur.agentVersion,
                             agyVersion = agyVer,
                             gamingMode = gamingMode,
+                            focusMode = healthResp?.focus_mode ?: cur.focusMode,
+                            focusStartedAt = healthResp?.focus_started_at,
+                            hostUpdateStatus = healthResp?.host_update_status?.ifBlank { cur.hostUpdateStatus } ?: cur.hostUpdateStatus,
+                            providers = healthResp?.providers?.takeIf { it.isNotEmpty() } ?: cur.providers,
+                            defaultProvider = healthResp?.default_provider ?: cur.defaultProvider,
+                            runningSessionsCount = healthResp?.running_sessions_count ?: cur.runningSessionsCount,
+                            lastActivityAt = healthResp?.last_activity_at ?: cur.lastActivityAt,
                             lastError = null,
                         ))
+                    }
+                    // Anti-Surprise Rule (EC-61): if preferred PC wakes up later after soft auto-switch,
+                    // do NOT yank screen back; show gentle return chip instead.
+                    if (SmartStartupResolver.shouldOfferLateOnlineChip(
+                            softSwitchedFromPcId = softAutoSwitchedFromPcId,
+                            activePcId = _activePcId.value,
+                            newlyOnlinePcId = p.id,
+                        )
+                    ) {
+                        val curPc = _activePcId.value?.let { _pcStates.value[it]?.profile }
+                        _smartStartupNotice.value = SmartStartupNotice(
+                            kind = "preferred_online",
+                            previousPcId = p.id,
+                            previousPcName = p.displayName,
+                            currentPcId = curPc?.id.orEmpty(),
+                            currentPcName = curPc?.displayName.orEmpty(),
+                        )
                     }
                     if (updatedProf.hasValidToken) {
                         refreshPcWorkspace(p.id, autoConnectSessions = false)
@@ -765,6 +848,69 @@ class MultiPcCoordinator(
                         val cur = map[p.id] ?: return@update map
                         map + (p.id to cur.copy(isOnline = false))
                     }
+                }
+            }
+        }
+        // Smart Startup Grace Window (1.5s, EC-58..EC-60)
+        if (!smartStartupResolved && _pcStates.value.size > 1) {
+            scope.launch {
+                delay(SmartStartupResolver.GRACE_WINDOW_MS)
+                if (smartStartupResolved) return@launch
+                smartStartupResolved = true
+                val ws = _workspaceState.value
+                val candidates = _pcStates.value.values.map { st ->
+                    val availProvs = st.providers
+                        .filter { it.enabled && it.installed }
+                        .map { it.id }
+                        .ifEmpty { listOf(st.defaultProvider) }
+                    val hasPending = _pendingApprovals.value.any { it.pcId == st.profile.id }
+                    StartupPcCandidate(
+                        pcId = st.profile.id,
+                        pcName = st.profile.displayName,
+                        isOnline = st.isOnline,
+                        hasPendingApproval = hasPending,
+                        runningSessionsCount = st.runningSessionsCount,
+                        lastInteractionAtMs = ws.lastInteractionAtByPc[st.profile.id] ?: st.profile.lastSeenAtMs,
+                        lastServerActivityMs = parseConversationEpochMs(st.lastActivityAt.orEmpty()),
+                        availableProviders = availProvs,
+                    )
+                }
+                when (
+                    val decision = SmartStartupResolver.resolve(
+                        preferredPcId = ws.lastActivePcId ?: _activePcId.value,
+                        preferredProviderId = ws.lastActiveProviderId,
+                        candidates = candidates,
+                        autoSwitchEnabled = ws.autoSwitchToOnlinePcOnStart,
+                        hasPendingDeepLink = queuedDeepLink != null || _pendingNavigationEvent.value != null,
+                        lastInteractionBySubAccount = ws.lastInteractionAtBySubAccount,
+                    )
+                ) {
+                    is SmartStartupDecision.SoftAutoSwitch -> {
+                        // Soft switch WITHOUT overwriting preferredLastPcId in DataStore!
+                        softAutoSwitchedFromPcId = decision.previousPcId
+                        softAutoSwitchedFromPcName = decision.previousPcName
+                        _activePcId.value = decision.targetPcId
+                        _activeProviderId.value = decision.targetProviderId
+                        val targetPc = _pcStates.value[decision.targetPcId]
+                        val targetProj = ws.lastProjectBySubAccount["${decision.targetPcId}:${decision.targetProviderId}"]
+                            ?: ws.lastProjectByPc[decision.targetPcId]
+                            ?: resolveDefaultProjectIdForPc(decision.targetPcId, targetPc)
+                        _activeProjectId.value = targetProj
+                        restoreScopeSessionOrClear(decision.targetPcId, targetProj)
+                        _smartStartupNotice.value = SmartStartupNotice(
+                            kind = "auto_switched",
+                            previousPcId = decision.previousPcId,
+                            previousPcName = decision.previousPcName,
+                            currentPcId = decision.targetPcId,
+                            currentPcName = decision.targetPcName,
+                        )
+                    }
+                    is SmartStartupDecision.KeepPreferred -> {
+                        if (decision.isOnline) {
+                            _activeProviderId.value = decision.providerId
+                        }
+                    }
+                    SmartStartupDecision.DeferredToDeepLink -> Unit
                 }
             }
         }
@@ -1131,10 +1277,12 @@ class MultiPcCoordinator(
     }
 
     fun openConversation(conv: ConversationRecord) {
+        val convProv = AiProvider.fromId(conv.provider).id
         _activePcId.value = conv.pcId
+        _activeProviderId.value = convProv
         _activeProjectId.value = conv.projectId
         _activeConversationId.value = conv.id
-        persistCurrentWorkspaceScope(conv.pcId, conv.projectId, conv.id, conv.model, conv.mode)
+        persistCurrentWorkspaceScope(conv.pcId, conv.projectId, conv.id, conv.model, conv.mode, providerId = convProv)
 
         val busyKey = "open_conv:${conv.id}"
         scope.launch {
@@ -1154,7 +1302,8 @@ class MultiPcCoordinator(
                         projectId = conv.projectId,
                         projectName = conv.projectName,
                         title = conv.title,
-                        model = conv.model.ifBlank { pcState?.defaultModel.orEmpty() },
+                        provider = convProv,
+                        model = conv.model.ifBlank { pcState?.defaultModelByProvider?.get(convProv) ?: pcState?.defaultModel.orEmpty() },
                         mode = conv.mode,
                         isHistoryLoading = pcState?.isOnline == true,
                         chatItems = cachedItems,
@@ -1174,16 +1323,19 @@ class MultiPcCoordinator(
                 runCatching { apiClient.openConversation(base, pcState.profile.accessToken, conv.id) }
                     .onSuccess { opened ->
                         val realKey = SessionKey(conv.pcId, opened.session_id)
+                        val openedProv = opened.provider.ifBlank { convProv }
                         val summary = SessionSummaryDto(
                             id = opened.session_id,
                             project_id = opened.project_id,
                             project_name = opened.project_name.ifBlank { conv.projectName },
+                            provider = openedProv,
                             model = opened.model.ifBlank { conv.model },
                             mode = opened.mode.ifBlank { conv.mode },
                             status = opened.status,
                             title = opened.title.ifBlank { conv.title },
                             acp_session_id = opened.acp_session_id,
                         )
+                        _activeProviderId.value = AiProvider.fromId(openedProv).id
                         _sessionStates.update { map ->
                             val prev = map[realKey] ?: map[tentativeKey]
                             map + (realKey to SessionLiveState(
@@ -1192,6 +1344,7 @@ class MultiPcCoordinator(
                                 projectId = summary.project_id,
                                 projectName = summary.project_name,
                                 title = summary.title,
+                                provider = summary.provider,
                                 model = summary.model,
                                 mode = summary.mode,
                                 isRunning = summary.status == "running",
@@ -1203,7 +1356,7 @@ class MultiPcCoordinator(
                         }
                         _activeSessionKey.value = realKey
                         lastSessionByScope["${conv.pcId}:${summary.project_id}"] = realKey
-                        persistCurrentWorkspaceScope(conv.pcId, summary.project_id, summary.id, summary.model, summary.mode)
+                        persistCurrentWorkspaceScope(conv.pcId, summary.project_id, summary.id, summary.model, summary.mode, providerId = summary.provider)
                         ensureSessionSocketConnected(conv.pcId, summary)
                         refreshProjectContext(conv.pcId, summary.project_id)
                     }
@@ -1267,6 +1420,7 @@ class MultiPcCoordinator(
                 cwd = dto.cwd,
                 model = dto.model,
                 mode = dto.mode,
+                provider = dto.provider.ifBlank { AiProvider.ANTIGRAVITY.id },
                 status = dto.status,
                 source = dto.source,
                 appDataDir = dto.app_data_dir,
@@ -1298,6 +1452,7 @@ class MultiPcCoordinator(
                 val projects = projectsResp.projects
                 val modelsResp = apiClient.getModels(baseUrl, profile.accessToken)
                 val sessions = apiClient.getSessions(baseUrl, profile.accessToken).sessions
+                val providersResp = runCatching { apiClient.getProviders(baseUrl, profile.accessToken, false) }.getOrNull()
                 // Sprint 5: Do NOT fetch /api/usage eagerly here; Quota screen loads it lazily!
                 val convsResp = runCatching { apiClient.getConversations(baseUrl, profile.accessToken, false) }.getOrNull()
 
@@ -1310,6 +1465,10 @@ class MultiPcCoordinator(
                         projects = projects,
                         models = modelsResp.models,
                         defaultModel = modelsResp.default_model,
+                        modelsByProvider = modelsResp.models_by_provider.ifEmpty { cur.modelsByProvider },
+                        defaultModelByProvider = modelsResp.default_model_by_provider.ifEmpty { cur.defaultModelByProvider },
+                        providers = providersResp?.providers?.takeIf { it.isNotEmpty() } ?: cur.providers,
+                        defaultProvider = providersResp?.default_provider ?: cur.defaultProvider,
                         sessions = sessions,
                         tokenExpired = false,
                         isLoading = false,
@@ -1388,7 +1547,8 @@ class MultiPcCoordinator(
                         }
                 }
                 launch {
-                    runCatching { apiClient.getProjectCapabilities(base, profile.accessToken, projectId) }
+                    val activeProv = _activeProviderId.value
+                    runCatching { apiClient.getProjectCapabilities(base, profile.accessToken, projectId, activeProv) }
                         .onSuccess { caps ->
                             _projectCapabilities.update { it + (cacheKey to caps) }
                             projectContextFetchedAt[cacheKey] = System.currentTimeMillis()
@@ -1708,143 +1868,12 @@ class MultiPcCoordinator(
             return
         }
         val base = resolveReachableBaseUrl(profile)
-        stopProjectTaskStream()
-        _taskTerminalState.value = TaskTerminalState(
-            taskId = task.id,
-            taskLabel = task.label,
-            command = task.command,
-            output = "",
-            isRunning = true,
-        )
-
-        val receivedAnyFrame = AtomicBoolean(false)
-        val ws = apiClient.openTaskStreamWebSocket(
-            baseUrl = base,
-            projectId = projectId,
-            listener = object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val authFrame = buildJsonObject {
-                        put("type", "auth")
-                        put("token", profile.accessToken)
-                    }.toString()
-                    val startFrame = buildJsonObject {
-                        put("type", "start")
-                        put("task_id", task.id)
-                    }.toString()
-                    webSocket.send(authFrame)
-                    webSocket.send(startFrame)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    receivedAnyFrame.set(true)
-                    val obj = runCatching { taskJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
-                    when (obj["type"]?.jsonPrimitive?.contentOrNull) {
-                        "started" -> {
-                            val cmd = obj["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            _taskTerminalState.update { cur ->
-                                cur?.copy(command = cmd.ifBlank { cur.command }, isRunning = true)
-                            }
-                        }
-                        "chunk" -> {
-                            val data = obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (data.isNotEmpty()) {
-                                _taskTerminalState.update { cur ->
-                                    if (cur == null) return@update null
-                                    val combined = cur.output + data
-                                    val trimmed = if (combined.length > 40_000) combined.takeLast(40_000) else combined
-                                    cur.copy(output = trimmed)
-                                }
-                            }
-                        }
-                        "done" -> {
-                            val exitCode = obj["exit_code"]?.jsonPrimitive?.intOrNull ?: -1
-                            val success = obj["success"]?.jsonPrimitive?.booleanOrNull ?: (exitCode == 0)
-                            val cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull ?: false
-                            val durationMs = obj["duration_ms"]?.jsonPrimitive?.longOrNull ?: 0L
-                            _taskTerminalState.update { cur ->
-                                cur?.copy(
-                                    isRunning = false,
-                                    exitCode = exitCode,
-                                    success = success,
-                                    cancelled = cancelled,
-                                    durationMs = durationMs,
-                                )
-                            }
-                            if (activeTaskStreamWs === webSocket) activeTaskStreamWs = null
-                            webSocket.close(1000, "done")
-                        }
-                        "error" -> {
-                            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: strings().genericError
-                            _taskTerminalState.update { cur ->
-                                cur?.copy(isRunning = false, success = false, error = msg)
-                            }
-                            if (activeTaskStreamWs === webSocket) activeTaskStreamWs = null
-                            webSocket.close(1000, "error")
-                        }
-                    }
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (activeTaskStreamWs === webSocket) activeTaskStreamWs = null
-                    if (!receivedAnyFrame.get()) {
-                        // Graceful fallback to synchronous REST endpoint on older PC agents
-                        scope.launch {
-                            runProjectTask(pcId, projectId, task.id)
-                                .onSuccess { res ->
-                                    _taskTerminalState.value = TaskTerminalState(
-                                        taskId = res.task_id,
-                                        taskLabel = task.label,
-                                        command = task.command,
-                                        output = res.output,
-                                        isRunning = false,
-                                        exitCode = res.exit_code,
-                                        success = res.success,
-                                        cancelled = false,
-                                        durationMs = res.duration_ms,
-                                    )
-                                }
-                                .onFailure { err ->
-                                    _taskTerminalState.update { cur ->
-                                        cur?.copy(isRunning = false, error = err.message ?: t.message)
-                                    }
-                                }
-                        }
-                    } else {
-                        _taskTerminalState.update { cur ->
-                            if (cur != null && cur.isRunning) {
-                                cur.copy(isRunning = false, error = t.message ?: "Stream disconnected")
-                            } else cur
-                        }
-                    }
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (activeTaskStreamWs === webSocket) activeTaskStreamWs = null
-                    _taskTerminalState.update { cur ->
-                        if (cur != null && cur.isRunning) cur.copy(isRunning = false) else cur
-                    }
-                }
-            },
-        )
-        activeTaskStreamWs = ws
+        taskTerminalController.start(pcId, base, profile.accessToken, projectId, task)
     }
 
-    fun stopProjectTaskStream() {
-        val ws = activeTaskStreamWs
-        if (ws != null) {
-            runCatching { ws.send("""{"type":"stop"}""") }
-            _taskTerminalState.update { cur ->
-                cur?.copy(cancelled = true)
-            }
-        }
-    }
+    fun stopProjectTaskStream() = taskTerminalController.stop()
 
-    fun clearTaskTerminal() {
-        stopProjectTaskStream()
-        activeTaskStreamWs?.close(1000, "clear")
-        activeTaskStreamWs = null
-        _taskTerminalState.value = null
-    }
+    fun clearTaskTerminal() = taskTerminalController.clear()
 
     fun setPcGamingMode(pcId: String, enabled: Boolean) {
         scope.launch {
@@ -1888,6 +1917,7 @@ class MultiPcCoordinator(
         pcId: String,
         model: String?,
         mode: AgentMode?,
+        reasoningEffort: String? = null,
     ) {
         val profile = _pcStates.value[pcId]?.profile ?: return
         val projId = _activeProjectId.value
@@ -1897,6 +1927,7 @@ class MultiPcCoordinator(
             conversationId = _activeConversationId.value,
             model = model,
             mode = mode?.cliValue,
+            effort = reasoningEffort,
         )
         prefs.upsertProfile(
             profile.copy(
@@ -1910,13 +1941,14 @@ class MultiPcCoordinator(
         try {
             val base = resolveReachableBaseUrl(profile)
             runCatching {
-                apiClient.patchSession(base, profile.accessToken, activeKey.sessionId, model, mode?.cliValue)
+                apiClient.patchSession(base, profile.accessToken, activeKey.sessionId, model, mode?.cliValue, reasoningEffort)
             }.onSuccess { updated ->
                 _sessionStates.update { map ->
                     val cur = map[activeKey] ?: return@update map
                     map + (activeKey to cur.copy(
                         model = updated.model.ifBlank { cur.model },
                         mode = updated.mode.ifBlank { cur.mode },
+                        reasoningEffort = updated.reasoning_effort ?: reasoningEffort ?: cur.reasoningEffort,
                     ))
                 }
             }.onFailure { err ->
@@ -1932,13 +1964,24 @@ class MultiPcCoordinator(
         projectId: String,
         model: String?,
         mode: String?,
+        provider: String? = _activeProviderId.value,
+        reasoningEffort: String? = null,
     ): Result<SessionKey> {
         val pcState = _pcStates.value[pcId]
             ?: return Result.failure(IllegalStateException(strings().errPcNotFound))
         val profile = pcState.profile
         val base = resolveReachableBaseUrl(profile)
+        val chosenProvider = AiProvider.fromId(provider).id
         return runCatching {
-            val created = apiClient.createSession(base, profile.accessToken, projectId, model, mode)
+            val created = apiClient.createSession(
+                baseUrl = base,
+                token = profile.accessToken,
+                projectId = projectId,
+                model = model,
+                mode = mode,
+                provider = chosenProvider,
+                reasoningEffort = reasoningEffort,
+            )
             val projName = pcState.projects.firstOrNull { it.id == projectId }?.name ?: projectId
             val summary = SessionSummaryDto(
                 id = created.session_id,
@@ -1948,6 +1991,8 @@ class MultiPcCoordinator(
                 mode = created.mode,
                 status = created.status.ifBlank { "idle" },
                 title = created.title.ifBlank { strings().defaultConvTitle },
+                provider = created.provider,
+                reasoning_effort = created.reasoning_effort,
             )
             prefs.upsertProfile(
                 profile.copy(
@@ -1962,11 +2007,20 @@ class MultiPcCoordinator(
                 map + (pcId to cur.copy(sessions = listOf(summary) + cur.sessions.filterNot { it.id == summary.id }))
             }
             _activePcId.value = pcId
+            _activeProviderId.value = created.provider
             _activeProjectId.value = projectId
             _activeSessionKey.value = key
             _activeConversationId.value = created.session_id
             lastSessionByScope["$pcId:$projectId"] = key
-            persistCurrentWorkspaceScope(pcId, projectId, created.session_id, created.model, created.mode)
+            persistCurrentWorkspaceScope(
+                pcId = pcId,
+                projectId = projectId,
+                conversationId = created.session_id,
+                model = created.model,
+                mode = created.mode,
+                providerId = created.provider,
+                effort = created.reasoning_effort,
+            )
             ensureSessionSocketConnected(pcId, summary)
             key
         }.onFailure {
@@ -2208,11 +2262,40 @@ class MultiPcCoordinator(
             is WsEvent.PcStatusUpdated -> {
                 _pcStates.update { map ->
                     val cur = map[pcId] ?: return@update map
-                    map + (pcId to cur.copy(gamingMode = ev.gamingMode))
+                    map + (pcId to cur.copy(
+                        gamingMode = ev.gamingMode,
+                        focusMode = ev.focusMode ?: cur.focusMode,
+                    ))
+                }
+            }
+            is WsEvent.FocusModeChanged -> {
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(
+                        focusMode = ev.enabled,
+                        focusStartedAt = ev.startedAt,
+                        gamingMode = if (ev.enabled) false else cur.gamingMode,
+                    ))
+                }
+            }
+            is WsEvent.HostUpdateStatus -> {
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(
+                        hostUpdateStatus = ev.status,
+                        hostUpdateMessage = ev.error ?: ev.message.takeIf { it.isNotBlank() },
+                    ))
                 }
             }
             is WsEvent.PcConfigUpdated -> {
                 refreshProjects(pcId)
+            }
+            is WsEvent.ProvidersUpdated -> {
+                pcSyncVersions.compute(pcId) { _, cur ->
+                    (cur ?: PcSyncVersions()).copy(providersV = maxOf(cur?.providersV ?: 0L, ev.syncVersion))
+                }
+                refreshProviders(pcId, refresh = false)
+                refreshModels(pcId)
             }
             is WsEvent.SyncDelta -> {
                 pcSyncVersions[pcId] = PcSyncVersions(
@@ -2220,6 +2303,7 @@ class MultiPcCoordinator(
                     conversationsV = ev.conversationsV,
                     sessionsV = ev.sessionsV,
                     configV = ev.configV,
+                    providersV = ev.providersV,
                 )
                 _pcStates.update { map ->
                     val cur = map[pcId] ?: return@update map
@@ -2227,6 +2311,7 @@ class MultiPcCoordinator(
                 }
                 if (ev.projectsChanged || ev.configChanged) refreshProjects(pcId)
                 if (ev.conversationsChanged || ev.sessionsChanged) refreshConversations(pcId, force = false)
+                if (ev.providersChanged) refreshProviders(pcId, refresh = false)
             }
             else -> Unit
         }
@@ -2318,8 +2403,10 @@ class MultiPcCoordinator(
                 projectId = summary.project_id,
                 projectName = summary.project_name.ifBlank { summary.project_id },
                 title = summary.title,
+                provider = summary.provider.ifBlank { AiProvider.ANTIGRAVITY.id },
                 model = summary.model,
                 mode = summary.mode,
+                reasoningEffort = summary.reasoning_effort,
                 isRunning = summary.status == "running",
                 pendingApproval = initialPending,
                 contextUsed = summary.context_used,
@@ -2719,10 +2806,209 @@ class MultiPcCoordinator(
             is WsEvent.SessionClosed,
             is WsEvent.ProjectGitUpdated,
             is WsEvent.PcStatusUpdated,
+            is WsEvent.FocusModeChanged,
+            is WsEvent.HostUpdateStatus,
             is WsEvent.PcConfigUpdated,
+            is WsEvent.ProvidersUpdated,
             is WsEvent.SyncDelta,
             is WsEvent.Pong,
             is WsEvent.PcEventEnvelope -> Unit
+        }
+    }
+
+    fun setFocusMode(pcId: String, enabled: Boolean, turnOffDisplay: Boolean = true) {
+        scope.launch {
+            val st = _pcStates.value[pcId] ?: return@launch
+            val profile = st.profile
+            val base = resolveReachableBaseUrl(profile)
+            if (base.isBlank() || !profile.hasValidToken) return@launch
+            val busyKey = "focus:$pcId"
+            setBusyAction(busyKey, true)
+            try {
+                val resp = apiClient.setFocusMode(base, profile.accessToken, enabled, turnOffDisplay)
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(
+                        focusMode = resp.focus_mode,
+                        focusStartedAt = resp.started_at,
+                        gamingMode = resp.gaming_mode,
+                    ))
+                }
+                _toastMessage.value = if (resp.focus_mode) {
+                    if (strings().isVietnamese) {
+                        "Đã bật Focus Mode — Màn hình PC tắt, giữ chạy ngầm xử lý prompt"
+                    } else {
+                        "Focus Mode enabled — Host display off, PC awake for prompts"
+                    }
+                } else {
+                    if (strings().isVietnamese) "Đã tắt Focus Mode trên PC" else "Focus Mode disabled on PC"
+                }
+            } catch (e: ApiException.Unauthorized) {
+                markTokenExpired(pcId, e.message)
+            } catch (e: Exception) {
+                _toastMessage.value = e.message
+            } finally {
+                setBusyAction(busyKey, false)
+            }
+        }
+    }
+
+    fun turnOffHostDisplay(pcId: String) {
+        scope.launch {
+            val st = _pcStates.value[pcId] ?: return@launch
+            val profile = st.profile
+            val base = resolveReachableBaseUrl(profile)
+            if (base.isBlank() || !profile.hasValidToken) return@launch
+            runCatching { apiClient.turnOffHostDisplay(base, profile.accessToken) }
+                .onSuccess {
+                    _toastMessage.value = if (strings().isVietnamese) {
+                        "Đã gửi lệnh tắt màn hình PC"
+                    } else {
+                        "Sent display-off signal to PC"
+                    }
+                }
+                .onFailure { err ->
+                    if (err is ApiException.Unauthorized) markTokenExpired(pcId, err.message)
+                    else _toastMessage.value = err.message
+                }
+        }
+    }
+
+    suspend fun checkHostUpdate(pcId: String, refresh: Boolean = true): Result<HostUpdateInfoResponse> {
+        val st = _pcStates.value[pcId]
+            ?: return Result.failure(IllegalStateException("PC not found"))
+        val profile = st.profile
+        val base = resolveReachableBaseUrl(profile)
+        if (base.isBlank() || !profile.hasValidToken) {
+            return Result.failure(
+                IllegalStateException(
+                    if (strings().isVietnamese) "PC chưa được ghép đôi." else "PC is not paired."
+                )
+            )
+        }
+        val busyKey = "host_update_check:$pcId"
+        setBusyAction(busyKey, true)
+        return try {
+            val info = apiClient.checkHostUpdate(base, profile.accessToken, refresh)
+            _pcStates.update { map ->
+                val cur = map[pcId] ?: return@update map
+                map + (pcId to cur.copy(
+                    agentVersion = info.current_version.ifBlank { cur.agentVersion },
+                    hostUpdateInfo = info,
+                    hostUpdateStatus = info.state,
+                    hostUpdateMessage = info.error ?: info.message.takeIf { it.isNotBlank() },
+                ))
+            }
+            Result.success(info)
+        } catch (e: ApiException.Unauthorized) {
+            markTokenExpired(pcId, e.message)
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            setBusyAction(busyKey, false)
+        }
+    }
+
+    suspend fun applyHostUpdate(pcId: String, force: Boolean = false): Result<HostUpdateApplyResponse> {
+        val st = _pcStates.value[pcId]
+            ?: return Result.failure(IllegalStateException("PC not found"))
+        val profile = st.profile
+        val base = resolveReachableBaseUrl(profile)
+        if (base.isBlank() || !profile.hasValidToken) {
+            return Result.failure(
+                IllegalStateException(
+                    if (strings().isVietnamese) "PC chưa được ghép đôi." else "PC is not paired."
+                )
+            )
+        }
+        val oldVersion = st.agentVersion.ifBlank { st.hostUpdateInfo?.current_version.orEmpty() }
+        val busyKey = "host_update_apply:$pcId"
+        setBusyAction(busyKey, true)
+        return try {
+            val resp = apiClient.applyHostUpdate(base, profile.accessToken, force)
+            if (resp.requires_force) {
+                return Result.success(resp)
+            }
+            _pcStates.update { map ->
+                val cur = map[pcId] ?: return@update map
+                map + (pcId to cur.copy(
+                    hostUpdateStatus = resp.status.ifBlank { "downloading" },
+                    hostUpdateMessage = resp.message.takeIf { it.isNotBlank() } ?: resp.error,
+                ))
+            }
+            if (resp.status == "downloading" || resp.status == "installing" || resp.status == "restarting") {
+                watchHostRestartAfterUpdate(pcId, base, oldVersion, resp.target_version)
+            }
+            Result.success(resp)
+        } catch (e: ApiException.Unauthorized) {
+            markTokenExpired(pcId, e.message)
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            setBusyAction(busyKey, false)
+        }
+    }
+
+    private fun watchHostRestartAfterUpdate(
+        pcId: String,
+        baseUrl: String,
+        oldVersion: String,
+        targetVersion: String,
+    ) {
+        scope.launch {
+            var sawOffline = false
+            // Poll up to ~60s (30 iterations x 2s) waiting for download + installer restart
+            for (attempt in 1..30) {
+                delay(2_000L)
+                val curStatus = _pcStates.value[pcId]?.hostUpdateStatus
+                if (curStatus == "error") return@launch
+                val probe = runCatching { apiClient.health(baseUrl, 1_500L) }.getOrNull()
+                if (probe == null) {
+                    sawOffline = true
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(
+                            isOnline = false,
+                            hostUpdateStatus = "restarting",
+                            hostUpdateMessage = if (strings().isVietnamese) {
+                                "PC Agent đang khởi động lại lên v$targetVersion..."
+                            } else {
+                                "PC Agent restarting into v$targetVersion..."
+                            },
+                        ))
+                    }
+                    continue
+                }
+                val newVer = probe.first.agent_version
+                val versionChanged = newVer.isNotBlank() && oldVersion.isNotBlank() && newVer != oldVersion
+                if (versionChanged || (sawOffline && attempt >= 3)) {
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(
+                            isOnline = true,
+                            latencyMs = probe.second,
+                            agentVersion = newVer.ifBlank { targetVersion },
+                            agyVersion = probe.first.agy_version,
+                            focusMode = probe.first.focus_mode,
+                            gamingMode = probe.first.gaming_mode,
+                            hostUpdateStatus = "idle",
+                            hostUpdateInfo = null,
+                            hostUpdateMessage = null,
+                        ))
+                    }
+                    refreshPcWorkspace(pcId, autoConnectSessions = false)
+                    reconnectSocketsForPc(pcId, baseUrl)
+                    val verLabel = newVer.ifBlank { targetVersion }
+                    _toastMessage.value = if (strings().isVietnamese) {
+                        "Đã cập nhật PC Host lên v$verLabel thành công!"
+                    } else {
+                        "PC Host updated to v$verLabel!"
+                    }
+                    return@launch
+                }
+            }
         }
     }
 

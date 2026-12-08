@@ -4,6 +4,7 @@ pub mod config;
 pub mod diagnostics;
 pub mod i18n;
 pub mod network;
+pub mod providers;
 pub mod startup;
 pub mod system_check;
 pub mod updater;

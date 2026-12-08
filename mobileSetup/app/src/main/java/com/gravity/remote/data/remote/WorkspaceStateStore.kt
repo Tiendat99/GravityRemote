@@ -25,36 +25,80 @@ class WorkspaceStateStore(
         conversationId: String?,
         model: String? = null,
         mode: String? = null,
+        providerId: String? = null,
+        effort: String? = null,
     ) {
+        val now = System.currentTimeMillis()
         scope.launch {
             prefs.updateWorkspaceState { cur ->
+                val effProvider = providerId?.takeIf { it.isNotBlank() } ?: cur.lastActiveProviderId
                 val nextProjects = cur.lastProjectByPc.toMutableMap()
+                val nextSubProjects = cur.lastProjectBySubAccount.toMutableMap()
                 if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
                     nextProjects[pcId] = projectId
+                    nextSubProjects["$pcId:$effProvider"] = projectId
                 }
                 val nextConvs = cur.lastConversationByScope.toMutableMap()
                 if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
                     val scopeKey = "$pcId:$projectId"
-                    if (!conversationId.isNullOrBlank()) nextConvs[scopeKey] = conversationId
-                    else nextConvs.remove(scopeKey)
+                    val subScopeKey = "$pcId:$effProvider:$projectId"
+                    if (!conversationId.isNullOrBlank()) {
+                        nextConvs[scopeKey] = conversationId
+                        nextConvs[subScopeKey] = conversationId
+                    } else {
+                        nextConvs.remove(scopeKey)
+                        nextConvs.remove(subScopeKey)
+                    }
                 }
                 val nextModels = cur.lastModelByScope.toMutableMap()
                 val nextModes = cur.lastModeByScope.toMutableMap()
+                val nextEfforts = cur.lastEffortByScope.toMutableMap()
                 if (!pcId.isNullOrBlank() && !projectId.isNullOrBlank()) {
                     val scopeKey = "$pcId:$projectId"
-                    if (!model.isNullOrBlank()) nextModels[scopeKey] = model
-                    if (!mode.isNullOrBlank()) nextModes[scopeKey] = mode
+                    val subScopeKey = "$pcId:$effProvider:$projectId"
+                    if (!model.isNullOrBlank()) {
+                        nextModels[scopeKey] = model
+                        nextModels[subScopeKey] = model
+                    }
+                    if (!mode.isNullOrBlank()) {
+                        nextModes[scopeKey] = mode
+                        nextModes[subScopeKey] = mode
+                    }
+                    if (!effort.isNullOrBlank()) {
+                        nextEfforts[subScopeKey] = effort
+                    }
+                }
+                val nextPcTouch = cur.lastInteractionAtByPc.toMutableMap()
+                val nextSubTouch = cur.lastInteractionAtBySubAccount.toMutableMap()
+                if (!pcId.isNullOrBlank()) {
+                    nextPcTouch[pcId] = now
+                    nextSubTouch["$pcId:$effProvider"] = now
                 }
                 cur.copy(
                     lastActivePcId = pcId ?: cur.lastActivePcId,
+                    lastActiveProviderId = effProvider,
                     lastProjectByPc = nextProjects,
+                    lastProjectBySubAccount = nextSubProjects,
                     lastConversationByScope = nextConvs,
                     lastActiveConversationId = conversationId,
                     lastModelByScope = nextModels,
                     lastModeByScope = nextModes,
+                    lastEffortByScope = nextEfforts,
+                    lastInteractionAtByPc = nextPcTouch,
+                    lastInteractionAtBySubAccount = nextSubTouch,
                 )
             }
         }
+    }
+
+    fun setDrawerScopeAllProviders(all: Boolean) {
+        workspaceStateFlow.update { it.copy(drawerScopeAllProviders = all) }
+        scope.launch { prefs.updateWorkspaceState { it.copy(drawerScopeAllProviders = all) } }
+    }
+
+    fun setAutoSwitchToOnlinePcOnStart(enabled: Boolean) {
+        workspaceStateFlow.update { it.copy(autoSwitchToOnlinePcOnStart = enabled) }
+        scope.launch { prefs.updateWorkspaceState { it.copy(autoSwitchToOnlinePcOnStart = enabled) } }
     }
 
     fun setDrawerViewMode(mode: DrawerViewMode) {

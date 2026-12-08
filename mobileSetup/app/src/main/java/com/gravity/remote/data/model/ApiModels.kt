@@ -5,6 +5,51 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
+data class ProviderCapabilitiesDto(
+    val streaming_thoughts: Boolean = false,
+    val interactive_approval: Boolean = false,
+    val interactive_choice: Boolean = false,
+    val multimodal_images: Boolean = false,
+    val live_model_switch: Boolean = false,
+    val live_mode_switch: Boolean = false,
+    val reasoning_effort: Boolean = false,
+    val local_history_zero_spawn: Boolean = false,
+    val inline_diff: Boolean = false,
+)
+
+@Serializable
+data class ProviderStatusDto(
+    val id: String = "antigravity",
+    val display_name: String = "Antigravity",
+    val enabled: Boolean = true,
+    val installed: Boolean = false,
+    val executable: String? = null,
+    val version: String? = null,
+    val min_supported_version: String = "",
+    val version_ok: Boolean = true,
+    val auth_state: String = "unknown",
+    val auth_kind: String = "none",
+    val auth_detail: String = "",
+    val capabilities: ProviderCapabilitiesDto = ProviderCapabilitiesDto(),
+    val last_checked_at: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class ProvidersListResponse(
+    val default_provider: String = "antigravity",
+    val providers: List<ProviderStatusDto> = emptyList(),
+    val gaming_mode: Boolean = false,
+)
+
+@Serializable
+data class RefreshProviderResponse(
+    val provider: ProviderStatusDto = ProviderStatusDto(),
+    val providers: List<ProviderStatusDto> = emptyList(),
+    val sync_version: Long = 0L,
+)
+
+@Serializable
 data class HealthResponse(
     val status: String = "",
     val protocol_version: Int = 1,
@@ -13,10 +58,71 @@ data class HealthResponse(
     val host_name: String = "windows-pc",
     val port: Int = 8765,
     val active_sessions: Int = 0,
+    val running_sessions_count: Int = 0,
+    val last_activity_at: String? = null,
+    val default_provider: String = "antigravity",
+    val providers: List<ProviderStatusDto> = emptyList(),
     val gaming_mode: Boolean = false,
     val gaming_mode_manual: Boolean = false,
+    val focus_mode: Boolean = false,
+    val focus_started_at: String? = null,
+    val host_update_status: String = "idle",
     val mac_addresses: List<String> = emptyList(),
     val capabilities: List<String> = emptyList(),
+)
+
+@Serializable
+data class FocusModeRequest(
+    val enabled: Boolean,
+    val turn_off_display: Boolean = true,
+)
+
+@Serializable
+data class FocusModeResponse(
+    val focus_mode: Boolean = false,
+    val started_at: String? = null,
+    val gaming_mode: Boolean = false,
+    val display_off_supported: Boolean = true,
+)
+
+@Serializable
+data class FocusDisplayOffResponse(
+    val ok: Boolean = false,
+    val focus_mode: Boolean = false,
+    val display_off_supported: Boolean = true,
+)
+
+@Serializable
+data class HostUpdateInfoResponse(
+    val current_version: String = "",
+    val latest_version: String = "",
+    val update_available: Boolean = false,
+    val release_name: String = "",
+    val release_notes: String = "",
+    val release_url: String = "",
+    val published_at: String = "",
+    val asset_name: String? = null,
+    val asset_size: Long = 0L,
+    val has_checksum: Boolean = false,
+    val state: String = "idle",
+    val message: String = "",
+    val error: String? = null,
+    val running_sessions_count: Int = 0,
+)
+
+@Serializable
+data class HostUpdateApplyRequest(
+    val force: Boolean = false,
+)
+
+@Serializable
+data class HostUpdateApplyResponse(
+    val status: String = "",
+    val target_version: String = "",
+    val message: String = "",
+    val error: String? = null,
+    val requires_force: Boolean = false,
+    val running_sessions_count: Int = 0,
 )
 
 @Serializable
@@ -69,6 +175,7 @@ data class ProjectDto(
     val pinned: Boolean = false,
     val default_model: String? = null,
     val default_mode: String? = null,
+    val default_provider: String? = null,
     val active_session_count: Int = 0,
     val conversation_count: Int = 0,
 )
@@ -190,6 +297,7 @@ data class QuickCommandDto(
 
 @Serializable
 data class ProjectCapabilitiesResponse(
+    val provider: String = "antigravity",
     val skills: List<SkillDto> = emptyList(),
     val mcp_servers: List<McpServerDto> = emptyList(),
     val has_agents_md: Boolean = false,
@@ -223,6 +331,8 @@ data class ModelInfoDto(
 data class ModelsResponse(
     val models: List<ModelInfoDto> = emptyList(),
     val default_model: String = "",
+    val models_by_provider: Map<String, List<ModelInfoDto>> = emptyMap(),
+    val default_model_by_provider: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -255,6 +365,7 @@ data class UsageResponse(
     val parsed: UsageParsedDto? = null,
     val raw_text: String = "",
     val raw_json: JsonElement? = null,
+    val by_provider: Map<String, JsonElement> = emptyMap(),
 )
 
 @Serializable
@@ -274,6 +385,9 @@ data class SessionSummaryDto(
     val app_data_dir: String = "",
     val context_used: Long? = null,
     val context_size: Long? = null,
+    val provider: String = "antigravity",
+    val provider_session_id: String? = null,
+    val reasoning_effort: String? = null,
 )
 
 @Serializable
@@ -298,6 +412,7 @@ data class ConversationDto(
     val in_allowed_roots: Boolean = true,
     val active_session_id: String? = null,
     val pending_approval: JsonObject? = null,
+    val provider: String = "antigravity",
 )
 
 @Serializable
@@ -317,6 +432,8 @@ data class OpenConversationResponse(
     val status: String = "initializing",
     val acp_session_id: String? = null,
     val app_data_dir: String = "",
+    val provider: String = "antigravity",
+    val provider_session_id: String? = null,
 )
 
 @Serializable
@@ -324,6 +441,8 @@ data class CreateSessionRequest(
     val project_id: String,
     val model: String? = null,
     val mode: String? = null,
+    val provider: String? = null,
+    val reasoning_effort: String? = null,
 )
 
 @Serializable
@@ -334,12 +453,36 @@ data class CreateSessionResponse(
     val mode: String = "default",
     val title: String = "",
     val status: String = "initializing",
+    val provider: String = "antigravity",
+    val reasoning_effort: String? = null,
 )
 
 @Serializable
 data class PatchSessionRequest(
     val model: String? = null,
     val mode: String? = null,
+    val reasoning_effort: String? = null,
+)
+
+@Serializable
+data class HandoffSessionRequest(
+    val target_provider: String,
+    val model: String? = null,
+    val mode: String? = null,
+)
+
+@Serializable
+data class HandoffSessionResponse(
+    val session_id: String,
+    val source_session_id: String = "",
+    val project_id: String = "",
+    val project_name: String = "",
+    val provider: String = "antigravity",
+    val model: String = "",
+    val mode: String = "default",
+    val title: String = "",
+    val status: String = "initializing",
+    val handoff_context_bytes: Int = 0,
 )
 
 @Serializable

@@ -8,6 +8,8 @@ use crate::agy;
 use crate::config::{app_data_dir, install_dir, installed_agent_exe, BridgeConfig};
 use crate::i18n::Lang;
 use crate::network::{self, NetworkSnapshot};
+use crate::providers::registry::probe_provider_sync;
+use crate::providers::{ProviderId, ProviderStatus};
 use crate::startup;
 use crate::system_check;
 use crate::win;
@@ -23,6 +25,8 @@ pub struct PreflightSummary {
     pub tailscale_urls: Vec<String>,
     pub install_dir: String,
     pub webview2_version: Option<String>,
+    #[serde(default)]
+    pub providers: Vec<ProviderStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -538,6 +542,11 @@ pub fn run_preflight_checks_with_lang(cfg: &BridgeConfig, lang: Lang) -> Preflig
         ),
     });
 
+    let providers: Vec<ProviderStatus> = ProviderId::ALL
+        .iter()
+        .map(|id| probe_provider_sync(*id, cfg, true, false))
+        .collect();
+
     PreflightSummary {
         checks,
         network: net_snap,
@@ -547,6 +556,7 @@ pub fn run_preflight_checks_with_lang(cfg: &BridgeConfig, lang: Lang) -> Preflig
         tailscale_urls,
         install_dir: inst_dir.to_string_lossy().to_string(),
         webview2_version,
+        providers,
     }
 }
 

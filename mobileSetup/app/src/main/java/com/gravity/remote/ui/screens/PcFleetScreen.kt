@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,17 +27,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +53,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.DiscoveredPc
+import com.gravity.remote.data.model.HostUpdateInfoResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.discovery.QrPayloadParser
@@ -103,6 +110,7 @@ fun PcFleetScreen(
     var showManualAdd by remember { mutableStateOf(false) }
     var editPcState by remember { mutableStateOf<PcRuntimeState?>(null) }
     var devicesPcId by remember { mutableStateOf<String?>(null) }
+    var hostUpdatePcId by remember { mutableStateOf<String?>(null) }
 
     val displayDevices = remember(scanState.devices, pcStates) {
         val seenSavedIds = scanState.devices.mapNotNull { it.savedProfile?.id }.toSet()
@@ -288,6 +296,17 @@ fun PcFleetScreen(
                             devicesPcId = it.profile.id
                         }
                     },
+                    onToggleFocus = {
+                        runtime?.let { rt ->
+                            coordinator.setFocusMode(rt.profile.id, !rt.focusMode, turnOffDisplay = !rt.focusMode)
+                        }
+                    },
+                    onTurnOffDisplay = {
+                        runtime?.let { rt -> coordinator.turnOffHostDisplay(rt.profile.id) }
+                    },
+                    onHostUpdate = {
+                        runtime?.let { rt -> hostUpdatePcId = rt.profile.id }
+                    },
                     onEdit = { runtime?.let { editPcState = it } },
                     onDelete = { runtime?.let { coordinator.forgetPc(it.profile.id) } },
                 )
@@ -373,6 +392,17 @@ fun PcFleetScreen(
         )
     }
 
+    hostUpdatePcId?.let { pid ->
+        val rt = pcStates[pid]
+        if (rt != null) {
+            HostUpdateDialog(
+                runtime = rt,
+                coordinator = coordinator,
+                onDismiss = { hostUpdatePcId = null },
+            )
+        }
+    }
+
     devicesPcId?.let { pid ->
         val rt = pcStates[pid]
         if (rt != null) {
@@ -428,6 +458,9 @@ private fun PcDeviceCard(
     onWake: () -> Unit,
     onProjects: (() -> Unit)?,
     onDevices: () -> Unit,
+    onToggleFocus: () -> Unit,
+    onTurnOffDisplay: () -> Unit,
+    onHostUpdate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -525,6 +558,51 @@ private fun PcDeviceCard(
                             }
                             if (isOnline && isPaired) {
                                 DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (runtime.focusMode) {
+                                                if (strings.isVietnamese) "Tắt Focus Mode" else "Disable Focus Mode"
+                                            } else {
+                                                if (strings.isVietnamese) "Bật Focus Mode (Tắt màn hình PC)" else "Enable Focus Mode (Display off)"
+                                            },
+                                            color = palette.accent,
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Outlined.Bedtime, null, tint = palette.accent) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onToggleFocus()
+                                    },
+                                )
+                                if (runtime.focusMode) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (strings.isVietnamese) "Tắt lại màn hình PC" else "Turn off PC display",
+                                                color = palette.textPrimary,
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Outlined.Monitor, null, tint = palette.textSecondary) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onTurnOffDisplay()
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (strings.isVietnamese) "Cập nhật Host (GitHub)" else "Update Host (GitHub)",
+                                            color = palette.textPrimary,
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Outlined.SystemUpdateAlt, null, tint = palette.accent) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onHostUpdate()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(strings.pairedDevicesAction, color = palette.textPrimary) },
                                     leadingIcon = { Icon(Icons.Outlined.Devices, null, tint = palette.textSecondary) },
                                     onClick = {
@@ -566,8 +644,9 @@ private fun PcDeviceCard(
         // Tier 2: Endpoint + concise badges
         val urlText = runtime?.activeUrl?.ifBlank { dev.baseUrl } ?: dev.baseUrl
         val agyVer = dev.agyVersion.ifBlank { "?" }
+        val hostVerPart = runtime?.agentVersion?.takeIf { it.isNotBlank() }?.let { " · host v$it" }.orEmpty()
         Text(
-            text = "$urlText · agy $agyVer",
+            text = "$urlText$hostVerPart · agy $agyVer",
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             color = palette.textMuted,
@@ -576,16 +655,83 @@ private fun PcDeviceCard(
         )
 
         if (runtime != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
                 SemanticBadge(strings.pcProjectsCount(runtime.projects.size), SemanticTone.NEUTRAL)
+                if (runtime.focusMode) {
+                    SemanticBadge("Focus Mode", SemanticTone.ACCENT)
+                }
                 if (runtime.gamingMode) {
                     SemanticBadge(if (strings.isVietnamese) "Chế độ Game" else "Gaming Mode", SemanticTone.INFO)
+                }
+                if (runtime.hostUpdateStatus in setOf("downloading", "installing", "restarting")) {
+                    SemanticBadge(if (strings.isVietnamese) "Đang cập nhật Host..." else "Updating Host...", SemanticTone.WARN)
                 }
                 if (pendingAlerts > 0) {
                     SemanticBadge(strings.pcPendingAlerts(pendingAlerts), SemanticTone.WARN)
                 }
                 if (runtime.tokenExpired) {
                     SemanticBadge(strings.pcNeedsRepair, SemanticTone.DANGER)
+                }
+            }
+        }
+
+        // Quick Host Actions row (Focus Mode + Remote Update) for paired online PCs
+        if (isPaired && isOnline && runtime != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GravityOutlinedButton(
+                    onClick = onToggleFocus,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Bedtime,
+                        null,
+                        tint = if (runtime.focusMode) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (runtime.focusMode) {
+                            if (strings.isVietnamese) "Focus: BẬT" else "Focus: ON"
+                        } else {
+                            "Focus Mode"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = if (runtime.focusMode) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (runtime.focusMode) palette.accent else palette.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                GravityOutlinedButton(
+                    onClick = if (runtime.focusMode) onTurnOffDisplay else onHostUpdate,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        if (runtime.focusMode) Icons.Outlined.Monitor else Icons.Outlined.SystemUpdateAlt,
+                        null,
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (runtime.focusMode) {
+                            if (strings.isVietnamese) "Tắt màn hình" else "Display off"
+                        } else {
+                            if (strings.isVietnamese) "Cập nhật Host" else "Update Host"
+                        },
+                        fontSize = 12.sp,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -858,6 +1004,210 @@ private fun EditPcDialog(
         dismissButton = {
             GravityOutlinedButton(onClick = onDismiss) {
                 Text(strings.cancelAction, maxLines = 1, softWrap = false)
+            }
+        },
+    )
+}
+
+@Composable
+private fun HostUpdateDialog(
+    runtime: PcRuntimeState,
+    coordinator: MultiPcCoordinator,
+    onDismiss: () -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(true) }
+    var applying by remember { mutableStateOf(false) }
+    var info by remember(runtime.profile.id) { mutableStateOf<HostUpdateInfoResponse?>(runtime.hostUpdateInfo) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var confirmRunningCount by remember { mutableStateOf<Int?>(null) }
+
+    val liveStatus = runtime.hostUpdateStatus
+    val isUpdatingLive = liveStatus in setOf("downloading", "installing", "restarting")
+
+    LaunchedEffect(runtime.profile.id) {
+        checking = true
+        errorMsg = null
+        coordinator.checkHostUpdate(runtime.profile.id, refresh = true)
+            .onSuccess { info = it }
+            .onFailure { errorMsg = it.message }
+        checking = false
+    }
+
+    fun triggerApply(force: Boolean) {
+        scope.launch {
+            applying = true
+            errorMsg = null
+            coordinator.applyHostUpdate(runtime.profile.id, force = force)
+                .onSuccess { resp ->
+                    if (resp.requires_force) {
+                        confirmRunningCount = resp.running_sessions_count.coerceAtLeast(1)
+                    } else {
+                        confirmRunningCount = null
+                    }
+                }
+                .onFailure { errorMsg = it.message }
+            applying = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panelSurface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.SystemUpdateAlt, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Text(
+                    text = if (strings.isVietnamese) "Cập nhật PC Host · ${runtime.profile.displayName}" else "Update PC Host · ${runtime.profile.displayName}",
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (checking) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                        Text(
+                            text = if (strings.isVietnamese) "Đang kiểm tra bản phát hành mới nhất từ GitHub..." else "Checking latest GitHub release...",
+                            fontSize = 13.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                } else {
+                    info?.let { u ->
+                        val curVer = u.current_version.ifBlank { runtime.agentVersion.ifBlank { "?" } }
+                        val latestVer = u.latest_version.ifBlank { curVer }
+                        Text(
+                            text = if (strings.isVietnamese) "Hiện tại: v$curVer  →  Mới nhất: v$latestVer" else "Current: v$curVer  →  Latest: v$latestVer",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (u.update_available) palette.accent else palette.ok,
+                        )
+                        if (u.message.isNotBlank()) {
+                            Text(text = u.message, fontSize = 12.5.sp, color = palette.textSecondary)
+                        }
+                        if (u.asset_size > 0L) {
+                            val mb = u.asset_size / (1024.0 * 1024.0)
+                            val shaLabel = if (u.has_checksum) " · SHA-256 ✓" else ""
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f MB%s", mb, shaLabel),
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textMuted,
+                            )
+                        }
+                        if (u.release_notes.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 160.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.panelElevated)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = u.release_notes,
+                                    fontSize = 11.5.sp,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isUpdatingLive) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = palette.accent,
+                        trackColor = palette.panelElevated,
+                    )
+                    Text(
+                        text = runtime.hostUpdateMessage
+                            ?: if (strings.isVietnamese) "Đang tải & cài đặt bản cập nhật trên PC..." else "Downloading & installing update on PC...",
+                        fontSize = 12.5.sp,
+                        color = palette.accent,
+                    )
+                }
+
+                confirmRunningCount?.let { cnt ->
+                    Text(
+                        text = if (strings.isVietnamese) {
+                            "PC đang có $cnt phiên AI đang chạy. Cập nhật sẽ khởi động lại Host Agent. Bạn vẫn muốn tiếp tục?"
+                        } else {
+                            "PC has $cnt running AI session(s). Updating will restart Host Agent. Continue anyway?"
+                        },
+                        fontSize = 12.5.sp,
+                        color = palette.warn,
+                    )
+                }
+
+                errorMsg?.let { err ->
+                    Text(text = err, fontSize = 12.5.sp, color = palette.danger)
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                isUpdatingLive -> {
+                    GravityOutlinedButton(onClick = onDismiss) {
+                        Text(if (strings.isVietnamese) "Chạy nền" else "Hide", maxLines = 1, softWrap = false)
+                    }
+                }
+                confirmRunningCount != null -> {
+                    GravityPrimaryButton(
+                        enabled = !applying,
+                        onClick = { triggerApply(force = true) },
+                    ) {
+                        Text(
+                            if (strings.isVietnamese) "Vẫn cập nhật" else "Force Update",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                info?.update_available == true -> {
+                    GravityPrimaryButton(
+                        enabled = !checking && !applying,
+                        onClick = { triggerApply(force = false) },
+                    ) {
+                        Text(
+                            if (strings.isVietnamese) "Cập nhật Host ngay" else "Update Host Now",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                else -> {
+                    GravityOutlinedButton(
+                        enabled = !checking,
+                        onClick = {
+                            scope.launch {
+                                checking = true
+                                errorMsg = null
+                                coordinator.checkHostUpdate(runtime.profile.id, refresh = true)
+                                    .onSuccess { info = it }
+                                    .onFailure { errorMsg = it.message }
+                                checking = false
+                            }
+                        },
+                    ) {
+                        Text(if (strings.isVietnamese) "Kiểm tra lại" else "Check again", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (!isUpdatingLive) {
+                GravityOutlinedButton(onClick = onDismiss) {
+                    Text(strings.closeAction, maxLines = 1, softWrap = false)
+                }
             }
         },
     )

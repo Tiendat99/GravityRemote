@@ -9,6 +9,8 @@ use serde_json::json;
 
 use gravity_remote_core::acp;
 use gravity_remote_core::config::{config_file_path, discover_projects_with_config};
+use gravity_remote_core::providers::claude::claude_conversations_fingerprint;
+use gravity_remote_core::providers::codex::codex_conversations_fingerprint;
 
 use crate::git_service;
 use crate::server::AppState;
@@ -54,12 +56,22 @@ fn watch_dirs_for_win32() -> Vec<PathBuf> {
         dirs.push(p.to_path_buf());
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let gemini = PathBuf::from(home).join(".gemini");
+        let home_dir = PathBuf::from(home);
+        let gemini = home_dir.join(".gemini");
         for sub in ["antigravity", "antigravity-cli"] {
             let d = gemini.join(sub);
             if d.is_dir() {
                 dirs.push(d);
             }
+        }
+        // Watch Claude Code and OpenAI Codex history stores only if they exist (0 subprocess, EC-53)
+        let claude_projects = home_dir.join(".claude").join("projects");
+        if claude_projects.is_dir() {
+            dirs.push(claude_projects);
+        }
+        let codex_sessions = home_dir.join(".codex").join("sessions");
+        if codex_sessions.is_dir() {
+            dirs.push(codex_sessions);
         }
     }
     dirs
@@ -74,7 +86,9 @@ pub fn spawn_state_watcher(state: AppState) -> WatcherHandle {
 
     std::thread::spawn(move || {
         let mut last_cfg_mtime = file_mtime(&config_file_path());
-        let mut last_conv_fp = acp::local_conversations_fingerprint();
+        let mut last_conv_fp = acp::local_conversations_fingerprint()
+            ^ claude_conversations_fingerprint().rotate_left(21)
+            ^ codex_conversations_fingerprint().rotate_left(43);
         let mut last_git_fps: HashMap<String, u64> = HashMap::new();
 
         // Optional Win32 directory change notification handles for sub-second wakeups with ~0% CPU
@@ -110,13 +124,16 @@ pub fn spawn_state_watcher(state: AppState) -> WatcherHandle {
                 }));
             }
 
-            // Skip non-essential disk scans during Gaming Mode to guarantee zero FPS impact
-            if state.sessions.is_gaming_mode() {
+            // Skip passive disk scans during Gaming Mode (zero FPS impact) or Focus Mode
+            // (dedicated to handling client prompts with zero background noise).
+            if state.sessions.is_gaming_mode() || state.sessions.is_focus_mode() {
                 continue;
             }
 
-            // 2. Antigravity Desktop & CLI conversation store change (debounced 600ms, 0 subprocess)
-            let cur_conv_fp = acp::local_conversations_fingerprint();
+            // 2. Antigravity + Claude Code + Codex conversation store change (debounced 600ms, 0 subprocess)
+            let cur_conv_fp = acp::local_conversations_fingerprint()
+                ^ claude_conversations_fingerprint().rotate_left(21)
+                ^ codex_conversations_fingerprint().rotate_left(43);
             if cur_conv_fp != 0
                 && cur_conv_fp != last_conv_fp
                 && last_conv_emit.elapsed() >= Duration::from_millis(600)

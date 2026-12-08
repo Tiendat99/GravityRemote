@@ -3,6 +3,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,10 +13,34 @@ use std::os::windows::process::CommandExt;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+pub const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
 pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 pub const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
 pub const HIDDEN_BG_CREATION_FLAGS: u32 =
     CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS;
+pub const HIDDEN_FOCUS_CREATION_FLAGS: u32 =
+    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS;
+
+static FOCUS_CHILD_PRIORITY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_focus_child_priority(active: bool) {
+    FOCUS_CHILD_PRIORITY.store(active, Ordering::SeqCst);
+}
+
+pub fn effective_hidden_creation_flags() -> u32 {
+    if FOCUS_CHILD_PRIORITY.load(Ordering::Relaxed) {
+        HIDDEN_FOCUS_CREATION_FLAGS
+    } else {
+        HIDDEN_BG_CREATION_FLAGS
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessPriorityMode {
+    Idle,
+    BelowNormal,
+    Normal,
+}
 
 /// Windows Named Mutex single-instance guard. Released automatically on Drop.
 pub struct SingleInstanceGuard {
@@ -211,14 +237,15 @@ pub fn is_fullscreen_gaming_active() -> bool {
     false
 }
 
-/// Lowers the current agent process priority so background work never competes with foreground games.
+/// Sets the current agent process priority (`Idle` for Gaming Mode, `BelowNormal` default,
+/// or `Normal` when Focus Mode is active so AI prompts get full CPU scheduling priority).
 #[cfg(windows)]
-pub fn set_current_process_priority(idle_mode: bool) {
+pub fn set_current_process_priority_mode(mode: ProcessPriorityMode) {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass};
-    let class = if idle_mode {
-        IDLE_PRIORITY_CLASS
-    } else {
-        BELOW_NORMAL_PRIORITY_CLASS
+    let class = match mode {
+        ProcessPriorityMode::Idle => IDLE_PRIORITY_CLASS,
+        ProcessPriorityMode::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+        ProcessPriorityMode::Normal => NORMAL_PRIORITY_CLASS,
     };
     unsafe {
         let _ = SetPriorityClass(GetCurrentProcess(), class);
@@ -226,7 +253,141 @@ pub fn set_current_process_priority(idle_mode: bool) {
 }
 
 #[cfg(not(windows))]
-pub fn set_current_process_priority(_idle_mode: bool) {}
+pub fn set_current_process_priority_mode(_mode: ProcessPriorityMode) {}
+
+/// Lowers the current agent process priority so background work never competes with foreground games.
+pub fn set_current_process_priority(idle_mode: bool) {
+    set_current_process_priority_mode(if idle_mode {
+        ProcessPriorityMode::Idle
+    } else {
+        ProcessPriorityMode::BelowNormal
+    });
+}
+
+/// Turns off the host monitor(s) via non-blocking Win32 `SendNotifyMessageW(SC_MONITORPOWER, 2)`.
+/// Windows natively wakes the monitor back on immediately upon any physical keyboard or mouse input.
+#[cfg(windows)]
+pub fn turn_off_monitor_now() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendNotifyMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND,
+    };
+    unsafe { SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn turn_off_monitor_now() -> bool {
+    false
+}
+
+enum FocusPowerCmd {
+    Enable { turn_off_display: bool },
+    TurnOffDisplay,
+    Disable,
+    Shutdown,
+}
+
+/// Thread-affine Windows power guard for Focus Mode.
+/// Keeps a dedicated lightweight OS thread so `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
+/// stays pinned to the same thread (never leaking or getting dropped by a Tokio worker pool)
+/// while deliberately omitting `ES_DISPLAY_REQUIRED` so the monitor can stay off.
+pub struct FocusPowerGuard {
+    tx: mpsc::Sender<FocusPowerCmd>,
+    active: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl Default for FocusPowerGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FocusPowerGuard {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<FocusPowerCmd>();
+        let active = Arc::new(AtomicBool::new(false));
+        let active_bg = Arc::clone(&active);
+
+        let handle = thread::Builder::new()
+            .name("gravity-focus-power".to_string())
+            .spawn(move || {
+                #[cfg(windows)]
+                use windows_sys::Win32::System::Power::{
+                    SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+                };
+
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        FocusPowerCmd::Enable { turn_off_display } => {
+                            #[cfg(windows)]
+                            unsafe {
+                                let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+                            }
+                            active_bg.store(true, Ordering::SeqCst);
+                            if turn_off_display {
+                                // Brief grace delay so HTTP response / local input finishes before blanking.
+                                thread::sleep(Duration::from_millis(350));
+                                if active_bg.load(Ordering::Relaxed) {
+                                    let _ = turn_off_monitor_now();
+                                }
+                            }
+                        }
+                        FocusPowerCmd::TurnOffDisplay => {
+                            thread::sleep(Duration::from_millis(250));
+                            let _ = turn_off_monitor_now();
+                        }
+                        FocusPowerCmd::Disable => {
+                            #[cfg(windows)]
+                            unsafe {
+                                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                            }
+                            active_bg.store(false, Ordering::SeqCst);
+                        }
+                        FocusPowerCmd::Shutdown => {
+                            #[cfg(windows)]
+                            unsafe {
+                                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                            }
+                            active_bg.store(false, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            tx,
+            active,
+            join: handle,
+        }
+    }
+
+    pub fn enable(&self, turn_off_display: bool) {
+        let _ = self.tx.send(FocusPowerCmd::Enable { turn_off_display });
+    }
+
+    pub fn turn_off_display(&self) {
+        let _ = self.tx.send(FocusPowerCmd::TurnOffDisplay);
+    }
+
+    pub fn disable(&self) {
+        let _ = self.tx.send(FocusPowerCmd::Disable);
+    }
+
+    pub fn is_awake_held(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for FocusPowerGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(FocusPowerCmd::Shutdown);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CmdResult {
@@ -286,7 +447,7 @@ pub fn build_hidden_command(program: &str, args: &[&str], cwd: Option<&Path>) ->
     }
     #[cfg(windows)]
     {
-        cmd.creation_flags(HIDDEN_BG_CREATION_FLAGS);
+        cmd.creation_flags(effective_hidden_creation_flags());
     }
     cmd
 }
@@ -500,14 +661,144 @@ pub fn free_disk_mb(_path: &Path) -> Option<u64> {
     None
 }
 
-pub fn read_process_path_from_registry() -> Option<String> {
-    let ps = "$u = [Environment]::GetEnvironmentVariable('Path','User'); $m = [Environment]::GetEnvironmentVariable('Path','Machine'); Write-Output \"$u;$m\"";
-    let res = run_hidden_powershell(ps, Duration::from_secs(8)).ok()?;
-    if res.success() {
-        Some(res.stdout.trim().to_string())
-    } else {
-        None
+#[cfg(windows)]
+fn read_registry_sz_value(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ,
+    };
+
+    let subkey_w: Vec<u16> = std::ffi::OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let val_w: Vec<u16> = std::ffi::OsStr::new(value_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut reg_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let status = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        );
+        if status != 0 || byte_len == 0 || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf: Vec<u16> = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let status2 = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        );
+        RegCloseKey(hkey);
+        if status2 != 0 {
+            return None;
+        }
+        let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let raw = String::from_utf16_lossy(&buf[..nul_pos]);
+        Some(expand_env_vars_in_str(&raw))
     }
+}
+
+fn expand_env_vars_in_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let Some(rel_end) = input[i + 1..].find('%') {
+                let end = i + 1 + rel_end;
+                let var = &input[i + 1..end];
+                if !var.is_empty() {
+                    if let Ok(val) = env::var(var) {
+                        out.push_str(&val);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads fresh User + Machine `Path` directly from the Windows Registry via Win32 API
+/// (~0.1ms, 0 subprocesses, detects newly installed CLIs without restarting Windows or Agent).
+#[cfg(windows)]
+pub fn read_process_path_from_registry() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let user = read_registry_sz_value(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
+    let machine = read_registry_sz_value(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        "Path",
+    )
+    .unwrap_or_default();
+
+    let combined = match (user.trim().is_empty(), machine.trim().is_empty()) {
+        (true, true) => return None,
+        (false, true) => user,
+        (true, false) => machine,
+        (false, false) => format!("{};{}", user, machine),
+    };
+    Some(combined)
+}
+
+#[cfg(not(windows))]
+pub fn read_process_path_from_registry() -> Option<String> {
+    env::var("PATH").ok()
+}
+
+/// Returns deduplicated directory entries from fresh Registry PATH merged with current process PATH.
+pub fn read_fresh_windows_path_entries() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut push_from = |raw: &str| {
+        for p in env::split_paths(raw) {
+            let s = p.to_string_lossy().trim().to_string();
+            if s.is_empty() {
+                continue;
+            }
+            if seen.insert(s.to_ascii_lowercase()) {
+                out.push(PathBuf::from(s));
+            }
+        }
+    };
+
+    if let Some(reg_path) = read_process_path_from_registry() {
+        push_from(&reg_path);
+    }
+    if let Ok(proc_path) = env::var("PATH") {
+        push_from(&proc_path);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -544,5 +835,29 @@ mod tests {
     fn test_process_job_object_creates_cleanly() {
         let job = ProcessJobObject::new();
         assert!(job.is_some());
+    }
+
+    #[test]
+    fn test_focus_power_guard_enable_disable_cleanly() {
+        let guard = FocusPowerGuard::new();
+        assert!(!guard.is_awake_held());
+        // Pass turn_off_display = false so automated tests never blank the developer monitor.
+        guard.enable(false);
+        for _ in 0..20 {
+            if guard.is_awake_held() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(guard.is_awake_held());
+        guard.disable();
+        for _ in 0..20 {
+            if !guard.is_awake_held() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!guard.is_awake_held());
+        drop(guard);
     }
 }

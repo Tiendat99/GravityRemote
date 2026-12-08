@@ -19,6 +19,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.ui.i18n.AppStrings
@@ -183,6 +184,26 @@ object GravityTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalGravityPalette.current
+
+    /** WCAG AA semantic badge colors `(container, onContainer, border)` for each AI CLI provider. */
+    fun providerBadgeColors(provider: AiProvider, isDark: Boolean): Triple<Color, Color, Color> =
+        when (provider) {
+            AiProvider.ANTIGRAVITY -> if (isDark) {
+                Triple(Color(0xFF2B1F4A), Color(0xFFD8B4FE), Color(0xFF6B46C1))
+            } else {
+                Triple(Color(0xFFF3E8FF), Color(0xFF4C1D95), Color(0xFFC4B5FD))
+            }
+            AiProvider.CLAUDE_CODE -> if (isDark) {
+                Triple(Color(0xFF3E2311), Color(0xFFFDBA74), Color(0xFF9A3412))
+            } else {
+                Triple(Color(0xFFFFEDD5), Color(0xFF7C2D12), Color(0xFFFDBA74))
+            }
+            AiProvider.CODEX -> if (isDark) {
+                Triple(Color(0xFF103324), Color(0xFF86EFAC), Color(0xFF166534))
+            } else {
+                Triple(Color(0xFFDCFCE7), Color(0xFF14532D), Color(0xFF86EFAC))
+            }
+        }
 
     @Composable
     fun switchColors(): SwitchColors {
