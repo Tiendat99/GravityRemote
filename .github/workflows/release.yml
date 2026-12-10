@@ -146,7 +146,7 @@ jobs:
             --language kotlin --out-dir ../mobileSetup/app/build/generated/uniffi/kotlin
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Configure release signing keystore
         working-directory: mobileSetup
