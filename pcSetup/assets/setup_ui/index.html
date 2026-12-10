@@ -399,9 +399,22 @@
             <span id="lbl-gaming-manual">Bật thủ công Chế độ Chơi game (tiết kiệm tối đa CPU/GPU)</span>
             <input id="cfg-gaming-manual" type="checkbox" />
           </label>
+          <label class="toggle">
+            <span id="lbl-allow-lan">Cho phép kết nối trực tiếp qua mạng LAN nội bộ (:8765)</span>
+            <input id="cfg-allow-lan" type="checkbox" checked />
+          </label>
           <div class="btn-row">
             <button class="btn btn-primary" id="btn-save-install" type="button">Lưu &amp; Áp dụng</button>
             <button class="btn btn-tonal" id="btn-rerun-setup" type="button">Chạy lại thiết lập tự động</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 id="set-sec-title">Bảo mật &amp; Kill-Switch</h2>
+          <div class="muted" id="set-sec-desc">Tạm ngắt truy cập từ xa tức thì hoặc thu hồi toàn bộ thiết bị đã ghép đôi (khóa bảo vệ bằng Windows DPAPI).</div>
+          <div class="btn-row">
+            <button class="btn btn-tonal" id="btn-pause-remote" type="button">Tạm dừng truy cập từ xa</button>
+            <button class="btn btn-danger" id="btn-revoke-all" type="button">Thu hồi tất cả thiết bị</button>
           </div>
         </div>
 
@@ -1177,6 +1190,16 @@
         $("cfg-keepawake").checked = !!ev.config.keep_awake;
         $("cfg-gaming-auto").checked = ev.config.gaming_mode_auto !== false;
         $("cfg-gaming-manual").checked = !!ev.config.gaming_mode_manual;
+        if ($("cfg-allow-lan")) {
+          $("cfg-allow-lan").checked = !(ev.config.remote && ev.config.remote.allow_lan === false);
+        }
+        if ($("btn-pause-remote")) {
+          const paused = !!(ev.config.remote && ev.config.remote.remote_paused);
+          $("btn-pause-remote").dataset.paused = paused ? "1" : "0";
+          $("btn-pause-remote").textContent = paused
+            ? (curLang === "en" ? "Resume Remote Access (Paused)" : "Bật lại truy cập từ xa (Đang dừng)")
+            : (curLang === "en" ? "Pause Remote Access" : "Tạm dừng truy cập từ xa");
+        }
       }
       if (ev.checks) renderChecks(ev.checks);
       if (ev.tests) renderTests(ev.tests);
@@ -1284,7 +1307,20 @@
   $("btn-apply-update").onclick = () => send("apply_update", {}, $("btn-apply-update"));
   $("btn-open-releases").onclick = () => send("open_release_url", { url: currentReleaseUrl });
   $("btn-run-checks").onclick = () => send("run_checks", {}, $("btn-run-checks"));
-  $("btn-save-install").onclick = () => send("install_all", readConfigForm(), $("btn-save-install"));
+  $("btn-save-install").onclick = () => {
+    const payload = readConfigForm();
+    if ($("cfg-allow-lan")) payload.allow_lan = $("cfg-allow-lan").checked;
+    send("install_all", payload, $("btn-save-install"));
+  };
+  if ($("btn-pause-remote")) {
+    $("btn-pause-remote").onclick = () => {
+      const next = $("btn-pause-remote").dataset.paused !== "1";
+      send("toggle_remote_paused", { paused: next }, $("btn-pause-remote"));
+    };
+  }
+  if ($("btn-revoke-all")) {
+    $("btn-revoke-all").onclick = () => send("revoke_all_devices", {}, $("btn-revoke-all"));
+  }
   $("btn-uninstall").onclick = () => send("uninstall", {}, $("btn-uninstall"));
   $("btn-run-tests").onclick = () => send("run_tests", readConfigForm(), $("btn-run-tests"));
   $("btn-export-report").onclick = () => send("export_report", {}, $("btn-export-report"));

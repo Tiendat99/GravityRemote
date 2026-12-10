@@ -2,6 +2,8 @@ pub mod acp;
 pub mod agy;
 pub mod config;
 pub mod diagnostics;
+pub mod dpapi;
+pub mod error_scrub;
 pub mod i18n;
 pub mod network;
 pub mod providers;

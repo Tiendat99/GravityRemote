@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-10
+
+### Added
+- **Sprint 16 — Security Hardening (PC + Android + DOM-Safe `web_ui`)**:
+  - **Windows DPAPI & Error Scrubbing (`pcSetup/crates/core/src/{dpapi.rs, error_scrub.rs, win.rs}`)**: Encrypted PC identity (`pc_identity.dpapi`) and auth tokens (`tokens.dpapi`) via Windows DPAPI (`CryptProtectData`/`CryptUnprotectData`), added privacy-safe diagnostic/log scrubber, and added `atomic_write_bytes` + `rename_retrying` (5×200ms AV-lock resilience).
+  - **Ed25519 Update Signature Verification (`updater.rs`, `.github/workflows/release.yml`)**: Added Ed25519 signature verification alongside SHA-256 checksums for GitHub Releases self-updates.
+  - **Auth, Transport & Server-Side Safety (`auth.rs`, `audit.rs`, `danger.rs`, `server/{mod,security,ws,projects,tasks}.rs`, `session_manager/*`, `tray.rs`)**:
+    - Added 120s RAM-only Pairing Window with 256-bit OTPT (`subtle` constant-time), 6-char SAS verification, and loopback-only physical Accept; Dual Rate-Limit + 15-minute Global Circuit Breaker; Scoped Tokens with Refresh Rotation; 30s 1-use `POST /api/auth/ws-ticket` (blocking long-lived `?token=` on `/ws/*`); redacted `/api/health` for unauthenticated remote callers; Host/Origin anti-CSWSH checks ignoring spoofed `X-Forwarded-For`/`CF-Connecting-IP`; and Strict CSP.
+    - Added **Server-Side Danger Clamp** across 14 `DangerKind` categories (clamping `allow-always` to `allow-once`, downgrading `Edit`/`Write` session approvals to turn scope, `commandPrefix` checks, and `.mcp.json` fail-closed approval), rotating `audit.jsonl` (10 MB), and Tray/Setup Kill-Switches (**Pause Remote** / **Revoke All**).
+  - **100% DOM-Safe Fallback Web UI (`pcSetup/assets/web_ui/app.js`)**: Rewrote rendering to DOM-safe `renderMarkdownDom` + `replaceChildren` with zero `.innerHTML`/`insertAdjacentHTML` usage.
+  - **Android Step-Up Biometric & Pairing v2 (`QrPayloadParser.kt`, `BiometricLockHelper.kt`, `ApprovalBannerCard.kt`, `SessionControlSheet.kt`, `DiffScreen.kt`, `GravityApiClient.kt`)**: Added `gravity://pair/v2` HMAC/SAS parser, `ws-ticket` & `mcp/approve` client support, and mandatory `BiometricPrompt` step-up authentication for dangerous approvals, `auto` mode, and sensitive Git actions.
+- **Sprint 17a — Embedded Iroh PC Tunnel, `mobile-bridge` Local Proxy & CI Native Toolchain (`pcSetup/` & `mobileSetup/`)**:
+  - Added `pcSetup/crates/agent/src/remote_tunnel.rs` embedding **Iroh 1.6.0** in-process (`gravity-remote/pair/1` & `gravity-remote/tunnel/1` ALPNs, default-deny QUIC handshake via `EndpointHooks::after_handshake`, in-process Axum bridge attaching `PeerTransportContext`, Default/Custom/Disabled relay modes, rate-limited Windows Toast notifications, `< 1s` QUIC revocation on Revoke/Pause, and strict `allow_lan = false` loopback-only mode).
+  - Added `pcSetup/crates/mobile-bridge` (Rust + UniFFI 0.33 `GravityTunnelBridge` + Authenticated Local Proxy on `127.0.0.1:0` requiring constant-time `X-Gravity-Local-Secret` and issuing TCP `RST` on mismatch), `NativeTunnelBridge.kt`, ProGuard keep rules, `-SkipNativeBuild`/`-AbiSplits` in `build_apk.ps1`, and `cargo-ndk` + `uniffi-bindgen` cross-compilation in `android-ci.yml` & `release.yml`.
+- **Sprint 17b — Android Local Proxy Integration & Smart Failover UI (`mobileSetup/`)**:
+  - Wired `mobile-bridge` Authenticated Local Proxy (`X-Gravity-Local-Secret`) into shared OkHttp interceptors across `GravityApiClient`, `WsSessionClient`, and Coil 3 `GravityMediaLoader`.
+  - Added `TransportFailoverPolicy.kt` and `NetworkMonitor` integration in `MultiPcCoordinator.kt` for automatic `Direct LAN -> Iroh P2P -> Iroh Relay` failover with 10s hysteresis, `gravity://pair/v2` + 6-char SAS pairing flow, and live transport badges (`LAN` / `P2P` / `Relay`) in `PcFleetScreen.kt`, `WorkspaceScreen.kt`, and `SetupScreen.kt`.
+  - Expanded automated test coverage with `Sprint16SecurityHardeningTest.kt`, `Sprint17aNativeBridgeTest.kt`, `Sprint17bTunnelFailoverTest.kt`, and Rust workspace tests (**68 Rust unit tests** passing).
+
 ## [2.0.0] - 2026-12-08
 
 ### Added

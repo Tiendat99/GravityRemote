@@ -20,6 +20,7 @@ use gravity_remote_core::providers::codex::discover_codex_capabilities;
 use gravity_remote_core::providers::ProviderId;
 use gravity_remote_core::win::run_hidden_cmd;
 
+use crate::danger::{evaluate_project_mcp_trust, McpTrustState};
 use crate::git_service;
 use super::{verify_bearer_header, AppState};
 
@@ -493,10 +494,14 @@ pub(super) async fn api_project_capabilities(
     } else {
         Value::Array(extra_cmds)
     };
+    let mcp_trust = evaluate_project_mcp_trust(&cfg_snap, Path::new(&proj.path));
+    let mcp_unapproved = matches!(mcp_trust, McpTrustState::Unapproved { .. });
     Ok(Json(json!({
         "provider": provider.as_str(),
         "skills": skills,
         "mcp_servers": mcps,
+        "mcp_trust": mcp_trust,
+        "mcp_blocked": mcp_unapproved,
         "has_agents_md": has_agents_md,
         "acp_commands": acp_commands,
         "quick_commands": quick_commands,

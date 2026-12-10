@@ -161,6 +161,7 @@ pub(super) async fn api_get_host_update(
                 "asset_name": info.asset_name,
                 "asset_size": info.asset_size,
                 "has_checksum": info.expected_sha256.is_some(),
+                "has_signature": info.expected_signature.is_some(),
                 "state": rt_status,
                 "message": if rt_msg.is_empty() { info.message } else { rt_msg },
                 "error": rt_err,
@@ -580,6 +581,7 @@ mod tests {
                 asset_url: Some("https://github.com/Tiendat99/GravityRemote/releases/download/v9.9.9/GravityRemoteSetup.exe".to_string()),
                 asset_size: 4_500_000,
                 expected_sha256: Some("a".repeat(64)),
+                expected_signature: None,
                 message: "New version v9.9.9 available".to_string(),
             });
             g.checked_at = Some(Instant::now());

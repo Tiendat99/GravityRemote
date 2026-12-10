@@ -4,13 +4,20 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::config::{app_data_dir, load_or_default_config};
 use crate::i18n::Lang;
-use crate::win::run_hidden_powershell;
+use crate::win::{rename_retrying, run_hidden_powershell};
 use crate::{APP_VERSION, GITHUB_RELEASES_LATEST_URL, GITHUB_RELEASES_PAGE_URL};
+
+/// Compile-time pinned Ed25519 release signing public key (64 hex chars / 32 bytes).
+/// Provision via `GRAVITY_RELEASE_PUBKEY_HEX` in release builds once the signing key is enrolled.
+pub const RELEASE_SIGNING_PUBKEY_HEX: Option<&str> = option_env!("GRAVITY_RELEASE_PUBKEY_HEX");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreId {
@@ -185,6 +192,8 @@ pub struct UpdateCheckResult {
     pub asset_url: Option<String>,
     pub asset_size: u64,
     pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub expected_signature: Option<String>,
     pub message: String,
 }
 
@@ -346,10 +355,89 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+pub fn select_signature_asset<'a>(
+    assets: &'a [GitHubAssetDto],
+    target_asset_name: &str,
+) -> Option<&'a GitHubAssetDto> {
+    let specific_sig = format!("{}.sig", target_asset_name).to_ascii_lowercase();
+    let specific_ed = format!("{}.ed25519", target_asset_name).to_ascii_lowercase();
+    assets.iter().find(|a| {
+        let low = a.name.to_ascii_lowercase();
+        low == specific_sig || low == specific_ed
+    })
+}
+
+/// Decodes a 64-byte Ed25519 signature from either 128-char hex or base64 (standard/URL-safe).
+pub fn decode_ed25519_signature(raw: &str) -> Result<Signature, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Empty Ed25519 signature".to_string());
+    }
+    let bytes = if trimmed.len() == 128 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        hex::decode(trimmed).map_err(|e| format!("Invalid hex signature: {}", e))?
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(trimmed))
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed))
+            .map_err(|e| format!("Invalid base64 signature: {}", e))?
+    };
+    let arr: [u8; 64] = bytes
+        .try_into()
+        .map_err(|_| "Ed25519 signature must be exactly 64 bytes".to_string())?;
+    Ok(Signature::from_bytes(&arr))
+}
+
+/// Verifies an Ed25519 signature over `payload` using a 32-byte hex public key.
+pub fn verify_ed25519_signature(
+    payload: &[u8],
+    sig_encoded: &str,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let pk_bytes = hex::decode(pubkey_hex.trim())
+        .map_err(|e| format!("Invalid Ed25519 public key hex: {}", e))?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Ed25519 public key must be 32 bytes".to_string())?;
+    let vk = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|e| format!("Invalid Ed25519 public key: {}", e))?;
+    let sig = decode_ed25519_signature(sig_encoded)?;
+    vk.verify(payload, &sig)
+        .map_err(|_| "Ed25519 signature verification failed".to_string())
+}
+
+/// Verifies an Ed25519 signature for a downloaded file against its lowercase SHA-256 hex digest.
+pub fn verify_file_ed25519_signature(
+    path: &Path,
+    sig_encoded: &str,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let sha_hex = sha256_file(path)?;
+    verify_ed25519_signature(sha_hex.as_bytes(), sig_encoded, pubkey_hex)
+}
+
 pub fn verify_downloaded_setup_exe(
     path: &Path,
     expected_sha256: Option<&str>,
     min_size_bytes: u64,
+) -> Result<(), String> {
+    verify_downloaded_setup_exe_with_sig(
+        path,
+        expected_sha256,
+        None,
+        RELEASE_SIGNING_PUBKEY_HEX,
+        min_size_bytes,
+        false,
+    )
+}
+
+pub fn verify_downloaded_setup_exe_with_sig(
+    path: &Path,
+    expected_sha256: Option<&str>,
+    expected_signature: Option<&str>,
+    pubkey_hex: Option<&str>,
+    min_size_bytes: u64,
+    require_signature: bool,
 ) -> Result<(), String> {
     let meta = fs::metadata(path)
         .map_err(|e| format!("Không kiểm tra được file tải về: {}", e))?;
@@ -373,15 +461,47 @@ pub fn verify_downloaded_setup_exe(
         return Err("File tải về không phải tệp thực thi Windows PE hợp lệ (thiếu MZ header).".to_string());
     }
 
+    let actual_sha = if expected_sha256.is_some() || expected_signature.is_some() || require_signature {
+        Some(sha256_file(path)?)
+    } else {
+        None
+    };
+
     if let Some(expected) = expected_sha256 {
-        let actual = sha256_file(path)?;
-        if !actual.eq_ignore_ascii_case(expected.trim()) {
+        let actual = actual_sha.as_deref().unwrap_or("");
+        let exp_low = expected.trim().to_ascii_lowercase();
+        let eq = actual.len() == exp_low.len()
+            && bool::from(actual.as_bytes().ct_eq(exp_low.as_bytes()));
+        if !eq {
             let _ = fs::remove_file(path);
             return Err(format!(
                 "Sai mã kiểm tra SHA-256! Kỳ vọng {}, thực tế {}. Đã xóa file tải về để đảm bảo an toàn.",
                 expected, actual
             ));
         }
+    }
+
+    if let Some(pk) = pubkey_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        match expected_signature.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sig) => {
+                let actual = actual_sha.as_deref().unwrap_or("");
+                if let Err(e) = verify_ed25519_signature(actual.as_bytes(), sig, pk) {
+                    let _ = fs::remove_file(path);
+                    return Err(format!(
+                        "Xác minh chữ ký Ed25519 thất bại ({}). Đã xóa file tải về để đảm bảo an toàn.",
+                        e
+                    ));
+                }
+            }
+            None if require_signature => {
+                let _ = fs::remove_file(path);
+                return Err("Thiếu chữ ký Ed25519 bắt buộc cho bản cập nhật.".to_string());
+            }
+            None => {}
+        }
+    } else if require_signature {
+        let _ = fs::remove_file(path);
+        return Err("Thiếu khóa công khai Ed25519 để xác minh bản cập nhật.".to_string());
     }
 
     Ok(())
@@ -423,6 +543,7 @@ pub fn check_for_pc_update_with_lang(
                 asset_url: None,
                 asset_size: 0,
                 expected_sha256: None,
+                expected_signature: None,
                 message: lang
                     .tr(
                         "Chưa có bản phát hành nào trên GitHub.",
@@ -459,16 +580,36 @@ pub fn check_for_pc_update_with_lang(
 
     let mut result = evaluate_release_with_lang(&release, current_version, allow_localhost_http, lang)?;
 
-    if result.update_available && result.expected_sha256.is_none() {
-        if let Some(target_name) = result.asset_name.as_deref() {
-            if let Some(cs_asset) = select_checksum_asset(&release.assets, target_name) {
-                if validate_download_url(&cs_asset.browser_download_url, allow_localhost_http).is_ok() {
-                    if let Ok(cs_text) = fetch_url_text(
-                        &cs_asset.browser_download_url,
+    if result.update_available {
+        if let Some(target_name) = result.asset_name.clone() {
+            if result.expected_sha256.is_none() {
+                if let Some(cs_asset) = select_checksum_asset(&release.assets, &target_name) {
+                    if validate_download_url(&cs_asset.browser_download_url, allow_localhost_http)
+                        .is_ok()
+                    {
+                        if let Ok(cs_text) = fetch_url_text(
+                            &cs_asset.browser_download_url,
+                            current_version,
+                            Duration::from_secs(15),
+                        ) {
+                            result.expected_sha256 = parse_sha256_for_asset(&cs_text, &target_name);
+                        }
+                    }
+                }
+            }
+            if let Some(sig_asset) = select_signature_asset(&release.assets, &target_name) {
+                if validate_download_url(&sig_asset.browser_download_url, allow_localhost_http)
+                    .is_ok()
+                {
+                    if let Ok(sig_text) = fetch_url_text(
+                        &sig_asset.browser_download_url,
                         current_version,
                         Duration::from_secs(15),
                     ) {
-                        result.expected_sha256 = parse_sha256_for_asset(&cs_text, target_name);
+                        let trimmed = sig_text.trim();
+                        if !trimmed.is_empty() {
+                            result.expected_signature = Some(trimmed.to_string());
+                        }
                     }
                 }
             }
@@ -543,6 +684,7 @@ pub fn evaluate_release_with_lang(
         asset_url: valid_asset.map(|a| a.browser_download_url.clone()),
         asset_size: valid_asset.map(|a| a.size).unwrap_or(0),
         expected_sha256: expected_sha,
+        expected_signature: None,
         message,
     })
 }
@@ -578,9 +720,16 @@ pub fn download_pc_update_installer(
             format!("Lỗi tải bản cập nhật: {}", e)
         })?;
 
-    verify_downloaded_setup_exe(&part_path, info.expected_sha256.as_deref(), min_size_bytes)?;
+    verify_downloaded_setup_exe_with_sig(
+        &part_path,
+        info.expected_sha256.as_deref(),
+        info.expected_signature.as_deref(),
+        RELEASE_SIGNING_PUBKEY_HEX,
+        min_size_bytes,
+        false,
+    )?;
 
-    fs::rename(&part_path, &final_path).map_err(|e| {
+    rename_retrying(&part_path, &final_path).map_err(|e| {
         let _ = fs::remove_file(&part_path);
         format!("Không lưu được file cập nhật: {}", e)
     })?;
@@ -901,5 +1050,72 @@ mod tests {
         let wrong_sha = "0".repeat(64);
         assert!(verify_downloaded_setup_exe(&bad_path, Some(&wrong_sha), 100).is_err());
         assert!(!bad_path.exists());
+    }
+
+    #[test]
+    fn test_ed25519_update_signature_verify_and_tamper_reject() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+
+        let mut exe_bytes = b"MZ\x90\x00".to_vec();
+        exe_bytes.extend_from_slice(&vec![0x55; 1024]);
+        let exe_path = std::env::temp_dir().join(format!(
+            "gr_ed25519_ok_{}_{}.exe",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        fs::write(&exe_path, &exe_bytes).unwrap();
+
+        let sha_hex = sha256_file(&exe_path).unwrap();
+        let sig = sk.sign(sha_hex.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+        let sig_hex = hex::encode(sig.to_bytes());
+
+        assert!(verify_downloaded_setup_exe_with_sig(
+            &exe_path,
+            Some(&sha_hex),
+            Some(&sig_b64),
+            Some(&pk_hex),
+            128,
+            true,
+        )
+        .is_ok());
+        assert!(verify_downloaded_setup_exe_with_sig(
+            &exe_path,
+            Some(&sha_hex),
+            Some(&sig_hex),
+            Some(&pk_hex),
+            128,
+            true,
+        )
+        .is_ok());
+
+        // Missing required signature must fail closed & remove file
+        assert!(verify_downloaded_setup_exe_with_sig(
+            &exe_path,
+            Some(&sha_hex),
+            None,
+            Some(&pk_hex),
+            128,
+            true,
+        )
+        .is_err());
+        assert!(!exe_path.exists());
+
+        // Wrong key / tampered signature must fail closed & remove file
+        fs::write(&exe_path, &exe_bytes).unwrap();
+        let other_pk_hex = hex::encode(SigningKey::from_bytes(&[9u8; 32]).verifying_key().to_bytes());
+        assert!(verify_downloaded_setup_exe_with_sig(
+            &exe_path,
+            Some(&sha_hex),
+            Some(&sig_b64),
+            Some(&other_pk_hex),
+            128,
+            true,
+        )
+        .is_err());
+        assert!(!exe_path.exists());
     }
 }

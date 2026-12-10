@@ -801,6 +801,70 @@ pub fn read_fresh_windows_path_entries() -> Vec<PathBuf> {
     out
 }
 
+/// Renames `from` to `to` with 5×200ms retries to survive transient Windows Defender / AV file locks.
+pub fn rename_retrying(from: &Path, to: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                let is_retryable = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+                ) || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                if !is_retryable || attempt == 4 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    Err(format!(
+        "Failed renaming {} -> {}: {}",
+        from.display(),
+        to.display(),
+        last_err
+    ))
+}
+
+/// Atomically writes `data` to `path` via a unique temp file + `sync_all` + `rename_retrying` (5×200ms).
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating dir {}: {}", parent.display(), e))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        file_name,
+        std::process::id(),
+        rand::random::<u32>()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed creating temp file: {}", e))?;
+        f.write_all(data)
+            .map_err(|e| format!("Failed writing temp file: {}", e))?;
+        let _ = f.sync_all();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = rename_retrying(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

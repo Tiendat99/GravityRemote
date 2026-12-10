@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use tao::event::Event;
@@ -24,6 +25,8 @@ enum TrayCmd {
     OpenLastSessionTerminal,
     ToggleFocusMode,
     ToggleGamingMode,
+    TogglePauseRemote,
+    RevokeAllDevices,
     CheckUpdates,
     OpenConfigDir,
     RestartServer,
@@ -91,6 +94,31 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     };
     let focus_item = MenuItem::new(focus_label(false), true, None);
     let gaming_item = MenuItem::new(gaming_label(initial_cfg.gaming_mode_manual), true, None);
+    let pause_remote_label = move |paused: bool| -> String {
+        if paused {
+            lang.tr(
+                "⏸ Truy cập từ xa ĐANG TẠM DỪNG (Bấm để bật lại)",
+                "⏸ Remote Access PAUSED (Click to resume)",
+            )
+            .to_string()
+        } else {
+            lang.tr(
+                "Tạm dừng truy cập từ xa (Kill-Switch)",
+                "Pause Remote Access (Kill-Switch)",
+            )
+            .to_string()
+        }
+    };
+    let pause_remote_item =
+        MenuItem::new(pause_remote_label(initial_cfg.remote.remote_paused), true, None);
+    let revoke_all_item = MenuItem::new(
+        lang.tr(
+            "Thu hồi tất cả thiết bị đã ghép đôi (Revoke All)",
+            "Revoke All Paired Devices",
+        ),
+        true,
+        None,
+    );
     let open_dash = MenuItem::new(
         lang.tr("Mở bảng điều khiển & mã QR", "Open Setup & QR Dashboard"),
         true,
@@ -127,6 +155,8 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
 
     let focus_id = focus_item.id().clone();
     let gaming_id = gaming_item.id().clone();
+    let pause_remote_id = pause_remote_item.id().clone();
+    let revoke_all_id = revoke_all_item.id().clone();
     let open_dash_id = open_dash.id().clone();
     let open_terminal_id = open_terminal.id().clone();
     let check_updates_id = check_updates.id().clone();
@@ -138,6 +168,10 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&focus_item);
     let _ = menu.append(&gaming_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&pause_remote_item);
+    let _ = menu.append(&revoke_all_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&open_dash);
     let _ = menu.append(&open_terminal);
     let _ = menu.append(&check_updates);
@@ -166,6 +200,10 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
             let _ = proxy.send_event(TrayCmd::ToggleFocusMode);
         } else if event.id == gaming_id {
             let _ = proxy.send_event(TrayCmd::ToggleGamingMode);
+        } else if event.id == pause_remote_id {
+            let _ = proxy.send_event(TrayCmd::TogglePauseRemote);
+        } else if event.id == revoke_all_id {
+            let _ = proxy.send_event(TrayCmd::RevokeAllDevices);
         } else if event.id == check_updates_id {
             let _ = proxy.send_event(TrayCmd::CheckUpdates);
         } else if event.id == open_cfg_id {
@@ -216,6 +254,46 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                             g.gaming_mode_manual = next;
                         }
                         st.mark_config_saved();
+                    }
+                }
+                TrayCmd::TogglePauseRemote => {
+                    let mut cfg = load_or_default_config();
+                    let next = !cfg.remote.remote_paused;
+                    cfg.remote.remote_paused = next;
+                    let _ = save_config(&cfg);
+                    pause_remote_item.set_text(pause_remote_label(next));
+                    if let Some(st) = active_state.lock().unwrap().as_ref() {
+                        st.remote_paused.store(next, Ordering::SeqCst);
+                        if next {
+                            st.close_all_remote_tunnels(b"remote_paused");
+                        }
+                        if let Ok(mut g) = st.config.write() {
+                            g.remote.remote_paused = next;
+                        }
+                        st.mark_config_saved();
+                        st.audit.record(
+                            "remote_paused_toggled",
+                            Some("tray"),
+                            serde_json::json!({ "paused": next }),
+                        );
+                    }
+                }
+                TrayCmd::RevokeAllDevices => {
+                    if let Some(st) = active_state.lock().unwrap().as_ref() {
+                        let n = st.auth.revoke_all_devices();
+                        st.close_all_remote_tunnels(b"revoked_all");
+                        st.audit.record(
+                            "revoke_all",
+                            Some("tray"),
+                            serde_json::json!({ "revoked_count": n }),
+                        );
+                        let cfg_now = load_or_default_config();
+                        status_item.set_text(format!(
+                            "Gravity Remote v{} · Port {} · Revoked {} device(s)",
+                            gravity_remote_core::APP_VERSION,
+                            cfg_now.port,
+                            n
+                        ));
                     }
                 }
                 TrayCmd::OpenLastSessionTerminal => {
@@ -320,13 +398,35 @@ fn spawn_server_thread(
             .expect("tokio runtime");
 
         rt.block_on(async move {
-            let bind_addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
-                .parse()
-                .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], cfg.port)));
+            // EC-71: When `allow_lan = false`, bind HTTP listener strictly to 127.0.0.1 loopback
+            // so zero LAN ports are exposed; remote traffic flows exclusively via Embedded Iroh E2EE.
+            let bind_addr: SocketAddr = if !cfg.remote.allow_lan {
+                SocketAddr::from(([127, 0, 0, 1], cfg.port))
+            } else {
+                format!("{}:{}", cfg.host, cfg.port)
+                    .parse()
+                    .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], cfg.port)))
+            };
             let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "gravity-pc".to_string());
-            let _mdns = crate::mdns::spawn_mdns_broadcaster(host_name, cfg.port);
+            let _mdns = if cfg.remote.allow_lan {
+                Some(crate::mdns::spawn_mdns_broadcaster(host_name, cfg.port))
+            } else {
+                None
+            };
+            let remote_enabled = cfg.remote.enabled;
             let state = AppState::new(cfg, true);
             let _watcher = crate::watcher::spawn_state_watcher(state.clone());
+            let tunnel_handle = if remote_enabled {
+                match crate::remote_tunnel::RemoteTunnelHandle::spawn(state.clone()).await {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        eprintln!("[GravityRemoteAgent] Embedded Iroh startup warning: {}", e);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             *state_slot.lock().unwrap() = Some(state.clone());
 
             tokio::select! {
@@ -336,6 +436,9 @@ fn spawn_server_thread(
                     }
                 }
                 _ = rx => {}
+            }
+            if let Some(h) = tunnel_handle {
+                h.shutdown().await;
             }
         });
     });

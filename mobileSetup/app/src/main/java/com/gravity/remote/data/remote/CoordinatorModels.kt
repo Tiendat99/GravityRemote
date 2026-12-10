@@ -11,6 +11,7 @@ import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.model.ProviderStatusDto
 import com.gravity.remote.data.model.SessionSummaryDto
+import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
 import com.gravity.remote.data.model.WsEvent
 import kotlinx.coroutines.Job
@@ -72,6 +73,9 @@ data class PcRuntimeState(
     val hostUpdateInfo: HostUpdateInfoResponse? = null,
     val hostUpdateStatus: String = "idle",
     val hostUpdateMessage: String? = null,
+    val transportMode: TransportPathMode = TransportPathMode.OFFLINE,
+    val rttMs: Long? = null,
+    val remotePaused: Boolean = false,
     val projects: List<ProjectDto> = emptyList(),
     val models: List<ModelInfoDto> = emptyList(),
     val defaultModel: String = "",
@@ -122,4 +126,18 @@ internal class DeltaBuffer {
     val thought = StringBuilder()
     val text = StringBuilder()
     var flushJob: Job? = null
+}
+
+sealed class PairV2UiState {
+    data object Idle : PairV2UiState()
+    data class Connecting(val pcName: String) : PairV2UiState()
+    data class WaitingPcConfirm(
+        val pcName: String,
+        val sas: String,
+        val challengeId: String,
+        val expiresAtUnix: Long,
+        val overIroh: Boolean,
+    ) : PairV2UiState()
+    data class Approved(val pcName: String, val pcId: String) : PairV2UiState()
+    data class Failed(val pcName: String, val message: String) : PairV2UiState()
 }

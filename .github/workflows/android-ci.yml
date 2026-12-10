@@ -5,21 +5,20 @@ on:
     branches: [main]
     paths:
       - "mobileSetup/**"
+      - "pcSetup/crates/mobile-bridge/**"
       - ".github/workflows/android-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "mobileSetup/**"
+      - "pcSetup/crates/mobile-bridge/**"
       - ".github/workflows/android-ci.yml"
   workflow_dispatch:
 
 jobs:
   test-and-assemble:
-    name: Unit Tests & Debug APK
+    name: Native Iroh Bridge, Unit Tests & Debug APK
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: mobileSetup
 
     steps:
       - name: Checkout repository
@@ -31,14 +30,47 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pcSetup
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Build libgravity_tunnel.so & generate UniFFI Kotlin bindings
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          mkdir -p mobileSetup/app/src/main/jniLibs mobileSetup/app/build/generated/uniffi/kotlin
+          cd pcSetup
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../mobileSetup/app/src/main/jniLibs build -p gravity-mobile-bridge --release --locked
+          cargo run -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen -- \
+            generate --library ../mobileSetup/app/src/main/jniLibs/arm64-v8a/libgravity_tunnel.so \
+            --language kotlin --out-dir ../mobileSetup/app/build/generated/uniffi/kotlin
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
+        working-directory: mobileSetup
         run: chmod +x gradlew
 
       - name: Run unit tests
+        working-directory: mobileSetup
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Assemble debug APK
+        working-directory: mobileSetup
         run: ./gradlew assembleDebug --no-daemon

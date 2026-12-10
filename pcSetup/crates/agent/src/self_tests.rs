@@ -363,7 +363,10 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
 
 async fn test_approval_timeout_flow(state: &AppState, port: u16, token: &str) -> bool {
     let sid = state.sessions.create_test_session(1);
-    let url = format!("ws://127.0.0.1:{}/ws/sessions/{}?token={}", port, sid, token);
+    let Some((ticket, _)) = state.auth.issue_ws_ticket(token, Some("127.0.0.1")) else {
+        return false;
+    };
+    let url = format!("ws://127.0.0.1:{}/ws/sessions/{}?ticket={}", port, sid, ticket);
     let Ok((mut ws, _)) = connect_async(&url).await else {
         return false;
     };
@@ -399,7 +402,10 @@ async fn test_approval_timeout_flow(state: &AppState, port: u16, token: &str) ->
 
 async fn test_ws_replay_flow(state: &AppState, port: u16, token: &str) -> bool {
     let sid = state.sessions.create_test_session(1);
-    let url1 = format!("ws://127.0.0.1:{}/ws/sessions/{}?token={}", port, sid, token);
+    let Some((ticket1, _)) = state.auth.issue_ws_ticket(token, Some("127.0.0.1")) else {
+        return false;
+    };
+    let url1 = format!("ws://127.0.0.1:{}/ws/sessions/{}?ticket={}", port, sid, ticket1);
     let Ok((mut ws1, _)) = connect_async(&url1).await else {
         return false;
     };
@@ -436,10 +442,13 @@ async fn test_ws_replay_flow(state: &AppState, port: u16, token: &str) -> bool {
     }
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    // Reconnect with last_event_id and verify missed event arrives
+    // Reconnect with last_event_id and verify missed event arrives (via fresh 1-use ticket)
+    let Some((ticket2, _)) = state.auth.issue_ws_ticket(token, Some("127.0.0.1")) else {
+        return false;
+    };
     let url2 = format!(
-        "ws://127.0.0.1:{}/ws/sessions/{}?token={}&last_event_id={}",
-        port, sid, token, last_eid
+        "ws://127.0.0.1:{}/ws/sessions/{}?ticket={}&last_event_id={}",
+        port, sid, ticket2, last_eid
     );
     let Ok((mut ws2, _)) = connect_async(&url2).await else {
         return false;

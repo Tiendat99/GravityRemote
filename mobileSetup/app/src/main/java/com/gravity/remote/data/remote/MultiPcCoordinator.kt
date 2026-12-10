@@ -1,6 +1,7 @@
 package com.gravity.remote.data.remote
 
 import android.content.Context
+import android.os.Build
 import com.gravity.remote.data.local.AppPreferencesRepository
 import com.gravity.remote.data.local.ConversationCacheRepository
 import com.gravity.remote.data.model.AgentMode
@@ -33,6 +34,7 @@ import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.ThemePreference
+import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
 import com.gravity.remote.data.model.WorkspaceSessionState
 import com.gravity.remote.data.model.WsEvent
@@ -42,10 +44,14 @@ import com.gravity.remote.discovery.LanScanner
 import com.gravity.remote.discovery.NetworkMonitor
 import com.gravity.remote.discovery.NetworkTransportKind
 import com.gravity.remote.discovery.NsdHelper
+import com.gravity.remote.discovery.ParsedPairingQr
 import com.gravity.remote.discovery.QrPayloadParser
+import com.gravity.remote.discovery.TransportFailoverPolicy
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.service.AgentMonitorService
 import com.gravity.remote.service.ApprovalNotifier
+import com.gravity.remote.tunnel.NativeTunnelBridge
+import com.gravity.remote.tunnel.TunnelBridgeBackend
 import com.gravity.remote.ui.components.PcIdentityCatalog
 import com.gravity.remote.ui.components.parseConversationEpochMs
 import com.gravity.remote.ui.i18n.AppStrings
@@ -78,6 +84,9 @@ class MultiPcCoordinator(
     val prefs: AppPreferencesRepository,
     val apiClient: GravityApiClient = GravityApiClient(),
     val conversationCache: ConversationCacheRepository = ConversationCacheRepository(appContext),
+    private val tunnelBridge: TunnelBridgeBackend = NativeTunnelBridge.backend,
+    private val failoverPolicy: TransportFailoverPolicy = TransportFailoverPolicy(),
+    private val pairV2PollIntervalMs: Long = 1_200L,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val scanner = LanScanner(apiClient)
@@ -197,6 +206,19 @@ class MultiPcCoordinator(
     private var queuedDeepLink: DeepLinkTarget? = null
     private var restoredInitialConversation = false
 
+    private val _networkKind = MutableStateFlow(NetworkTransportKind.WIFI_OR_LAN)
+    val networkKind: StateFlow<NetworkTransportKind> = _networkKind.asStateFlow()
+
+    private val _pairV2State = MutableStateFlow<PairV2UiState>(PairV2UiState.Idle)
+    val pairV2State: StateFlow<PairV2UiState> = _pairV2State.asStateFlow()
+
+    val isIrohNativeAvailable: Boolean
+        get() = tunnelBridge.isNativeAvailable()
+
+    val mobileIrohNodeId: String?
+        get() = tunnelBridge.mobileNodeId()
+
+    private var pairV2Job: Job? = null
     private var scanJob: Job? = null
     private var nsdJob: Job? = null
     private var networkJob: Job? = null
@@ -678,7 +700,12 @@ class MultiPcCoordinator(
     /** Called on Activity.onResume to catch up immediately after Android Doze / backgrounding (EC-16). */
     fun onAppForegrounded() {
         scope.launch {
+            tunnelBridge.notifyNetworkChanged()
             val pcs = _pcStates.value
+            val needsProbe = pcs.values.any { !it.isOnline || it.profile.hasRemoteTunnelConfig }
+            if (needsProbe) {
+                probeSavedPcsFailover(_networkKind.value)
+            }
             for ((pcId, pc) in pcs) {
                 if (!pc.profile.hasValidToken) continue
                 val evClient = pcEventClients[pcId]
@@ -760,65 +787,115 @@ class MultiPcCoordinator(
         networkJob = scope.launch {
             var first = true
             networkMonitor.observeTransportChanges().collect { kind ->
+                _networkKind.value = kind
                 if (first) {
                     first = false
                     return@collect
                 }
                 if (kind != NetworkTransportKind.OFFLINE) {
-                    probeSavedPcsFailover()
+                    tunnelBridge.notifyNetworkChanged()
+                    probeSavedPcsFailover(kind)
+                } else {
+                    _pcStates.update { map ->
+                        map.mapValues { (_, st) ->
+                            st.copy(isOnline = false, transportMode = TransportPathMode.OFFLINE)
+                        }
+                    }
                 }
             }
         }
     }
 
-    private fun probeSavedPcsFailover() {
+    fun triggerFailoverProbe() {
+        scope.launch {
+            tunnelBridge.notifyNetworkChanged()
+            probeSavedPcsFailover(_networkKind.value)
+        }
+    }
+
+    private suspend fun ensureIrohBridgeStarted(customRelayUrl: String? = null): String? {
+        tunnelBridge.mobileNodeId()?.let { return it }
+        if (!tunnelBridge.isNativeAvailable()) return null
+        val seed32 = runCatching { prefs.getOrCreateMobileIrohSeed32() }.getOrNull() ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { tunnelBridge.start(seed32, customRelayUrl) }.getOrNull()
+                ?: tunnelBridge.mobileNodeId()
+        }
+    }
+
+    private fun probeSavedPcsFailover(currentKind: NetworkTransportKind = _networkKind.value) {
         scope.launch {
             val profiles = prefs.getProfilesOnce()
             for (p in profiles) {
-                val candidates = listOfNotNull(
-                    p.lanUrl.takeIf { it.isNotBlank() },
-                    p.tailscaleUrl?.takeIf { it.isNotBlank() },
-                ).distinct()
-                var connectedUrl: String? = null
-                var latency = -1L
-                var agyVer = p.lastAgyVersion
-                var mac: String? = p.macAddress
-                var gamingMode = false
-                var healthResp: com.gravity.remote.data.model.HealthResponse? = null
-                for (url in candidates) {
-                    val res = runCatching { apiClient.health(url, 1500L) }.getOrNull()
-                    if (res != null) {
-                        connectedUrl = url
-                        latency = res.second
-                        healthResp = res.first
-                        agyVer = res.first.agy_version
-                        gamingMode = res.first.gaming_mode
-                        mac = res.first.mac_addresses.firstOrNull() ?: mac
-                        break
+                val decision = failoverPolicy.resolveForPc(
+                    profile = p,
+                    networkKind = currentKind,
+                    probeHealth = { url, timeoutMs ->
+                        runCatching { apiClient.health(url, timeoutMs) }.getOrNull()
+                    },
+                    openIrohProxy = { prof ->
+                        val nid = prof.pcNodeId?.takeIf { it.isNotBlank() } ?: return@resolveForPc null
+                        if (ensureIrohBridgeStarted(prof.customRelayUrl) == null) {
+                            null
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    tunnelBridge.openLocalProxyForPc(nid, emptyList(), prof.customRelayUrl)
+                                }.getOrNull()
+                            }
+                        }
+                    },
+                    getPeerStatus = { nid -> tunnelBridge.getPeerStatus(nid) },
+                )
+
+                if (decision != null) {
+                    val healthResp = decision.health
+                    // Remote unauth /api/health returns redacted "status":"ok" only (EC-72);
+                    // keep existing PC name/version rather than overwriting with "unknown"/"windows-pc".
+                    val agyVer = healthResp.agy_version
+                        .takeIf { it.isNotBlank() && it != "unknown" }
+                        ?: p.lastAgyVersion
+                    val mac = healthResp.mac_addresses.firstOrNull() ?: p.macAddress
+                    val secStatus = if (p.hasValidToken) {
+                        runCatching { apiClient.getSecurityStatus(decision.activeUrl, p.accessToken) }.getOrNull()
+                    } else null
+                    val updatedAllowLan = secStatus?.allow_lan ?: p.allowLan
+                    val updatedRelay = secStatus?.custom_relay_url ?: p.customRelayUrl
+                    val updatedProf = if (
+                        (mac != null && mac != p.macAddress) ||
+                        updatedAllowLan != p.allowLan ||
+                        updatedRelay != p.customRelayUrl
+                    ) {
+                        p.copy(
+                            macAddress = mac,
+                            lastAgyVersion = agyVer,
+                            lastSeenAtMs = System.currentTimeMillis(),
+                            allowLan = updatedAllowLan,
+                            customRelayUrl = updatedRelay,
+                        ).also { prefs.upsertProfile(it) }
+                    } else {
+                        p
                     }
-                }
-                if (connectedUrl != null) {
-                    val updatedProf = if (mac != null && mac != p.macAddress) {
-                        p.copy(macAddress = mac, lastAgyVersion = agyVer, lastSeenAtMs = System.currentTimeMillis())
-                            .also { prefs.upsertProfile(it) }
-                    } else p
                     _pcStates.update { map ->
                         val cur = map[p.id] ?: PcRuntimeState(updatedProf)
                         map + (p.id to cur.copy(
                             profile = updatedProf,
                             isOnline = true,
-                            latencyMs = latency,
-                            activeUrl = connectedUrl,
-                            agentVersion = healthResp?.agent_version?.ifBlank { cur.agentVersion } ?: cur.agentVersion,
+                            latencyMs = decision.latencyMs,
+                            activeUrl = decision.activeUrl,
+                            transportMode = decision.mode,
+                            rttMs = decision.rttMs,
+                            remotePaused = secStatus?.remote_paused ?: false,
+                            agentVersion = healthResp.agent_version.ifBlank { cur.agentVersion },
                             agyVersion = agyVer,
-                            gamingMode = gamingMode,
-                            focusMode = healthResp?.focus_mode ?: cur.focusMode,
-                            focusStartedAt = healthResp?.focus_started_at,
-                            hostUpdateStatus = healthResp?.host_update_status?.ifBlank { cur.hostUpdateStatus } ?: cur.hostUpdateStatus,
-                            providers = healthResp?.providers?.takeIf { it.isNotEmpty() } ?: cur.providers,
-                            defaultProvider = healthResp?.default_provider ?: cur.defaultProvider,
-                            runningSessionsCount = healthResp?.running_sessions_count ?: cur.runningSessionsCount,
-                            lastActivityAt = healthResp?.last_activity_at ?: cur.lastActivityAt,
+                            gamingMode = healthResp.gaming_mode,
+                            focusMode = healthResp.focus_mode,
+                            focusStartedAt = healthResp.focus_started_at,
+                            hostUpdateStatus = healthResp.host_update_status.ifBlank { cur.hostUpdateStatus },
+                            providers = healthResp.providers.takeIf { it.isNotEmpty() } ?: cur.providers,
+                            defaultProvider = healthResp.default_provider.ifBlank { cur.defaultProvider },
+                            runningSessionsCount = healthResp.running_sessions_count,
+                            lastActivityAt = healthResp.last_activity_at ?: cur.lastActivityAt,
                             lastError = null,
                         ))
                     }
@@ -841,12 +918,12 @@ class MultiPcCoordinator(
                     }
                     if (updatedProf.hasValidToken) {
                         refreshPcWorkspace(p.id, autoConnectSessions = false)
-                        reconnectSocketsForPc(p.id, connectedUrl)
+                        reconnectSocketsForPc(p.id, decision.activeUrl)
                     }
                 } else {
                     _pcStates.update { map ->
                         val cur = map[p.id] ?: return@update map
-                        map + (p.id to cur.copy(isOnline = false))
+                        map + (p.id to cur.copy(isOnline = false, transportMode = TransportPathMode.OFFLINE))
                     }
                 }
             }
@@ -919,9 +996,14 @@ class MultiPcCoordinator(
     private fun reconnectSocketsForPc(pcId: String, newBaseUrl: String) {
         ensurePcEventsSocketConnected(pcId, newBaseUrl)
         val activeKey = _activeSessionKey.value?.takeIf { it.pcId == pcId } ?: return
+        val existing = wsClients[activeKey]
+        if (existing != null && existing.currentBaseUrl.equals(newBaseUrl, ignoreCase = true)) {
+            return
+        }
+        val prevLastEventId = existing?.currentLastEventId() ?: 0L
         val summary = _pcStates.value[pcId]?.sessions?.firstOrNull { it.id == activeKey.sessionId } ?: return
         disconnectSessionSocket(activeKey)
-        ensureSessionSocketConnected(pcId, summary)
+        ensureSessionSocketConnected(pcId, summary, initialLastEventId = prevLastEventId)
     }
 
     private fun startNsdListener() {
@@ -1000,14 +1082,19 @@ class MultiPcCoordinator(
             prefs.upsertProfile(updatedProfile)
         }
 
+        val keepRemoteTransport = failoverPolicy.isHysteresisActive(profile.id) ||
+            (_pcStates.value[profile.id]?.transportMode?.isIrohTunnel == true && !profile.allowLan)
         val wasOnline = _pcStates.value[profile.id]?.isOnline == true
         _pcStates.update { map ->
             val prev = map[profile.id] ?: PcRuntimeState(updatedProfile)
             map + (profile.id to prev.copy(
                 profile = updatedProfile,
                 isOnline = true,
-                latencyMs = dev.latencyMs,
-                activeUrl = dev.baseUrl,
+                latencyMs = if (keepRemoteTransport) prev.latencyMs else dev.latencyMs,
+                activeUrl = if (keepRemoteTransport && prev.activeUrl.isNotBlank()) prev.activeUrl else dev.baseUrl,
+                transportMode = if (keepRemoteTransport) prev.transportMode
+                else if (dev.isTailscale) TransportPathMode.TAILSCALE
+                else TransportPathMode.DIRECT_LAN,
                 agyVersion = dev.agyVersion,
                 lastError = null,
             ))
@@ -1100,6 +1187,8 @@ class MultiPcCoordinator(
                     isOnline = true,
                     latencyMs = latency,
                     activeUrl = normalized,
+                    transportMode = if (isTs) TransportPathMode.TAILSCALE else TransportPathMode.DIRECT_LAN,
+                    rttMs = latency,
                     agyVersion = health.agy_version,
                     tokenExpired = false,
                 ))
@@ -1108,6 +1197,216 @@ class MultiPcCoordinator(
             startLanScan()
             profile
         }
+    }
+
+    fun cancelPairV2() {
+        pairV2Job?.cancel()
+        pairV2Job = null
+        _pairV2State.value = PairV2UiState.Idle
+    }
+
+    /**
+     * Executes `gravity://pair/v2` OTPT + SAS pairing flow (PLAN Sprint 17b):
+     * 1. Sends signed HMAC-SHA256 proof via Embedded Iroh (`ALPN_PAIR`) or LAN HTTP fallback.
+     * 2. Verifies server SAS matches locally derived `XXX-XXX` code.
+     * 3. Polls `/api/pair/v2/poll/{challenge_id}` until PC confirms or rejects/expires.
+     * 4. Persists `PcProfile` with `pcNodeId` + sealed tokens and activates Iroh proxy/failover.
+     */
+    fun beginPairV2(
+        parsed: ParsedPairingQr,
+        deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" },
+        onPaired: ((PcProfile) -> Unit)? = null,
+    ) {
+        pairV2Job?.cancel()
+        val pcNid = parsed.pcNodeId?.takeIf { it.isNotBlank() }
+        val secret = parsed.decodeOtptSecretBytes()
+        val label = parsed.pcName?.takeIf { it.isNotBlank() } ?: pcNid?.take(12) ?: "Gravity-PC"
+        if (!parsed.isPairV2 || pcNid == null || secret == null) {
+            _pairV2State.value = PairV2UiState.Failed(label, strings().invalidQrToast)
+            return
+        }
+        if (parsed.isExpired()) {
+            _pairV2State.value = PairV2UiState.Failed(
+                label,
+                if (strings().isVietnamese) "Mã QR Pair v2 đã hết hạn (quá 120 giây)." else "Pair v2 QR code expired (120s window closed).",
+            )
+            return
+        }
+
+        pairV2Job = scope.launch {
+            _pairV2State.value = PairV2UiState.Connecting(label)
+            val irohMobileNid = ensureIrohBridgeStarted(parsed.customRelayUrl)
+            val useIroh = irohMobileNid != null
+            val lanFallbackUrl = parsed.baseUrl.takeIf { it.isNotBlank() }
+
+            if (!useIroh && lanFallbackUrl == null) {
+                _pairV2State.value = PairV2UiState.Failed(
+                    label,
+                    if (strings().isVietnamese) {
+                        "Bản build local chưa kèm libgravity_tunnel.so và QR không có địa chỉ LAN."
+                    } else {
+                        "Local build omits libgravity_tunnel.so and QR has no LAN address."
+                    },
+                )
+                return@launch
+            }
+
+            val seedHex = runCatching {
+                prefs.getOrCreateMobileIrohSeed32().joinToString("") { "%02x".format(it) }
+            }.getOrDefault("fallback")
+            val mobileNid = irohMobileNid ?: "android-lan-${seedHex.take(24)}"
+            val proof = QrPayloadParser.computePairV2Proof(secret, pcNid, mobileNid)
+            val expectedSas = QrPayloadParser.computePairV2Sas(secret, pcNid, mobileNid)
+
+            val helloRes = runCatching {
+                if (useIroh) {
+                    withContext(Dispatchers.IO) {
+                        tunnelBridge.pairHello(pcNid, proof, deviceName, emptyList(), parsed.customRelayUrl)
+                            ?: error("Iroh pair_hello returned null")
+                    }
+                } else {
+                    val r = apiClient.pairV2Hello(lanFallbackUrl!!, mobileNid, proof, deviceName)
+                    if (!r.error.isNullOrBlank()) error(r.error)
+                    com.gravity.remote.tunnel.NativePairHelloResult(r.status, r.challenge_id, r.sas)
+                }
+            }
+
+            val hello = helloRes.getOrElse { err ->
+                _pairV2State.value = PairV2UiState.Failed(label, err.message ?: strings().genericError)
+                return@launch
+            }
+            if (hello.challengeId.isBlank() || !hello.sas.equals(expectedSas, ignoreCase = true)) {
+                _pairV2State.value = PairV2UiState.Failed(
+                    label,
+                    if (strings().isVietnamese) "Mã SAS không khớp — đã hủy ghép nối." else "SAS verification mismatch — pairing aborted.",
+                )
+                return@launch
+            }
+
+            _pairV2State.value = PairV2UiState.WaitingPcConfirm(
+                pcName = label,
+                sas = expectedSas,
+                challengeId = hello.challengeId,
+                expiresAtUnix = parsed.expiresAtUnix ?: (System.currentTimeMillis() / 1000L + 120L),
+                overIroh = useIroh,
+            )
+
+            // Poll until approved / rejected / expired
+            while (!parsed.isExpired()) {
+                delay(pairV2PollIntervalMs)
+                val poll = runCatching {
+                    if (useIroh) {
+                        withContext(Dispatchers.IO) {
+                            tunnelBridge.pairPoll(pcNid, hello.challengeId, emptyList(), parsed.customRelayUrl)
+                        }
+                    } else {
+                        val r = apiClient.pairV2Poll(lanFallbackUrl!!, hello.challengeId)
+                        if (!r.error.isNullOrBlank()) error(r.error)
+                        com.gravity.remote.tunnel.NativePairPollResult(
+                            status = r.status,
+                            sas = r.sas,
+                            accessToken = r.access_token,
+                            refreshToken = r.refresh_token,
+                            expiresAt = r.expires_at,
+                            tokenId = r.token_id,
+                            scopes = r.scopes,
+                        )
+                    }
+                }.getOrElse { err ->
+                    _pairV2State.value = PairV2UiState.Failed(label, err.message ?: strings().genericError)
+                    return@launch
+                } ?: continue
+
+                when (poll.status.lowercase()) {
+                    "rejected" -> {
+                        _pairV2State.value = PairV2UiState.Failed(
+                            label,
+                            if (strings().isVietnamese) "Máy tính đã từ chối yêu cầu ghép nối." else "PC rejected the pairing request.",
+                        )
+                        return@launch
+                    }
+                    "approved" -> {
+                        val token = poll.accessToken?.takeIf { it.isNotBlank() }
+                        if (token == null) {
+                            _pairV2State.value = PairV2UiState.Failed(label, "Missing access_token in Pair v2 approval")
+                            return@launch
+                        }
+                        val profile = finalizePairV2Profile(
+                            parsed = parsed,
+                            pcNodeId = pcNid,
+                            pcLabel = label,
+                            accessToken = token,
+                            refreshToken = poll.refreshToken.orEmpty(),
+                            expiresAt = poll.expiresAt.orEmpty(),
+                        )
+                        _pairV2State.value = PairV2UiState.Approved(profile.displayName, profile.id)
+                        onPaired?.invoke(profile)
+                        return@launch
+                    }
+                }
+            }
+
+            _pairV2State.value = PairV2UiState.Failed(
+                label,
+                if (strings().isVietnamese) "Hết thời gian xác nhận trên PC (120s)." else "PC confirmation timed out (120s).",
+            )
+        }
+    }
+
+    private suspend fun finalizePairV2Profile(
+        parsed: ParsedPairingQr,
+        pcNodeId: String,
+        pcLabel: String,
+        accessToken: String,
+        refreshToken: String,
+        expiresAt: String,
+    ): PcProfile {
+        val allSaved = prefs.getProfilesOnce()
+        val lanNorm = parsed.baseUrl.takeIf { it.isNotBlank() }?.let { normalizeBaseUrl(it) }.orEmpty()
+        val uri = lanNorm.takeIf { it.isNotBlank() }?.let { runCatching { URI(it) }.getOrNull() }
+        val port = uri?.port?.takeIf { it in 1..65535 } ?: 8765
+        val existing = allSaved.firstOrNull {
+            it.pcNodeId.equals(pcNodeId, ignoreCase = true) ||
+                (lanNorm.isNotBlank() && it.lanUrl.equals(lanNorm, ignoreCase = true))
+        }
+        val id = existing?.id ?: "iroh-${pcNodeId.take(10)}-${UUID.randomUUID().toString().take(6)}"
+        val iconKey = existing?.iconKey?.takeIf { it.isNotBlank() }
+            ?: PcIdentityCatalog.pickNextUnusedIconKey(allSaved)
+        val initialProfile = PcProfile(
+            id = id,
+            displayName = existing?.displayName ?: pcLabel,
+            hostName = existing?.hostName ?: pcLabel,
+            lanUrl = lanNorm.ifBlank { existing?.lanUrl.orEmpty() },
+            tailscaleUrl = existing?.tailscaleUrl,
+            port = port,
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            tokenExpiresAt = expiresAt,
+            lastAgyVersion = existing?.lastAgyVersion.orEmpty(),
+            lastSeenAtMs = System.currentTimeMillis(),
+            preferredProjectId = existing?.preferredProjectId,
+            preferredModelId = existing?.preferredModelId,
+            preferredMode = existing?.preferredMode ?: _settings.value.defaultMode,
+            macAddress = existing?.macAddress,
+            iconKey = iconKey,
+            pcNodeId = pcNodeId,
+            customRelayUrl = parsed.customRelayUrl ?: existing?.customRelayUrl,
+            allowLan = lanNorm.isNotBlank() || (existing?.allowLan ?: true),
+        )
+        prefs.upsertProfile(initialProfile)
+        prefs.setActivePcId(initialProfile.id)
+        _activePcId.value = initialProfile.id
+        _pcStates.update { map ->
+            map + (initialProfile.id to PcRuntimeState(
+                profile = initialProfile,
+                isOnline = true,
+                activeUrl = lanNorm.ifBlank { existing?.activeBaseUrl.orEmpty() },
+                transportMode = TransportPathMode.CONNECTING,
+                tokenExpired = false,
+            ))
+        }
+        probeSavedPcsFailover(_networkKind.value)
+        return initialProfile
     }
 
     fun updatePcMetadata(
@@ -1129,6 +1428,10 @@ class MultiPcCoordinator(
 
     fun forgetPc(pcId: String) {
         scope.launch {
+            _pcStates.value[pcId]?.profile?.pcNodeId?.let { nid ->
+                tunnelBridge.closeLocalProxy(nid)
+            }
+            failoverPolicy.reset(pcId)
             wsClients.keys.filter { it.pcId == pcId }.forEach { disconnectSessionSocket(it) }
             pcEventJobs.remove(pcId)?.cancel()
             pcEventClients.remove(pcId)?.close()
@@ -2388,7 +2691,11 @@ class MultiPcCoordinator(
         }
     }
 
-    private fun ensureSessionSocketConnected(pcId: String, summary: SessionSummaryDto) {
+    private fun ensureSessionSocketConnected(
+        pcId: String,
+        summary: SessionSummaryDto,
+        initialLastEventId: Long = 0L,
+    ) {
         val key = SessionKey(pcId, summary.id)
         val pcState = _pcStates.value[pcId] ?: return
         val baseUrl = resolveReachableBaseUrl(pcState.profile)
@@ -2425,6 +2732,9 @@ class MultiPcCoordinator(
             token = pcState.profile.accessToken,
             scope = scope,
         )
+        if (initialLastEventId > 0L) {
+            client.setLastEventId(initialLastEventId)
+        }
         wsClients[key] = client
         wsJobs[key] = scope.launch {
             launch {

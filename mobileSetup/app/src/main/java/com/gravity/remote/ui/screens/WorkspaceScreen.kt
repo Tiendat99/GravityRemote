@@ -145,6 +145,7 @@ import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.data.remote.PairV2UiState
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.data.remote.WsConnectionState
 import com.gravity.remote.discovery.QrPayloadParser
@@ -157,12 +158,14 @@ import com.gravity.remote.ui.components.InlineLoadingBanner
 import com.gravity.remote.ui.components.InteractiveChoiceCard
 import com.gravity.remote.ui.components.LivePlanChecklistCard
 import com.gravity.remote.ui.components.MarkdownCodeView
+import com.gravity.remote.ui.components.PairV2ProgressDialog
 import com.gravity.remote.ui.components.ParsedFileLink
 import com.gravity.remote.ui.components.PcAvatarIcon
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.RemoteAuthImage
 import com.gravity.remote.ui.components.ResourceCardView
 import com.gravity.remote.ui.components.SessionControlSheet
+import com.gravity.remote.ui.components.TransportModeBadge
 import com.gravity.remote.ui.components.extractQuickReplySuggestions
 import com.gravity.remote.ui.components.formatTurnStats
 import com.gravity.remote.ui.components.parseFileLinkUri
@@ -207,6 +210,7 @@ fun WorkspaceScreen(
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
     val projectFilesMap by coordinator.projectFiles.collectAsState()
     val projectCapsMap by coordinator.projectCapabilities.collectAsState()
+    val pairV2State by coordinator.pairV2State.collectAsState()
 
     val activeProject = pcState?.projects?.firstOrNull { it.id == activeProjectId }
         ?: pcState?.projects?.firstOrNull()
@@ -472,7 +476,16 @@ fun WorkspaceScreen(
                         color = palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (pcState != null) {
+                        TransportModeBadge(
+                            mode = pcState.transportMode,
+                            isOnline = pcState.isOnline,
+                            isVietnamese = strings.isVietnamese,
+                            rttMs = pcState.rttMs,
+                        )
+                    }
                 }
             }
 
@@ -1191,6 +1204,10 @@ fun WorkspaceScreen(
                 val parsed = QrPayloadParser.parse(raw)
                 if (parsed == null) {
                     coordinator.showToast(strings.invalidQrToast)
+                } else if (parsed.isPairV2) {
+                    coordinator.beginPairV2(parsed) {
+                        coordinator.showToast(strings.pairedPcToast(it.displayName))
+                    }
                 } else if (!parsed.pin.isNullOrBlank()) {
                     scope.launch {
                         isPairingQr = true
@@ -1211,6 +1228,14 @@ fun WorkspaceScreen(
                 }
             },
             onDismiss = { showQrScanner = false },
+        )
+    }
+
+    if (pairV2State !is PairV2UiState.Idle) {
+        PairV2ProgressDialog(
+            state = pairV2State,
+            isVietnamese = strings.isVietnamese,
+            onDismiss = { coordinator.cancelPairV2() },
         )
     }
 

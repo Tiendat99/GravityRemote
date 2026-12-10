@@ -17,6 +17,7 @@
       connected: "Đã kết nối",
       reconnecting: "Đang kết nối lại",
       approvalBadge: "CẦN PHÊ DUYỆT",
+      dangerBadge: "LỆNH NGUY HIỂM · CHỈ CHO PHÉP 1 LẦN",
       allowOnce: "Cho phép",
       allowAlways: "Luôn cho",
       deny: "Từ chối",
@@ -61,6 +62,7 @@
       connected: "Connected",
       reconnecting: "Reconnecting",
       approvalBadge: "APPROVAL REQUIRED",
+      dangerBadge: "HIGH RISK · ALLOW ONCE ONLY",
       allowOnce: "Allow once",
       allowAlways: "Always",
       deny: "Deny",
@@ -118,6 +120,26 @@
   document.documentElement.setAttribute("data-theme", state.theme);
   const $ = (id) => document.getElementById(id);
 
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearEl(node) {
+    if (node) node.replaceChildren();
+  }
+
+  function isSafeHttpUrl(url) {
+    return /^https?:\/\//i.test(String(url || "").trim());
+  }
+
+  function isSafeRelativeMediaUrl(url) {
+    const s = String(url || "").trim();
+    return s.startsWith("/") && !s.startsWith("//");
+  }
+
   function applyLang() {
     const tr = t();
     $("pair-title").textContent = tr.pairTitle;
@@ -149,14 +171,21 @@
   function setBtnSpin(btn, spinning, label) {
     if (!btn) return;
     if (spinning) {
-      if (!btn.dataset.orig) btn.dataset.orig = btn.innerHTML;
+      if (!btn._origNodes) {
+        btn._origNodes = Array.from(btn.childNodes).map((n) => n.cloneNode(true));
+      }
       btn.disabled = true;
       btn.classList.add("is-loading");
-      btn.innerHTML = `<span class="spinner"></span>${label ? "<span>" + esc(label) + "</span>" : ""}`;
+      const nodes = [el("span", "spinner")];
+      if (label) nodes.push(el("span", "", label));
+      btn.replaceChildren(...nodes);
     } else {
       btn.disabled = false;
       btn.classList.remove("is-loading");
-      if (btn.dataset.orig) { btn.innerHTML = btn.dataset.orig; delete btn.dataset.orig; }
+      if (btn._origNodes) {
+        btn.replaceChildren(...btn._origNodes);
+        delete btn._origNodes;
+      }
     }
   }
 
@@ -209,6 +238,15 @@
     return data;
   }
 
+  async function requestWsTicket() {
+    try {
+      const data = await api("/api/auth/ws-ticket", { method: "POST", body: "{}" });
+      return data && data.ticket ? String(data.ticket) : "";
+    } catch {
+      return "";
+    }
+  }
+
   function showPairScreen(msg) {
     if (state.ws) { try { state.ws.close(); } catch {} state.ws = null; }
     pairScreen.classList.add("active");
@@ -230,14 +268,20 @@
     else renderWelcome();
   }
 
-  function connectEventsWs() {
+  async function connectEventsWs() {
     if (!state.token) return;
     if (state.eventsWs) { try { state.eventsWs.close(); } catch {} }
+    const ticket = await requestWsTicket();
     const wsBase = state.baseUrl.replace(/^http/i, "ws");
-    const ws = new WebSocket(`${wsBase}/ws/events`);
+    const wsUrl = ticket
+      ? `${wsBase}/ws/events?ticket=${encodeURIComponent(ticket)}`
+      : `${wsBase}/ws/events`;
+    const ws = new WebSocket(wsUrl);
     state.eventsWs = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "auth", token: state.token }));
+      if (!ticket) {
+        ws.send(JSON.stringify({ type: "auth", token: state.token }));
+      }
     };
     ws.onmessage = (ev) => {
       try {
@@ -256,10 +300,19 @@
   function renderWelcome() {
     const tr = t();
     $("chat-title").textContent = tr.newChatTitle;
-    $("chat-feed").innerHTML = `<div class="muted" style="margin:auto;text-align:center;max-width:300px;line-height:1.6;">
-      <strong style="color:var(--text);font-size:18px;display:block;margin-bottom:6px;">${esc(tr.welcomeTitle)}</strong>
-      ${esc(tr.welcomeSub)}
-    </div>`;
+    const wrap = el("div", "muted");
+    wrap.style.margin = "auto";
+    wrap.style.textAlign = "center";
+    wrap.style.maxWidth = "300px";
+    wrap.style.lineHeight = "1.6";
+    const title = el("strong", "", tr.welcomeTitle);
+    title.style.color = "var(--text)";
+    title.style.fontSize = "18px";
+    title.style.display = "block";
+    title.style.marginBottom = "6px";
+    wrap.appendChild(title);
+    wrap.appendChild(document.createTextNode(tr.welcomeSub));
+    $("chat-feed").replaceChildren(wrap);
   }
 
   $("btn-theme").onclick = () => {
@@ -332,7 +385,7 @@
     const data = await api("/api/projects");
     state.projects = data.projects || [];
     const sel = $("sel-project");
-    sel.innerHTML = "";
+    clearEl(sel);
     for (const p of state.projects) {
       const opt = document.createElement("option");
       opt.value = p.id;
@@ -345,7 +398,7 @@
     const data = await api("/api/models");
     state.models = data.models || [];
     const sel = $("sel-model");
-    sel.innerHTML = "";
+    clearEl(sel);
     for (const m of state.models) {
       const opt = document.createElement("option");
       opt.value = m.id;
@@ -390,23 +443,34 @@
 
   function makeConvRow(c, showProjectPill) {
     const tr = t();
-    const item = document.createElement("div");
+    const item = el("div", "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : ""));
     const isRunning = c.status === "running" || c.status === "initializing";
-    item.className = "conv-item" + (c.active_session_id === state.sessionId || c.id === state.sessionId ? " active" : "");
     const srcLabel = c.source === "desktop" ? tr.srcDesktop : (c.source === "cli" ? tr.srcCli : tr.srcMobile);
-    const meta = showProjectPill ? `${esc(c.project_name)} · ${srcLabel}` : srcLabel;
-    item.innerHTML = `<div class="conv-title">${isRunning ? '<span class="live-dot" style="margin-right:6px;"></span>' : ""}${esc(c.title || c.project_name)}</div>
-      <div class="conv-meta">${meta}</div>`;
+    const metaText = showProjectPill ? `${c.project_name || ""} · ${srcLabel}` : srcLabel;
+
+    const titleEl = el("div", "conv-title");
+    if (isRunning) {
+      const dot = el("span", "live-dot");
+      dot.style.marginRight = "6px";
+      titleEl.appendChild(dot);
+    }
+    titleEl.appendChild(document.createTextNode(c.title || c.project_name || ""));
+    const metaEl = el("div", "conv-meta", metaText);
+    item.appendChild(titleEl);
+    item.appendChild(metaEl);
+
     item.onclick = async () => {
       item.style.opacity = "0.65";
-      item.insertAdjacentHTML("beforeend", '<span class="spinner" style="margin-top:4px;"></span>');
+      const sp = el("span", "spinner");
+      sp.style.marginTop = "4px";
+      item.appendChild(sp);
       try {
         const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
         state.sessionId = res.session_id;
         state.lastEventId = 0;
         localStorage.setItem("gr_session", state.sessionId);
         $("chat-title").textContent = res.title || c.title || "Antigravity";
-        $("chat-feed").innerHTML = "";
+        clearEl($("chat-feed"));
         state.activityRow = null;
         state.assistantBubble = null;
         state.assistantRawText = "";
@@ -425,27 +489,28 @@
   function renderConversations() {
     const tr = t();
     const q = ($("history-search").value || "").trim().toLowerCase();
-    let list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
-    const el = $("conversations-list");
-    el.innerHTML = "";
+    const list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
+    const listEl = $("conversations-list");
+    clearEl(listEl);
 
     if (state.drawerViewMode === "running") {
       const activeList = list.filter((c) => c.status === "running" || c.status === "initializing" || c.status === "idle");
       if (activeList.length === 0) {
-        el.innerHTML = `<div class="muted" style="padding:12px;">${esc(tr.noRunning)}</div>`;
+        const empty = el("div", "muted", tr.noRunning);
+        empty.style.padding = "12px";
+        listEl.appendChild(empty);
         return;
       }
-      for (const c of activeList) el.appendChild(makeConvRow(c, true));
+      for (const c of activeList) listEl.appendChild(makeConvRow(c, true));
       return;
     }
 
     if (state.drawerViewMode === "recent") {
       const sorted = [...list].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
-      for (const c of sorted) el.appendChild(makeConvRow(c, true));
+      for (const c of sorted) listEl.appendChild(makeConvRow(c, true));
       return;
     }
 
-    // Group by project with Expand/Collapse
     const groups = new Map();
     for (const c of list) {
       const pid = c.project_id || c.project_name || "other";
@@ -455,63 +520,116 @@
     for (const g of groups.values()) {
       const hasRunning = g.items.some((i) => i.status === "running" || i.status === "initializing");
       const collapsed = !q && !hasRunning && state.collapsedProjects.has(g.id);
-      const hdr = document.createElement("div");
-      hdr.className = "proj-group-hdr";
-      hdr.innerHTML = `<div class="proj-group-left">
-        <span class="proj-chevron ${collapsed ? "" : "open"}">▶</span>
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
-        ${hasRunning ? '<span class="live-dot"></span>' : ""}
-      </div><span>${g.items.length}</span>`;
+      const hdr = el("div", "proj-group-hdr");
+      const left = el("div", "proj-group-left");
+      left.appendChild(el("span", "proj-chevron" + (collapsed ? "" : " open"), "▶"));
+      const nameSpan = el("span", "", g.name);
+      nameSpan.style.overflow = "hidden";
+      nameSpan.style.textOverflow = "ellipsis";
+      nameSpan.style.whiteSpace = "nowrap";
+      left.appendChild(nameSpan);
+      if (hasRunning) left.appendChild(el("span", "live-dot"));
+      hdr.appendChild(left);
+      hdr.appendChild(el("span", "", String(g.items.length)));
       hdr.onclick = () => {
         if (state.collapsedProjects.has(g.id)) state.collapsedProjects.delete(g.id);
         else state.collapsedProjects.add(g.id);
         localStorage.setItem("gr_collapsed_projs", JSON.stringify([...state.collapsedProjects]));
         renderConversations();
       };
-      el.appendChild(hdr);
+      listEl.appendChild(hdr);
       if (!collapsed) {
-        for (const c of g.items) el.appendChild(makeConvRow(c, false));
+        for (const c of g.items) listEl.appendChild(makeConvRow(c, false));
       }
     }
   }
   $("history-search").addEventListener("input", renderConversations);
 
-  function esc(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  /**
+   * 100% DOM-safe inline Markdown renderer (zero HTML string concatenation / zero innerHTML).
+   * Strictly blocks javascript:, data:, vbscript:, and raw HTML tags (rendered as inert text).
+   */
+  function appendInlineMd(parent, raw) {
+    const str = String(raw || "");
+    const tokenRe = /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+    let lastIdx = 0;
+    let match;
+
+    while ((match = tokenRe.exec(str)) !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(str.slice(lastIdx, match.index)));
+      }
+      if (match[1] !== undefined && match[2] !== undefined) {
+        // Image ![alt](src)
+        const alt = match[1];
+        const src = match[2].trim();
+        let resolved = "";
+        if (isSafeHttpUrl(src) || isSafeRelativeMediaUrl(src)) {
+          resolved = src;
+        } else if (!/^[a-z][a-z0-9+.-]*:/i.test(src)) {
+          resolved = `${state.baseUrl}/api/media?path=${encodeURIComponent(src)}&token=${encodeURIComponent(state.token)}`;
+        }
+        if (resolved) {
+          const img = el("img", "md-img");
+          img.src = resolved;
+          img.alt = alt;
+          img.loading = "lazy";
+          parent.appendChild(img);
+        } else {
+          parent.appendChild(document.createTextNode(match[0]));
+        }
+      } else if (match[3] !== undefined && match[4] !== undefined) {
+        // Link [label](href)
+        const label = match[3];
+        const href = match[4].trim();
+        if (isSafeHttpUrl(href)) {
+          const a = el("a", "", label);
+          a.href = href;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          parent.appendChild(a);
+        } else if (/^file:\/\//i.test(href)) {
+          const chip = el("span", "md-file-chip", "📄 " + label);
+          chip.title = href;
+          parent.appendChild(chip);
+        } else {
+          // Reject javascript:, vbscript:, data: links as plain text
+          parent.appendChild(document.createTextNode(label));
+        }
+      } else if (match[5] !== undefined) {
+        parent.appendChild(el("code", "", match[5]));
+      } else if (match[6] !== undefined) {
+        const strong = el("strong");
+        strong.appendChild(el("em", "", match[6]));
+        parent.appendChild(strong);
+      } else if (match[7] !== undefined) {
+        parent.appendChild(el("strong", "", match[7]));
+      } else if (match[8] !== undefined) {
+        parent.appendChild(el("del", "", match[8]));
+      } else if (match[9] !== undefined) {
+        parent.appendChild(el("em", "", match[9]));
+      }
+      lastIdx = tokenRe.lastIndex;
+    }
+
+    if (lastIdx < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(lastIdx)));
+    }
   }
 
-  function renderInlineMd(raw) {
-    let s = esc(raw);
-    s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
-      const url = src.startsWith("http") || src.startsWith("/")
-        ? src
-        : `${state.baseUrl}/api/media?path=${encodeURIComponent(src)}&token=${encodeURIComponent(state.token)}`;
-      return `<img class="md-img" src="${esc(url)}" alt="${alt}" loading="lazy" />`;
-    });
-    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
-      if (/^https?:\/\//i.test(href)) {
-        return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-      }
-      if (/^file:\/\//i.test(href)) {
-        return `<span class="md-file-chip" title="${esc(href)}">📄 ${label}</span>`;
-      }
-      return label;
-    });
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-    s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    s = s.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
-    return s;
-  }
-
-  function renderMarkdownSafe(md) {
+  /**
+   * 100% DOM-safe block Markdown renderer returning a DocumentFragment.
+   */
+  function renderMarkdownDom(md) {
     const tr = t();
+    const frag = document.createDocumentFragment();
     const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
-    let html = "";
     let i = 0;
+
     while (i < lines.length) {
       const line = lines[i];
+
+      // Fenced code block
       if (line.trim().startsWith("```")) {
         const lang = line.trim().slice(3).trim();
         const codeLines = [];
@@ -521,10 +639,27 @@
           i++;
         }
         if (i < lines.length) i++;
-        const code = codeLines.join("\n");
-        html += `<div class="md-code-wrap"><div class="md-code-hdr"><span>${esc(lang || "code")}</span><button type="button" class="md-copy-btn">${esc(tr.copy)}</button></div><pre><code>${esc(code)}</code></pre></div>`;
+        const codeText = codeLines.join("\n");
+
+        const wrap = el("div", "md-code-wrap");
+        const hdr = el("div", "md-code-hdr");
+        hdr.appendChild(el("span", "", lang || "code"));
+        const copyBtn = el("button", "md-copy-btn", tr.copy);
+        copyBtn.type = "button";
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(codeText);
+          copyBtn.textContent = t().copied;
+          setTimeout(() => { copyBtn.textContent = t().copy; }, 1400);
+        };
+        hdr.appendChild(copyBtn);
+        const pre = el("pre");
+        pre.appendChild(el("code", "", codeText));
+        wrap.appendChild(hdr);
+        wrap.appendChild(pre);
+        frag.appendChild(wrap);
         continue;
       }
+
       // GFM Table
       if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
         const splitRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
@@ -535,74 +670,120 @@
           rows.push(splitRow(lines[i]));
           i++;
         }
-        html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${headers.map((_, idx) => `<td>${renderInlineMd(r[idx] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+        const wrap = el("div", "md-table-wrap");
+        const table = el("table", "md-table");
+        const thead = el("thead");
+        const trHead = el("tr");
+        for (const h of headers) {
+          const th = el("th");
+          appendInlineMd(th, h);
+          trHead.appendChild(th);
+        }
+        thead.appendChild(trHead);
+        table.appendChild(thead);
+
+        const tbody = el("tbody");
+        for (const r of rows) {
+          const trRow = el("tr");
+          for (let idx = 0; idx < headers.length; idx++) {
+            const td = el("td");
+            appendInlineMd(td, r[idx] || "");
+            trRow.appendChild(td);
+          }
+          tbody.appendChild(trRow);
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        frag.appendChild(wrap);
         continue;
       }
-      // Callout
+
+      // GitHub Callout
       const calloutMatch = line.match(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
       if (calloutMatch) {
         const kind = calloutMatch[1].toUpperCase();
-        const cls = (kind === "WARNING") ? "warn" : (kind === "CAUTION" ? "err" : "");
-        const body = [calloutMatch[2]];
+        const cls = kind === "WARNING" ? "warn" : (kind === "CAUTION" ? "err" : "");
+        const bodyLines = [calloutMatch[2]];
         i++;
         while (i < lines.length && lines[i].startsWith(">")) {
-          body.push(lines[i].replace(/^>\s?/, ""));
+          bodyLines.push(lines[i].replace(/^>\s?/, ""));
           i++;
         }
-        html += `<div class="md-callout ${cls}"><strong>${esc(kind)}</strong><br/>${renderInlineMd(body.join("\n")).replace(/\n/g, "<br/>")}</div>`;
+        const box = el("div", "md-callout" + (cls ? " " + cls : ""));
+        box.appendChild(el("strong", "", kind));
+        box.appendChild(document.createElement("br"));
+        bodyLines.forEach((bl, idx) => {
+          if (idx > 0) box.appendChild(document.createElement("br"));
+          appendInlineMd(box, bl);
+        });
+        frag.appendChild(box);
         continue;
       }
+
+      // Headings
       if (/^#{1,3}\s+/.test(line)) {
         const lvl = line.match(/^(#{1,3})/)[1].length;
-        html += `<h${lvl}>${renderInlineMd(line.replace(/^#{1,3}\s+/, ""))}</h${lvl}>`;
+        const h = el("h" + lvl);
+        appendInlineMd(h, line.replace(/^#{1,3}\s+/, ""));
+        frag.appendChild(h);
         i++;
         continue;
       }
+
+      // Task list
       if (/^\s*[-*]\s+\[[ xX]\]\s+/.test(line)) {
-        html += "<ul>";
+        const ul = el("ul");
         while (i < lines.length && /^\s*[-*]\s+\[[ xX]\]\s+/.test(lines[i])) {
           const checked = /\[[xX]\]/.test(lines[i]);
           const txt = lines[i].replace(/^\s*[-*]\s+\[[ xX]\]\s+/, "");
-          html += `<li>${checked ? "☑" : "☐"} ${renderInlineMd(txt)}</li>`;
+          const li = el("li");
+          li.appendChild(document.createTextNode((checked ? "☑ " : "☐ ")));
+          appendInlineMd(li, txt);
+          ul.appendChild(li);
           i++;
         }
-        html += "</ul>";
+        frag.appendChild(ul);
         continue;
       }
+
+      // Unordered list
       if (/^\s*[-*]\s+/.test(line)) {
-        html += "<ul>";
+        const ul = el("ul");
         while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          html += `<li>${renderInlineMd(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`;
+          const li = el("li");
+          appendInlineMd(li, lines[i].replace(/^\s*[-*]\s+/, ""));
+          ul.appendChild(li);
           i++;
         }
-        html += "</ul>";
+        frag.appendChild(ul);
         continue;
       }
+
+      // Ordered list
       if (/^\s*\d+\.\s+/.test(line)) {
-        html += "<ol>";
+        const ol = el("ol");
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          html += `<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`;
+          const li = el("li");
+          appendInlineMd(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
+          ol.appendChild(li);
           i++;
         }
-        html += "</ol>";
+        frag.appendChild(ol);
         continue;
       }
-      if (line.trim() === "") { i++; continue; }
-      html += `<p>${renderInlineMd(line)}</p>`;
+
+      if (line.trim() === "") {
+        i++;
+        continue;
+      }
+
+      const p = el("p");
+      appendInlineMd(p, line);
+      frag.appendChild(p);
       i++;
     }
-    return html;
-  }
 
-  function wireCopyButtons(root) {
-    root.querySelectorAll(".md-copy-btn").forEach((b) => {
-      b.onclick = () => {
-        const code = b.closest(".md-code-wrap")?.querySelector("code")?.textContent || "";
-        navigator.clipboard?.writeText(code);
-        b.textContent = t().copied;
-        setTimeout(() => { b.textContent = t().copy; }, 1400);
-      };
-    });
+    return frag;
   }
 
   async function createSession(projectId) {
@@ -617,21 +798,26 @@
     state.activityRow = null;
     state.assistantBubble = null;
     localStorage.setItem("gr_session", state.sessionId);
-    $("chat-feed").innerHTML = "";
+    clearEl($("chat-feed"));
     connectWs(state.sessionId);
     loadConversations();
   }
 
-  function connectWs(sessionId) {
+  async function connectWs(sessionId) {
     if (state.ws) { try { state.ws.close(); } catch {} }
+    const ticket = await requestWsTicket();
     const wsBase = state.baseUrl.replace(/^http/i, "ws");
-    const url = `${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}`;
+    const url = ticket
+      ? `${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}?ticket=${encodeURIComponent(ticket)}&last_event_id=${state.lastEventId}`
+      : `${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}`;
     const ws = new WebSocket(url);
     state.ws = ws;
 
     ws.onopen = () => {
       state.reconnectDelay = 1000;
-      ws.send(JSON.stringify({ type: "auth", token: state.token, last_event_id: state.lastEventId }));
+      if (!ticket) {
+        ws.send(JSON.stringify({ type: "auth", token: state.token, last_event_id: state.lastEventId }));
+      }
       $("ws-dot").className = "dot online";
       $("ws-label").textContent = t().connected;
     };
@@ -663,10 +849,8 @@
   }
 
   function appendUserBubble(text) {
-    if (!state.sessionId || $("chat-feed").querySelector(".muted")) $("chat-feed").innerHTML = "";
-    const div = document.createElement("div");
-    div.className = "msg user";
-    div.textContent = text;
+    if (!state.sessionId || $("chat-feed").querySelector(".muted")) clearEl($("chat-feed"));
+    const div = el("div", "msg user", text);
     $("chat-feed").appendChild(div);
     state.assistantBubble = null;
     finalizeActivityRow();
@@ -675,8 +859,7 @@
 
   function ensureActivityRow() {
     if (state.activityRow) return state.activityRow;
-    const row = document.createElement("div");
-    row.className = "muted";
+    const row = el("div", "muted");
     row.style.fontSize = "12.5px";
     row.style.padding = "2px 0";
     row._steps = 0;
@@ -703,7 +886,7 @@
     const tr = t();
     switch (ev.type) {
       case "history_replace":
-        $("chat-feed").innerHTML = "";
+        clearEl($("chat-feed"));
         state.assistantBubble = null;
         state.activityRow = null;
         for (const item of ev.events || []) handleEvent(item);
@@ -733,24 +916,22 @@
       case "text_delta":
         finalizeActivityRow();
         if (!state.assistantBubble) {
-          const b = document.createElement("div");
-          b.className = "msg assistant md-body";
+          const b = el("div", "msg assistant md-body");
           $("chat-feed").appendChild(b);
           state.assistantBubble = b;
           state.assistantRawText = "";
         }
         state.assistantRawText += ev.text || "";
-        state.assistantBubble.innerHTML = renderMarkdownSafe(state.assistantRawText);
-        wireCopyButtons(state.assistantBubble);
+        state.assistantBubble.replaceChildren(renderMarkdownDom(state.assistantRawText));
         scrollFeed();
         break;
       case "media_block": {
-        const url = ev.url && ev.url.startsWith("/")
-          ? `${state.baseUrl}${ev.url}?token=${encodeURIComponent(state.token)}`
-          : (ev.url || "");
+        const rawUrl = String(ev.url || "");
+        const url = isSafeRelativeMediaUrl(rawUrl)
+          ? `${state.baseUrl}${rawUrl}?token=${encodeURIComponent(state.token)}`
+          : (isSafeHttpUrl(rawUrl) ? rawUrl : "");
         if (url) {
-          const img = document.createElement("img");
-          img.className = "md-img";
+          const img = el("img", "md-img");
           img.src = url;
           img.alt = ev.alt || "Image";
           $("chat-feed").appendChild(img);
@@ -770,25 +951,25 @@
         state.assistantBubble = null;
         state.assistantRawText = "";
         break;
-      case "error":
+      case "error": {
         setRunning(false);
         finalizeActivityRow();
-        const er = document.createElement("div");
-        er.className = "error-box";
-        er.textContent = ev.message || "Error";
+        const er = el("div", "error-box", ev.message || "Error");
         $("chat-feed").appendChild(er);
         scrollFeed();
         break;
+      }
     }
   }
 
   function showApproval(ev) {
     const tr = t();
     state.pendingApproval = ev.request_id;
+    $("lbl-approval-badge").textContent = ev.is_dangerous ? tr.dangerBadge : tr.approvalBadge;
     $("approval-title").textContent = ev.title || "";
     $("approval-detail").textContent = ev.detail || "";
     const actionsEl = document.querySelector(".approval-actions");
-    actionsEl.innerHTML = "";
+    clearEl(actionsEl);
     const opts = Array.isArray(ev.options) && ev.options.length > 0
       ? ev.options.map((o) => typeof o === "string"
         ? { optionId: o, name: o === "allow_once" ? tr.allowOnce : (o === "allow_always" ? tr.allowAlways : (o === "deny" ? tr.deny : o)), kind: o }
@@ -799,10 +980,14 @@
           { optionId: "deny", name: tr.deny, kind: "reject_once" },
         ];
     for (const opt of opts) {
-      const btn = document.createElement("button");
       const k = (opt.kind || "").toLowerCase();
-      btn.className = "btn " + (k.includes("reject") || k === "deny" ? "btn-deny" : (k.includes("always") ? "btn-always" : "btn-allow"));
-      btn.textContent = opt.name;
+      if (ev.clamp_to_allow_once && k.includes("always")) continue;
+      const btn = el(
+        "button",
+        "btn " + (k.includes("reject") || k === "deny" ? "btn-deny" : (k.includes("always") ? "btn-always" : "btn-allow")),
+        opt.name
+      );
+      btn.type = "button";
       btn.onclick = () => {
         if (!state.ws || !state.pendingApproval) return;
         state.ws.send(JSON.stringify({
@@ -873,12 +1058,9 @@
       const data = await api(`/api/projects/${encodeURIComponent(pid)}/diff`);
       $("diff-branch").textContent = t().branch + " " + (data.branch || "-");
       const filesEl = $("diff-files");
-      filesEl.innerHTML = "";
+      clearEl(filesEl);
       for (const f of data.files || []) {
-        const chip = document.createElement("div");
-        chip.className = "card";
-        chip.textContent = `${f.status}  ${f.path}`;
-        filesEl.appendChild(chip);
+        filesEl.appendChild(el("div", "card", `${f.status}  ${f.path}`));
       }
       $("diff-view").textContent = data.diff_text || t().noChanges;
     } finally {
@@ -892,29 +1074,36 @@
     try {
       const data = await api("/api/usage");
       const container = $("usage-cards");
-      container.innerHTML = "";
+      clearEl(container);
       const groups = data.parsed?.groups || [];
       if (groups.length === 0) {
-        const pre = document.createElement("pre");
-        pre.className = "card";
-        pre.textContent = data.raw_text || t().noUsage;
-        container.appendChild(pre);
+        container.appendChild(el("pre", "card", data.raw_text || t().noUsage));
         return;
       }
       for (const g of groups) {
-        const card = document.createElement("div");
-        card.className = "card";
-        let html = `<strong>${esc(g.name)}</strong>`;
+        const card = el("div", "card");
+        card.appendChild(el("strong", "", g.name || ""));
         for (const b of g.buckets || []) {
-          const pct = Math.round((b.remaining_fraction || 0) * 100);
-          html += `<div style="margin-top:8px;">
-            <div style="display:flex;justify-content:space-between;font-size:12px;">
-              <span>${esc(b.name)}</span><span>${b.disabled ? "disabled" : pct + "%"}</span>
-            </div>
-            <div class="progress"><div style="width:${b.disabled ? 0 : pct}%"></div></div>
-          </div>`;
+          const pct = Math.max(0, Math.min(100, Math.round((b.remaining_fraction || 0) * 100)));
+          const block = el("div");
+          block.style.marginTop = "8px";
+
+          const row = el("div");
+          row.style.display = "flex";
+          row.style.justifyContent = "space-between";
+          row.style.fontSize = "12px";
+          row.appendChild(el("span", "", b.name || ""));
+          row.appendChild(el("span", "", b.disabled ? "disabled" : pct + "%"));
+          block.appendChild(row);
+
+          const prog = el("div", "progress");
+          const bar = el("div");
+          bar.style.width = (b.disabled ? 0 : pct) + "%";
+          prog.appendChild(bar);
+          block.appendChild(prog);
+
+          card.appendChild(block);
         }
-        card.innerHTML = html;
         container.appendChild(card);
       }
     } finally {

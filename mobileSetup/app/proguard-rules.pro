@@ -28,3 +28,13 @@
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+
+# UniFFI + JNA native bridge (libgravity_tunnel.so)
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class uniffi.** { *; }
+-keepclassmembers class uniffi.** { *; }
+-keep class com.gravity.remote.tunnel.** { *; }
+-dontwarn com.sun.jna.**
+-dontwarn java.awt.**

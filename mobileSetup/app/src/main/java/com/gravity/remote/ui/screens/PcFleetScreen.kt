@@ -72,17 +72,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.DiscoveredPc
 import com.gravity.remote.data.model.HostUpdateInfoResponse
+import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.data.remote.PairV2UiState
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
+import com.gravity.remote.ui.components.PairV2ProgressDialog
 import com.gravity.remote.ui.components.PcAvatarIcon
 import com.gravity.remote.ui.components.PcIdentityCatalog
 import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.SemanticBadge
 import com.gravity.remote.ui.components.SemanticTone
+import com.gravity.remote.ui.components.TransportModeBadge
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.launch
@@ -100,6 +104,7 @@ fun PcFleetScreen(
     val pcStates by coordinator.pcStates.collectAsState()
     val activePcId by coordinator.activePcId.collectAsState()
     val pendingAlerts by coordinator.pendingApprovals.collectAsState()
+    val pairV2State by coordinator.pairV2State.collectAsState()
     val scope = rememberCoroutineScope()
 
     var showQrScanner by remember { mutableStateOf(false) }
@@ -321,6 +326,11 @@ fun PcFleetScreen(
                 val parsed = QrPayloadParser.parse(raw)
                 if (parsed == null) {
                     coordinator.showToast(strings.invalidQrToast)
+                } else if (parsed.isPairV2) {
+                    coordinator.beginPairV2(parsed) {
+                        coordinator.showToast(strings.pairedPcToast(it.displayName))
+                        onOpenWorkspace()
+                    }
                 } else if (!parsed.pin.isNullOrBlank()) {
                     scope.launch {
                         val res = coordinator.pairAndSavePc(
@@ -347,6 +357,14 @@ fun PcFleetScreen(
                 }
             },
             onDismiss = { showQrScanner = false },
+        )
+    }
+
+    if (pairV2State !is PairV2UiState.Idle) {
+        PairV2ProgressDialog(
+            state = pairV2State,
+            isVietnamese = strings.isVietnamese,
+            onDismiss = { coordinator.cancelPairV2() },
         )
     }
 
@@ -642,7 +660,11 @@ private fun PcDeviceCard(
         }
 
         // Tier 2: Endpoint + concise badges
-        val urlText = runtime?.activeUrl?.ifBlank { dev.baseUrl } ?: dev.baseUrl
+        val urlText = if (runtime?.transportMode?.isIrohTunnel == true) {
+            "iroh://${runtime.profile.pcNodeId?.take(12).orEmpty()}... (E2EE)"
+        } else {
+            runtime?.activeUrl?.ifBlank { dev.baseUrl } ?: dev.baseUrl
+        }
         val agyVer = dev.agyVersion.ifBlank { "?" }
         val hostVerPart = runtime?.agentVersion?.takeIf { it.isNotBlank() }?.let { " · host v$it" }.orEmpty()
         Text(
@@ -659,6 +681,18 @@ private fun PcDeviceCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
+                TransportModeBadge(
+                    mode = runtime.transportMode,
+                    isOnline = isOnline,
+                    isVietnamese = strings.isVietnamese,
+                    rttMs = runtime.rttMs,
+                )
+                if (runtime.remotePaused) {
+                    SemanticBadge(
+                        text = if (strings.isVietnamese) "Remote tạm khóa" else "Remote Paused",
+                        tone = SemanticTone.WARN,
+                    )
+                }
                 SemanticBadge(strings.pcProjectsCount(runtime.projects.size), SemanticTone.NEUTRAL)
                 if (runtime.focusMode) {
                     SemanticBadge("Focus Mode", SemanticTone.ACCENT)

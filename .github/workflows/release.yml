@@ -101,12 +101,9 @@ jobs:
           if-no-files-found: error
 
   build-android:
-    name: Build Signed Android APK
+    name: Build Signed Android APK (with libgravity_tunnel.so)
     needs: verify-version
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: mobileSetup
 
     steps:
       - name: Checkout repository
@@ -118,10 +115,41 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pcSetup
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Build libgravity_tunnel.so & generate UniFFI Kotlin bindings
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          mkdir -p mobileSetup/app/src/main/jniLibs mobileSetup/app/build/generated/uniffi/kotlin
+          cd pcSetup
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../mobileSetup/app/src/main/jniLibs build -p gravity-mobile-bridge --release --locked
+          cargo run -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen -- \
+            generate --library ../mobileSetup/app/src/main/jniLibs/arm64-v8a/libgravity_tunnel.so \
+            --language kotlin --out-dir ../mobileSetup/app/build/generated/uniffi/kotlin
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Configure release signing keystore
+        working-directory: mobileSetup
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -150,15 +178,19 @@ jobs:
           fi
 
       - name: Make gradlew executable
+        working-directory: mobileSetup
         run: chmod +x gradlew
 
       - name: Run unit tests
+        working-directory: mobileSetup
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Build release APK
+        working-directory: mobileSetup
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Stage Android release artifact
+        working-directory: mobileSetup
         run: |
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release.apk ../dist/GravityRemote.apk
@@ -192,6 +224,25 @@ jobs:
         working-directory: release-assets
         run: sha256sum Gravity-Remote-Setup.exe GravityRemote.apk > SHA256SUMS.txt
 
+      - name: Sign PC release artifact with Ed25519 (optional secret)
+        working-directory: release-assets
+        env:
+          ED25519_SEED_HEX: ${{ secrets.RELEASE_ED25519_SEED_HEX }}
+        run: |
+          if [ -n "$ED25519_SEED_HEX" ]; then
+            python3 - <<'PY'
+          import base64, hashlib, os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          seed = bytes.fromhex(os.environ["ED25519_SEED_HEX"].strip())
+          sk = Ed25519PrivateKey.from_private_bytes(seed)
+          digest_hex = hashlib.sha256(open("Gravity-Remote-Setup.exe", "rb").read()).hexdigest()
+          sig = sk.sign(digest_hex.encode("ascii"))
+          open("Gravity-Remote-Setup.exe.sig", "w").write(base64.b64encode(sig).decode("ascii") + "\n")
+          PY
+          else
+            echo "::notice::RELEASE_ED25519_SEED_HEX secret not set; skipping Ed25519 signature."
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -201,5 +252,6 @@ jobs:
           prerelease: ${{ contains(needs.verify-version.outputs.tag, '-') }}
           files: |
             release-assets/Gravity-Remote-Setup.exe
+            release-assets/Gravity-Remote-Setup.exe.sig
             release-assets/GravityRemote.apk
             release-assets/SHA256SUMS.txt

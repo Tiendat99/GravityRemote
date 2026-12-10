@@ -4,9 +4,9 @@
 
 ## Scope & Sensitive Data
 
-Gravity Remote controls Antigravity sessions on a Windows PC over LAN or Tailscale. When contributing or configuring the project, always ensure:
+Gravity Remote controls AI coding sessions (Antigravity, Claude Code & OpenAI Codex) on a Windows PC over Direct LAN, Embedded Iroh E2EE mTLS, or Tailscale. When contributing or configuring the project, always ensure:
 
-- **Never commit** Android signing keys (`*.jks`, `*.keystore`, `keystore.properties`), personal SDK paths (`local.properties`), authentication tokens (`tokens.json`), or private keys (`*.pem`, `*.key`).
+- **Never commit** Android signing keys (`*.jks`, `*.keystore`, `keystore.properties`), personal SDK paths (`local.properties`), authentication tokens or DPAPI blobs (`tokens.json`, `tokens.dpapi`, `pc_identity.dpapi`), or private keys (`*.pem`, `*.key`).
 - Build artifacts (`*.exe`, `*.apk`, `pcSetup/*.WebView2/`) must stay out of Git (already excluded in [`.gitignore`](./.gitignore)).
 
 ## Reporting a Vulnerability
@@ -22,9 +22,9 @@ If you discover a vulnerability involving PIN/token authentication, WebSocket ha
 
 ## Phạm vi & Dữ liệu nhạy cảm
 
-Gravity Remote điều khiển phiên Antigravity trên PC Windows thông qua mạng LAN hoặc Tailscale. Khi đóng góp hoặc cấu hình dự án, luôn đảm bảo:
+Gravity Remote điều khiển các phiên lập trình AI (Antigravity, Claude Code & OpenAI Codex) trên PC Windows thông qua mạng LAN, Embedded Iroh E2EE mTLS hoặc Tailscale. Khi đóng góp hoặc cấu hình dự án, luôn đảm bảo:
 
-- **Không bao giờ commit** khóa ký Android (`*.jks`, `*.keystore`, `keystore.properties`), SDK path cá nhân (`local.properties`), token xác thực (`tokens.json`), hoặc private keys (`*.pem`, `*.key`).
+- **Không bao giờ commit** khóa ký Android (`*.jks`, `*.keystore`, `keystore.properties`), SDK path cá nhân (`local.properties`), token xác thực hoặc tệp DPAPI (`tokens.json`, `tokens.dpapi`, `pc_identity.dpapi`), hoặc private keys (`*.pem`, `*.key`).
 - Các file build artifact (`*.exe`, `*.apk`, `pcSetup/*.WebView2/`) phải nằm ngoài Git (đã được loại trừ trong [`.gitignore`](./.gitignore)).
 
 ## Báo cáo lỗ hổng bảo mật

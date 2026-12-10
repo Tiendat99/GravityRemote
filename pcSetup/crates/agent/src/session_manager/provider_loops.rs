@@ -28,6 +28,9 @@ use gravity_remote_core::win::HIDDEN_BG_CREATION_FLAGS;
 
 use super::acp_codec::{extension_for_mime, save_session_media_base64};
 use super::{PendingApproval, PromptImageAttachment, SessionCommand, SessionInner};
+use crate::danger::{
+    assess_approval, evaluate_project_mcp_trust, filter_options_for_assessment, McpTrustState,
+};
 
 /// Emits a normalized `ProviderEvent` into `SessionInner` using the standard Gravity Remote WS schema.
 pub(super) fn emit_provider_event(inner: &SessionInner, ev: ProviderEvent) {
@@ -353,23 +356,46 @@ pub(super) async fn run_claude_session_loop(
                                         }
                                     }
                                     let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
-                                    let options = json!([
+                                    let mcp_unapproved = matches!(
+                                        evaluate_project_mcp_trust(
+                                            &gravity_remote_core::config::load_or_default_config(),
+                                            std::path::Path::new(&inner.cwd),
+                                        ),
+                                        McpTrustState::Unapproved { .. }
+                                    );
+                                    let title_str = format!("Claude Code · {}", tool_name);
+                                    let assess = assess_approval(
+                                        &tool_name,
+                                        &title_str,
+                                        &detail,
+                                        &inner.cwd,
+                                        mcp_unapproved,
+                                    );
+                                    let raw_options = json!([
                                         {"optionId": "allow_once", "name": "Cho phép lần này", "kind": "allow_once"},
                                         {"optionId": "allow_always", "name": "Luôn cho phép", "kind": "allow_always"},
                                         {"optionId": "deny", "name": "Từ chối", "kind": "reject_once"}
                                     ]);
+                                    let options = filter_options_for_assessment(raw_options, &assess);
                                     let snap = inner.emit(json!({
                                         "type": "approval_required",
                                         "request_id": request_id,
-                                        "title": format!("Claude Code · {}", tool_name),
+                                        "title": title_str,
                                         "detail": detail,
                                         "options": options,
                                         "timeout_seconds": approval_timeout_secs,
+                                        "is_dangerous": assess.is_dangerous,
+                                        "danger_kinds": assess.kinds,
+                                        "requires_step_up": assess.requires_step_up,
+                                        "clamp_to_allow_once": assess.clamp_to_allow_once,
+                                        "command_prefix": assess.command_prefix,
+                                        "danger_reason": assess.reason,
                                     }));
                                     let (tx, mut rx) = oneshot::channel::<String>();
                                     *inner.pending_approval.lock().unwrap() = Some(PendingApproval {
                                         request_id: request_id.clone(),
                                         event_snapshot: snap,
+                                        assessment: assess,
                                         tx,
                                     });
                                     let deadline = tokio::time::Instant::now()
@@ -746,11 +772,15 @@ async fn run_codex_app_server_loop(
                                 "Codex · File Change".to_string()
                             };
                             let detail = serde_json::to_string_pretty(&params).unwrap_or_default();
-                            let options = json!([
+                            let tool_name = if is_cmd { "Bash" } else { "fileChange" };
+                            let assess =
+                                assess_approval(tool_name, &title, &detail, &inner.cwd, false);
+                            let raw_options = json!([
                                 {"optionId": "allow_once", "name": "Cho phép lần này", "kind": "allow_once"},
                                 {"optionId": "allow_always", "name": "Cho phép cả phiên", "kind": "allow_always"},
                                 {"optionId": "deny", "name": "Từ chối", "kind": "reject_once"}
                             ]);
+                            let options = filter_options_for_assessment(raw_options, &assess);
                             let snap = inner.emit(json!({
                                 "type": "approval_required",
                                 "request_id": req_id,
@@ -758,11 +788,18 @@ async fn run_codex_app_server_loop(
                                 "detail": detail,
                                 "options": options,
                                 "timeout_seconds": approval_timeout_secs,
+                                "is_dangerous": assess.is_dangerous,
+                                "danger_kinds": assess.kinds,
+                                "requires_step_up": assess.requires_step_up,
+                                "clamp_to_allow_once": assess.clamp_to_allow_once,
+                                "command_prefix": assess.command_prefix,
+                                "danger_reason": assess.reason,
                             }));
                             let (tx, mut arx) = oneshot::channel::<String>();
                             *inner.pending_approval.lock().unwrap() = Some(PendingApproval {
                                 request_id: req_id.clone(),
                                 event_snapshot: snap,
+                                assessment: assess,
                                 tx,
                             });
                             let deadline = tokio::time::Instant::now()

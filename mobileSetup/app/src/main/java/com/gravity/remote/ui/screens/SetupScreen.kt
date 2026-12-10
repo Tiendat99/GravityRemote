@@ -50,6 +50,9 @@ import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravitySwitch
 import com.gravity.remote.ui.components.GravityTonalButton
+import com.gravity.remote.ui.components.SemanticBadge
+import com.gravity.remote.ui.components.SemanticTone
+import com.gravity.remote.ui.components.TransportModeBadge
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import com.gravity.remote.update.AppUpdateManager
@@ -538,17 +541,64 @@ fun SetupScreen(
                             )
                             Text(activePc.profile.hostName, fontSize = 12.5.sp, color = palette.textSecondary)
                         }
-                        Text("LAN: ${activePc.profile.lanUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.accent)
+                        Text("LAN: ${activePc.profile.lanUrl.ifBlank { "-" }}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.accent)
                         if (!activePc.profile.tailscaleUrl.isNullOrBlank()) {
                             Text("Tailscale: ${activePc.profile.tailscaleUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.textSecondary)
                         }
+                        if (!activePc.profile.pcNodeId.isNullOrBlank()) {
+                            Text(
+                                text = "Node ID: ${activePc.profile.pcNodeId.take(16)}...",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        if (!activePc.profile.customRelayUrl.isNullOrBlank()) {
+                            Text(
+                                text = "Relay: ${activePc.profile.customRelayUrl}",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textMuted,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TransportModeBadge(
+                                mode = activePc.transportMode,
+                                isOnline = activePc.isOnline,
+                                isVietnamese = strings.isVietnamese,
+                                rttMs = activePc.rttMs,
+                            )
+                            SemanticBadge(
+                                text = if (coordinator.isIrohNativeAvailable) {
+                                    "Iroh Native: OK"
+                                } else {
+                                    "Iroh Local (-SkipNativeBuild)"
+                                },
+                                tone = if (coordinator.isIrohNativeAvailable) SemanticTone.OK else SemanticTone.NEUTRAL,
+                            )
+                        }
                         Text("Antigravity CLI: ${activePc.agyVersion.ifBlank { "-" }}", fontSize = 12.sp, color = palette.textMuted)
-                        if (onManageProjects != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                             GravityTonalButton(
-                                onClick = { onManageProjects(activePc.profile.id) },
-                                modifier = Modifier.padding(top = 4.dp),
+                                onClick = { coordinator.triggerFailoverProbe() },
                             ) {
-                                Text(strings.manageProjectsOnPcBtn(activePc.projects.size), fontSize = 12.5.sp, color = palette.accent, maxLines = 1, softWrap = false)
+                                Text(
+                                    text = if (strings.isVietnamese) "Kiểm tra Failover" else "Probe Transport",
+                                    fontSize = 12.5.sp,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (onManageProjects != null) {
+                                GravityTonalButton(
+                                    onClick = { onManageProjects(activePc.profile.id) },
+                                ) {
+                                    Text(strings.manageProjectsOnPcBtn(activePc.projects.size), fontSize = 12.5.sp, color = palette.accent, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     } else {

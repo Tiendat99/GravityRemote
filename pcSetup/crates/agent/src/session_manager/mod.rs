@@ -32,6 +32,10 @@ mod provider_loops;
 use acp_codec::safe_file_stem;
 use acp_loop::run_acp_session_loop;
 use provider_loops::{run_claude_session_loop, run_codex_session_loop};
+use crate::danger::{
+    assess_approval, clamp_approval_decision, filter_options_for_assessment, ClampedDecision,
+    DangerAssessment,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -154,6 +158,7 @@ enum SessionCommand {
 struct PendingApproval {
     request_id: String,
     event_snapshot: Value,
+    assessment: DangerAssessment,
     tx: oneshot::Sender<String>,
 }
 
@@ -1751,17 +1756,40 @@ impl SessionManager {
                         if text.contains("__TRIGGER_APPROVAL__") {
                             let (tx, rx) = oneshot::channel::<String>();
                             let req_id = "req_test_1".to_string();
+                            let detail_str = if text.contains("__DANGER_CMD__") {
+                                r#"{"command":"rm -rf ./important"}"#
+                            } else {
+                                "echo test"
+                            };
+                            let assess = assess_approval(
+                                "Bash",
+                                "Test Shell Command",
+                                detail_str,
+                                &inner_clone.cwd,
+                                false,
+                            );
+                            let opts = filter_options_for_assessment(
+                                json!(["allow_once", "allow_always", "deny"]),
+                                &assess,
+                            );
                             let snap = inner_clone.emit(json!({
                                 "type": "approval_required",
                                 "request_id": req_id,
                                 "title": "Test Shell Command",
-                                "detail": "echo test",
-                                "options": ["allow_once", "allow_always", "deny"],
+                                "detail": detail_str,
+                                "options": opts,
                                 "timeout_seconds": approval_timeout_secs,
+                                "is_dangerous": assess.is_dangerous,
+                                "danger_kinds": assess.kinds,
+                                "requires_step_up": assess.requires_step_up,
+                                "clamp_to_allow_once": assess.clamp_to_allow_once,
+                                "command_prefix": assess.command_prefix,
+                                "danger_reason": assess.reason,
                             }));
                             *inner_clone.pending_approval.lock().unwrap() = Some(PendingApproval {
                                 request_id: req_id.clone(),
                                 event_snapshot: snap,
+                                assessment: assess,
                                 tx,
                             });
                             let decision = match tokio::time::timeout(
@@ -1951,6 +1979,19 @@ impl SessionManager {
         request_id: &str,
         decision: &str,
     ) -> Result<(), String> {
+        self.resolve_approval_clamped(session_id, request_id, decision)
+            .map(|_| ())
+    }
+
+    /// Resolves a pending approval while enforcing server-side Danger Clamp (14 `DangerKind`s +
+    /// `Edit`/`Write` session-to-turn downgrade). Always clamps `allow_always -> allow_once`
+    /// when flagged, regardless of what the client submitted.
+    pub fn resolve_approval_clamped(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: &str,
+    ) -> Result<ClampedDecision, String> {
         let s = self
             .find_session(session_id)
             .ok_or_else(|| "Session not found".to_string())?;
@@ -1960,8 +2001,9 @@ impl SessionManager {
                 *guard = Some(pending);
                 return Err("Mismatched request_id".to_string());
             }
-            let _ = pending.tx.send(decision.to_string());
-            Ok(())
+            let clamped = clamp_approval_decision(decision, &pending.assessment);
+            let _ = pending.tx.send(clamped.effective_decision.clone());
+            Ok(clamped)
         } else {
             Err("No pending approval".to_string())
         }

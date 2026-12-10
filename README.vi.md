@@ -4,7 +4,7 @@
 
 # Gravity Remote
 
-**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ điện thoại Android qua Wi-Fi LAN hoặc Tailscale.**
+**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ điện thoại Android qua Wi-Fi LAN, 4G/5G độc lập (Embedded Iroh E2EE) hoặc Tailscale.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
@@ -45,17 +45,18 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **Focus Mode & Chế độ Chơi game Không Lag**: Bật **Focus Mode** từ Android hoặc System Tray để tắt màn hình PC ngay lập tức (tự sáng lại khi đụng phím/chuột), giữ PC thức hoàn toàn không ngủ (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), nâng độ ưu tiên xử lý prompt AI (`NORMAL_PRIORITY_CLASS`) và tạm dừng quét nền thừa. Hỗ trợ **Chế độ Chơi game** tự động (`SHQueryUserNotificationState`), Win32 native IP/MAC, `ProcessJobObject` và tự ngủ phiên nhàn rỗi.
 - **Đồng bộ Tức thì & Stream Realtime**: Win32 FileSystem Watcher (`config.json`, 3 kho lịch sử CLI, `.git/HEAD`), đồng bộ delta `/ws/events` (`sync_hello`), stream terminal tác vụ ANSI + dừng `Ctrl+C`, nút **Desktop Handoff** trên Tray và phục vụ ảnh `/api/media` an toàn.
 - **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) Sáng/Tối tại `assets/web_ui/` hỗ trợ Markdown/bảng, Drawer thu gọn/mở rộng, nút duyệt lệnh động và ghép đôi nhanh qua `?pin=`.
-- **Tự cập nhật từ xa & tại chỗ an toàn**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc chạy `Gravity Remote Setup.exe` — tải HTTPS từ GitHub Releases, xác thực **SHA-256**, dừng gọn listener cũ, giữ nguyên `config.json` & `tokens.json`, thay binary ngầm và tự khởi chạy lại agent.
+- **Đường hầm 4G/5G Độc lập & Bảo mật Chuyên sâu**: Tích hợp sẵn **Embedded Iroh** (`QUIC/TLS 1.3` Ed25519 mTLS) không cần mở port, ghép đôi QR `gravity://pair/v2` (OTPT 120s + đối chiếu mã SAS 6 ký tự), mã hóa khóa/token bằng **Windows DPAPI**, **Server-Side Danger Clamp** (chặn nâng quyền `allow-always` trên 14 nhóm lệnh nguy hiểm + khóa `.mcp.json` chưa duyệt), `ws-ticket` 30s dùng 1 lần, nhật ký `audit.jsonl`, nút Kill-Switch (**Tạm dừng Remote** / **Thu hồi tất cả**) trên Tray và Web UI dự phòng 100% DOM-safe kèm Strict CSP.
+- **Tự cập nhật từ xa & tại chỗ an toàn**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc chạy `Gravity Remote Setup.exe` — tải HTTPS từ GitHub Releases, xác thực **SHA-256 + chữ ký Ed25519**, dừng gọn listener cũ, giữ nguyên cấu hình & token DPAPI, thay binary ngầm và tự khởi chạy lại agent.
 
 </td>
 <td width="50%" valign="top">
 
 ### Ứng dụng Android (`mobileSetup/`)
-- **Sub-Account 2 Tầng (`PC -> CLI`) & Smart Startup**: Chuyển nhanh `PC -> Antigravity / Claude Code / Codex` (`AGY`/`CLD`/`CDX`) với Model, Mode, Reasoning Effort cô lập và bàn giao phiên chéo CLI. **Deterministic Smart Startup** (grace `1.5s`, ưu tiên #0 Deep-Link, tự chuyển mềm sang PC Online kèm Banner Quay lại/WoL & Anti-Surprise chip), quét Wi-Fi `/24`, mDNS, quét QR offline, Tailscale failover và Wake-on-LAN.
+- **Sub-Account 2 Tầng (`PC -> CLI`), Smart Startup & Chuyển mạch Thông minh**: Chuyển nhanh `PC -> Antigravity / Claude Code / Codex` (`AGY`/`CLD`/`CDX`) với Model, Mode, Reasoning Effort cô lập và bàn giao phiên chéo CLI. **Tự động chuyển mạch `Direct LAN -> Iroh P2P -> Iroh Relay`** kèm hysteresis 10s & badge trạng thái đường truyền, **Deterministic Smart Startup** (grace `1.5s`, ưu tiên #0 Deep-Link, tự chuyển mềm kèm Banner Quay lại/WoL & Anti-Surprise chip), quét Wi-Fi `/24`, mDNS, quét QR `gravity://pair/v2` + SAS, Tailscale và Wake-on-LAN.
 - **Điều khiển Focus Mode & Cập nhật Host từ xa**: Bật/tắt **Focus Mode** cho PC, nút 1 chạm **Tắt màn hình PC**, và kiểm tra / kích hoạt **Cập nhật PC Host từ GitHub Releases** kèm tiến trình realtime & cảnh báo phiên AI đang chạy ngay trên `PcFleetScreen` và `WorkspaceScreen`.
 - **Nav Bar Thông minh & Quản lý Đa PC**: Quản lý nhiều máy tính, CRUD dự án qua `ProjectManagerSheet` (nhập hợp nhất 3 CLI từ Desktop, `git init`), và `HistoryDrawer` hỗ trợ chuyển Sub-Account, công tắc *"Tất cả CLI"*, **Thu gọn/Mở rộng theo Dự án** và 3 chế độ lọc.
 - **Bộ Render Chat Thế hệ mới (AST + LaTeX + Mermaid) & Điều khiển Turn**: Parser CommonMark/GFM AST (`org.jetbrains:markdown`) kèm Incremental Block Cache & Streaming Closure Buffer, bảng GFM 2-pass, danh sách lồng nhau, **LaTeX Native Compose**, **sơ đồ Mermaid Native**, HTML `<details>`, Callout GitHub, liên kết `file:///` mở Code Viewer highlight cú pháp, ảnh Coil 3 + Lightbox Pro, Camera full-res EXIF & chọn nhiều ảnh, Long-Press Action Sheet + Chọn văn bản, Tìm trong chat (`1/N`), xếp hàng prompt, thẻ lựa chọn & duyệt lệnh retry-safe, Quick Reply chips và Xuất `.md`.
-- **Git, Terminal Stream, Bảo mật & Hệ sinh thái**: Xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa Sinh trắc học**, và **Widget Màn hình chính Android**.
+- **Git, Terminal Stream, Bảo mật & Hệ sinh thái**: Xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa & Xác thực Bước 2 Sinh trắc học (Step-Up Biometric)** cho lệnh nguy hiểm & chế độ `auto`, và **Widget Màn hình chính Android**.
 
 </td>
 </tr>

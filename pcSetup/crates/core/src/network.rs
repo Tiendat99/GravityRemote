@@ -396,6 +396,16 @@ pub fn generate_pairing_qr_svg(url: &str, pin: &str) -> Result<String, String> {
     generate_pairing_qr_svg_with_ts(url, pin, None)
 }
 
+pub fn generate_qr_svg_raw(payload: &str) -> Result<String, String> {
+    let code = QrCode::new(payload.as_bytes()).map_err(|e| format!("QR error: {}", e))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(180, 180)
+        .dark_color(svg::Color("#0f172a"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
 pub fn generate_pairing_qr_svg_with_ts(
     url: &str,
     pin: &str,
@@ -406,16 +416,10 @@ pub fn generate_pairing_qr_svg_with_ts(
         payload.push_str("&ts=");
         payload.push_str(&encode_uri_component(ts));
     }
-    let code = QrCode::new(payload.as_bytes()).map_err(|e| format!("QR error: {}", e))?;
-    Ok(code
-        .render::<svg::Color>()
-        .min_dimensions(180, 180)
-        .dark_color(svg::Color("#0f172a"))
-        .light_color(svg::Color("#ffffff"))
-        .build())
+    generate_qr_svg_raw(&payload)
 }
 
-fn encode_uri_component(raw: &str) -> String {
+pub fn encode_uri_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() * 2);
     for b in raw.as_bytes() {
         match b {

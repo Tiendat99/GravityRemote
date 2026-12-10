@@ -19,6 +19,7 @@ use gravity_remote_core::config::{
     remove_managed_project, save_config, BridgeConfig,
 };
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
+use gravity_remote_core::error_scrub::scrub_json_value;
 use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
 use gravity_remote_core::providers::claude::list_local_claude_conversations;
@@ -117,6 +118,22 @@ fn push_event(proxy: &EventLoopProxy<UiEvent>, payload: Value) {
 
 fn push_log(proxy: &EventLoopProxy<UiEvent>, msg: &str) {
     push_event(proxy, json!({ "type": "log", "message": msg }));
+}
+
+fn post_local_agent_security(port: u16, path: &str, body_json: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::net::TcpStream;
+    let addr = format!("127.0.0.1:{}", port);
+    let mut stream = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path,
+        addr,
+        body_json.len(),
+        body_json
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn push_action_status(proxy: &EventLoopProxy<UiEvent>, action: &str, status: &str, message: &str) {
@@ -226,6 +243,12 @@ fn merge_config_from_ipc(val: &Value) -> BridgeConfig {
     }
     if let Some(lang) = val.get("language").and_then(|v| v.as_str()) {
         cfg.language = Lang::from_code(lang).as_code().to_string();
+    }
+    if let Some(allow_lan) = val.get("allow_lan").and_then(|v| v.as_bool()) {
+        cfg.remote.allow_lan = allow_lan;
+    }
+    if let Some(remote_paused) = val.get("remote_paused").and_then(|v| v.as_bool()) {
+        cfg.remote.remote_paused = remote_paused;
     }
     cfg
 }
@@ -450,10 +473,13 @@ fn handle_ipc_message(
             let out_path = std::env::var("USERPROFILE")
                 .map(|u| PathBuf::from(u).join("Desktop").join("gravity-remote-diagnostic-report.json"))
                 .unwrap_or_else(|_| app_data_dir().join("diagnostic_report.json"));
-            if let Ok(json_text) = serde_json::to_string_pretty(&report) {
-                match fs::write(&out_path, json_text) {
-                    Ok(()) => push_log(proxy, &format!("{} {}", lang.tr("Đã xuất báo cáo tại", "Exported report to"), out_path.display())),
-                    Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+            if let Ok(mut scrubbed_val) = serde_json::to_value(&report) {
+                scrub_json_value(&mut scrubbed_val);
+                if let Ok(json_text) = serde_json::to_string_pretty(&scrubbed_val) {
+                    match fs::write(&out_path, json_text) {
+                        Ok(()) => push_log(proxy, &format!("{} {}", lang.tr("Đã xuất báo cáo tại", "Exported report to"), out_path.display())),
+                        Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+                    }
                 }
             }
             push_full_state(proxy, &cfg, session_state, true);
@@ -462,6 +488,49 @@ fn handle_ipc_message(
                 "export_report",
                 "done",
                 lang.tr("Đã xuất báo cáo chẩn đoán JSON.", "Diagnostic JSON report exported."),
+            );
+        }
+        "toggle_remote_paused" => {
+            let mut cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let next = val
+                .get("paused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(!cfg.remote.remote_paused);
+            cfg.remote.remote_paused = next;
+            let _ = save_config(&cfg);
+            let _ = post_local_agent_security(
+                cfg.port,
+                "/api/security/pause-remote",
+                &json!({ "paused": next }).to_string(),
+            );
+            push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(
+                proxy,
+                "toggle_remote_paused",
+                "done",
+                if next {
+                    lang.tr("Đã tạm dừng truy cập từ xa.", "Remote access paused.")
+                } else {
+                    lang.tr("Đã bật lại truy cập từ xa.", "Remote access resumed.")
+                },
+            );
+        }
+        "revoke_all_devices" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let _ = post_local_agent_security(cfg.port, "/api/security/revoke-all", "{}");
+            let _ = fs::remove_file(gravity_remote_core::config::tokens_dpapi_file_path());
+            let _ = fs::remove_file(gravity_remote_core::config::tokens_file_path());
+            push_full_state(proxy, &cfg, session_state, false);
+            push_action_status(
+                proxy,
+                "revoke_all_devices",
+                "done",
+                lang.tr(
+                    "Đã thu hồi toàn bộ thiết bị đã ghép đôi.",
+                    "Revoked all paired devices.",
+                ),
             );
         }
         "restart_agent" => {

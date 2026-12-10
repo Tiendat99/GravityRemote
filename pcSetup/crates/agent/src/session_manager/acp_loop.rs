@@ -14,6 +14,7 @@ use super::acp_codec::{
     save_session_media_base64, translate_session_update, HistoryAccumulator,
 };
 use super::{PendingApproval, PromptImageAttachment, SessionCommand, SessionInner};
+use crate::danger::{assess_approval, filter_options_for_assessment};
 
 struct PendingPrompt {
     text: String,
@@ -420,7 +421,16 @@ pub(super) async fn run_acp_session_loop(
                                 .unwrap_or("Permission Required")
                                 .to_string();
                             let detail = serde_json::to_string_pretty(&params).unwrap_or_default();
-                            let options = params.get("options").cloned().unwrap_or_else(|| json!([]));
+                            let tool_name = params
+                                .get("toolCall")
+                                .and_then(|tc| tc.get("kind").or_else(|| tc.get("title")))
+                                .and_then(|t| t.as_str())
+                                .unwrap_or(&title);
+                            let assess =
+                                assess_approval(tool_name, &title, &detail, &inner.cwd, false);
+                            let raw_options =
+                                params.get("options").cloned().unwrap_or_else(|| json!([]));
+                            let options = filter_options_for_assessment(raw_options, &assess);
 
                             let (tx, mut rx) = oneshot::channel::<String>();
                             let snap = inner.emit(json!({
@@ -430,10 +440,17 @@ pub(super) async fn run_acp_session_loop(
                                 "detail": detail,
                                 "options": options.clone(),
                                 "timeout_seconds": approval_timeout_secs,
+                                "is_dangerous": assess.is_dangerous,
+                                "danger_kinds": assess.kinds,
+                                "requires_step_up": assess.requires_step_up,
+                                "clamp_to_allow_once": assess.clamp_to_allow_once,
+                                "command_prefix": assess.command_prefix,
+                                "danger_reason": assess.reason,
                             }));
                             *inner.pending_approval.lock().unwrap() = Some(PendingApproval {
                                 request_id: req_id.clone(),
                                 event_snapshot: snap,
+                                assessment: assess,
                                 tx,
                             });
 

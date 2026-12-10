@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.data.model.ApprovalOption
 import com.gravity.remote.data.model.WsEvent
+import com.gravity.remote.security.BiometricLockHelper
+import com.gravity.remote.security.StepUpDangerClassifier
+import com.gravity.remote.security.StepUpReason
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.delay
@@ -58,6 +62,11 @@ fun ApprovalBannerCard(
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
+    val context = LocalContext.current
+    val isHighRisk = remember(approval.requestId, approval.isDangerous, approval.requiresStepUp, approval.detail) {
+        StepUpDangerClassifier.requiresStepUpForApproval(approval)
+    }
+    var stepUpCancelledMsg by remember(approval.requestId) { mutableStateOf<String?>(null) }
     var showRaw by remember(approval.requestId) { mutableStateOf(false) }
     var chosenOptionId by remember(approval.requestId) { mutableStateOf<String?>(null) }
     var wasSubmitting by remember(approval.requestId) { mutableStateOf(false) }
@@ -107,7 +116,15 @@ fun ApprovalBannerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f),
             ) {
-                SemanticBadge(strings.approvalBadge, palette.onWarnContainer, palette.warnContainer)
+                if (isHighRisk) {
+                    SemanticBadge(
+                        if (strings.isVietnamese) "RỦI RO CAO" else "HIGH RISK",
+                        palette.onDangerContainer,
+                        palette.dangerContainer,
+                    )
+                } else {
+                    SemanticBadge(strings.approvalBadge, palette.onWarnContainer, palette.warnContainer)
+                }
                 if (!pcName.isNullOrBlank() || !projectName.isNullOrBlank()) {
                     Text(
                         text = listOfNotNull(pcName?.takeIf { it.isNotBlank() }, projectName?.takeIf { it.isNotBlank() }).joinToString(" · "),
@@ -170,8 +187,33 @@ fun ApprovalBannerCard(
             )
         }
 
-        val resolvedOptions = remember(approval.requestId, approval.options, strings) {
-            if (approval.options.isNotEmpty()) {
+        if (isHighRisk && (approval.dangerKinds.isNotEmpty() || approval.dangerReason.isNotBlank())) {
+            val detailBanner = approval.dangerReason.ifBlank {
+                approval.dangerKinds.joinToString(", ")
+            }
+            Text(
+                text = if (strings.isVietnamese) {
+                    "⚠ $detailBanner · Bắt buộc xác thực sinh trắc học & chỉ cho phép 1 lần"
+                } else {
+                    "⚠ $detailBanner · Step-up biometric required & clamped to Allow once"
+                },
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.danger,
+            )
+        }
+
+        if (!stepUpCancelledMsg.isNullOrBlank()) {
+            Text(
+                text = stepUpCancelledMsg.orEmpty(),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.warn,
+            )
+        }
+
+        val resolvedOptions = remember(approval.requestId, approval.options, approval.clampToAllowOnce, isHighRisk, strings) {
+            val base = if (approval.options.isNotEmpty()) {
                 approval.options.map { opt ->
                     val label = when {
                         opt.name.isNotBlank() && !opt.name.equals(opt.optionId, ignoreCase = true) -> opt.name
@@ -189,6 +231,43 @@ fun ApprovalBannerCard(
                     ApprovalOption("deny", "reject_once", strings.deny),
                 )
             }
+            if (approval.clampToAllowOnce || isHighRisk) {
+                base.filterNot {
+                    it.kind.contains("always", ignoreCase = true) ||
+                        it.optionId.contains("always", ignoreCase = true)
+                }
+            } else {
+                base
+            }
+        }
+
+        fun submitDecisionGuarded(optionId: String, isReject: Boolean) {
+            stepUpCancelledMsg = null
+            if (isReject || !isHighRisk) {
+                submitFailed = false
+                chosenOptionId = optionId
+                onDecision(optionId)
+                return
+            }
+            BiometricLockHelper.authenticateStepUp(
+                context = context,
+                reason = StepUpReason.DANGEROUS_APPROVAL,
+                isVietnamese = strings.isVietnamese,
+                detailHint = approval.readableSummary.take(120),
+                onApproved = {
+                    submitFailed = false
+                    chosenOptionId = optionId
+                    onDecision(optionId)
+                },
+                onCancelled = {
+                    chosenOptionId = null
+                    stepUpCancelledMsg = if (strings.isVietnamese) {
+                        "Đã hủy xác thực sinh trắc học — lệnh chưa được gửi."
+                    } else {
+                        "Biometric authentication cancelled — command was not approved."
+                    }
+                },
+            )
         }
 
         if (submitFailed) {
@@ -215,11 +294,7 @@ fun ApprovalBannerCard(
 
                 if (isReject) {
                     OutlinedButton(
-                        onClick = {
-                            submitFailed = false
-                            chosenOptionId = opt.optionId
-                            onDecision(opt.optionId)
-                        },
+                        onClick = { submitDecisionGuarded(opt.optionId, isReject = true) },
                         enabled = !busy,
                         contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
                         shape = RoundedCornerShape(99.dp),
@@ -237,11 +312,7 @@ fun ApprovalBannerCard(
                     }
                 } else if (isAllow && !isAlways) {
                     OutlinedButton(
-                        onClick = {
-                            submitFailed = false
-                            chosenOptionId = opt.optionId
-                            onDecision(opt.optionId)
-                        },
+                        onClick = { submitDecisionGuarded(opt.optionId, isReject = false) },
                         enabled = !busy,
                         contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
                         shape = RoundedCornerShape(99.dp),
@@ -261,11 +332,7 @@ fun ApprovalBannerCard(
                     val container = if (isAlways) palette.primaryButtonBg else palette.panelElevated
                     val contentColor = if (isAlways) palette.primaryButtonText else palette.textPrimary
                     Button(
-                        onClick = {
-                            submitFailed = false
-                            chosenOptionId = opt.optionId
-                            onDecision(opt.optionId)
-                        },
+                        onClick = { submitDecisionGuarded(opt.optionId, isReject = false) },
                         enabled = !busy,
                         contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
                         shape = RoundedCornerShape(99.dp),

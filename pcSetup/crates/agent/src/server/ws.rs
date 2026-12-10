@@ -16,6 +16,7 @@ use super::AppState;
 #[derive(Deserialize)]
 pub(super) struct WsQuery {
     token: Option<String>,
+    ticket: Option<String>,
     last_event_id: Option<u64>,
 }
 
@@ -27,12 +28,19 @@ pub(super) async fn ws_session(
     ws: WebSocketUpgrade,
 ) -> Response {
     let ip = addr.ip().to_string();
-    let tok = q.token.unwrap_or_default();
-    if !tok.is_empty() {
-        if !state.auth.verify_token_with_ip(&tok, Some(&ip)) {
+    // EC-72: Reject long-lived ?token= on WebSocket URLs
+    if q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Long-lived ?token= in WebSocket URL is forbidden; use POST /api/auth/ws-ticket or first-frame auth" })),
+        )
+            .into_response();
+    }
+    if let Some(ticket) = q.ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.auth.consume_ws_ticket(ticket) {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Unauthorized WebSocket token" })),
+                Json(json!({ "error": "Invalid, expired, or already-used WebSocket ticket" })),
             )
                 .into_response();
         }
@@ -50,7 +58,7 @@ pub(super) async fn ws_session(
         });
     }
 
-    // First-frame auth flow: upgrade, await {"type":"auth","token":"...","last_event_id":0}
+    // First-frame auth flow: upgrade, await {"type":"auth","token":"..."|"ticket":"...","last_event_id":0}
     ws.on_upgrade(move |socket| handle_ws_socket(socket, state, id, None, ip, false))
 }
 
@@ -77,7 +85,9 @@ async fn handle_ws_socket(
             let _ = socket.close().await;
             return;
         };
-        if !state.auth.verify_token_with_ip(&token, Some(&client_ip)) {
+        if !state.auth.verify_token_with_ip(&token, Some(&client_ip))
+            && !state.auth.consume_ws_ticket(&token)
+        {
             let _ = socket
                 .send(Message::Text(
                     json!({"type":"error","message":"Invalid or expired token"})
@@ -167,9 +177,24 @@ async fn handle_ws_socket(
                                     .get("decision")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("deny");
-                                let _ = state_in
+                                if let Ok(clamped) = state_in
                                     .sessions
-                                    .resolve_approval(&sid_in, req_id, decision);
+                                    .resolve_approval_clamped(&sid_in, req_id, decision)
+                                {
+                                    if clamped.was_clamped {
+                                        state_in.audit.record(
+                                            "approval_clamped",
+                                            None,
+                                            json!({
+                                                "session_id": sid_in,
+                                                "request_id": req_id,
+                                                "requested": decision,
+                                                "effective": clamped.effective_decision,
+                                                "reason": clamped.clamp_reason,
+                                            }),
+                                        );
+                                    }
+                                }
                             }
                             "cancel" => {
                                 let _ = state_in.sessions.cancel_session(&sid_in).await;
@@ -198,12 +223,18 @@ pub(super) async fn ws_events(
     ws: WebSocketUpgrade,
 ) -> Response {
     let ip = addr.ip().to_string();
-    let tok = q.token.unwrap_or_default();
-    if !tok.is_empty() {
-        if !state.auth.verify_token_with_ip(&tok, Some(&ip)) {
+    if q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Long-lived ?token= in WebSocket URL is forbidden; use POST /api/auth/ws-ticket or first-frame auth" })),
+        )
+            .into_response();
+    }
+    if let Some(ticket) = q.ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.auth.consume_ws_ticket(ticket) {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Unauthorized WebSocket token" })),
+                Json(json!({ "error": "Invalid, expired, or already-used WebSocket ticket" })),
             )
                 .into_response();
         }
@@ -225,7 +256,9 @@ async fn handle_events_socket(
             let _ = socket.close().await;
             return;
         };
-        if !state.auth.verify_token_with_ip(&token, Some(&client_ip)) {
+        if !state.auth.verify_token_with_ip(&token, Some(&client_ip))
+            && !state.auth.consume_ws_ticket(&token)
+        {
             let _ = socket.close().await;
             return;
         }
@@ -368,7 +401,12 @@ pub(super) fn parse_ws_auth_frame(
     if val.get("type").and_then(|v| v.as_str()) != Some("auth") {
         return None;
     }
-    let token = val.get("token").and_then(|v| v.as_str())?.trim().to_string();
+    let token = val
+        .get("ticket")
+        .or_else(|| val.get("token"))
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
     if token.is_empty() {
         return None;
     }

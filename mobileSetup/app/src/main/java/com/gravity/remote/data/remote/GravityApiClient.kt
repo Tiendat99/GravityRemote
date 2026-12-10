@@ -4,6 +4,7 @@ import android.os.Build
 import com.gravity.remote.data.model.ApiErrorResponse
 import com.gravity.remote.data.model.ApprovalDecisionRequest
 import com.gravity.remote.data.model.ApprovalDecisionResponse
+import com.gravity.remote.data.model.ApproveMcpResponse
 import com.gravity.remote.data.model.ConversationsResponse
 import com.gravity.remote.data.model.CreateProjectRequest
 import com.gravity.remote.data.model.CreateSessionRequest
@@ -34,6 +35,9 @@ import com.gravity.remote.data.model.ModelsResponse
 import com.gravity.remote.data.model.OpenConversationResponse
 import com.gravity.remote.data.model.PairRequest
 import com.gravity.remote.data.model.PairResponse
+import com.gravity.remote.data.model.PairV2HelloRequest
+import com.gravity.remote.data.model.PairV2HelloResponse
+import com.gravity.remote.data.model.PairV2PollResponse
 import com.gravity.remote.data.model.PatchProjectRequest
 import com.gravity.remote.data.model.PatchSessionRequest
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
@@ -48,10 +52,13 @@ import com.gravity.remote.data.model.RefreshProviderResponse
 import com.gravity.remote.data.model.RevokeDeviceResponse
 import com.gravity.remote.data.model.RunTaskRequest
 import com.gravity.remote.data.model.RunTaskResponse
+import com.gravity.remote.data.model.SecurityStatusResponse
 import com.gravity.remote.data.model.SessionHistoryResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.SessionsResponse
 import com.gravity.remote.data.model.UsageResponse
+import com.gravity.remote.data.model.WsTicketResponse
+import com.gravity.remote.tunnel.LocalProxySecretInterceptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -73,13 +80,22 @@ sealed class ApiException(message: String, val code: Int = -1) : Exception(messa
 }
 
 class GravityApiClient(
-    private val baseClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build(),
+    private val baseClient: OkHttpClient = createDefaultHttpClient(),
 ) {
+    companion object {
+        /**
+         * Shared OkHttpClient configured with [LocalProxySecretInterceptor] so REST APIs,
+         * WebSocket handshakes, and Coil 3 media requests share a single connection pool
+         * and inject `X-Gravity-Local-Secret` exclusively on active Iroh loopback proxies.
+         */
+        fun createDefaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor(LocalProxySecretInterceptor())
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -139,6 +155,54 @@ class GravityApiClient(
         executeJson(baseUrl, "/api/auth/refresh", "POST", token, "{}") {
             json.decodeFromString<PairResponse>(it)
         }
+
+    suspend fun requestWsTicket(baseUrl: String, token: String): WsTicketResponse =
+        executeJson(baseUrl, "/api/auth/ws-ticket", "POST", token, "{}") {
+            json.decodeFromString<WsTicketResponse>(it)
+        }
+
+    suspend fun pairV2Hello(
+        baseUrl: String,
+        mobileNodeId: String,
+        proofHex: String,
+        deviceName: String? = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+    ): PairV2HelloResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/pair/v2/hello",
+            method = "POST",
+            token = null,
+            bodyJson = json.encodeToString(
+                PairV2HelloRequest(
+                    mobile_node_id = mobileNodeId,
+                    proof = proofHex,
+                    device_name = deviceName?.takeIf { it.isNotBlank() },
+                ),
+            ),
+        ) { json.decodeFromString<PairV2HelloResponse>(it) }
+
+    suspend fun pairV2Poll(baseUrl: String, challengeId: String): PairV2PollResponse {
+        val enc = encSeg(challengeId)
+        return executeJson(baseUrl, "/api/pair/v2/poll/$enc", "GET", null) {
+            json.decodeFromString<PairV2PollResponse>(it)
+        }
+    }
+
+    suspend fun getSecurityStatus(baseUrl: String, token: String): SecurityStatusResponse =
+        executeJson(baseUrl, "/api/security/status", "GET", token) {
+            json.decodeFromString<SecurityStatusResponse>(it)
+        }
+
+    suspend fun approveProjectMcp(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): ApproveMcpResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc/mcp/approve", "POST", token, "{}") {
+            json.decodeFromString<ApproveMcpResponse>(it)
+        }
+    }
 
     suspend fun getDevices(baseUrl: String, token: String): DevicesResponse =
         executeJson(baseUrl, "/api/devices", "GET", token) {

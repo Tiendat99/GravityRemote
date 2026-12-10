@@ -131,6 +131,23 @@ enum class AgentMode(
 }
 
 @Serializable
+enum class TransportPathMode(
+    val shortLabelVi: String,
+    val shortLabelEn: String,
+    val isRemote: Boolean,
+) {
+    DIRECT_LAN("LAN trực tiếp", "Direct LAN", false),
+    TAILSCALE("Tailscale", "Tailscale", true),
+    IROH_P2P("Iroh P2P", "Iroh P2P", true),
+    IROH_RELAY("Iroh Relay", "Iroh Relay", true),
+    CONNECTING("Đang nối...", "Connecting...", true),
+    OFFLINE("Ngoại tuyến", "Offline", false);
+
+    val isIrohTunnel: Boolean
+        get() = this == IROH_P2P || this == IROH_RELAY || this == CONNECTING
+}
+
+@Serializable
 data class PcProfile(
     val id: String,
     val displayName: String,
@@ -139,6 +156,7 @@ data class PcProfile(
     val tailscaleUrl: String? = null,
     val port: Int = 8765,
     val accessToken: String = "",
+    val refreshToken: String = "",
     val tokenExpiresAt: String = "",
     val lastAgyVersion: String = "",
     val lastSeenAtMs: Long = 0L,
@@ -147,12 +165,18 @@ data class PcProfile(
     val preferredMode: String = AgentMode.DEFAULT.cliValue,
     val macAddress: String? = null,
     val iconKey: String = "",
+    val pcNodeId: String? = null,
+    val customRelayUrl: String? = null,
+    val allowLan: Boolean = true,
 ) {
     val activeBaseUrl: String
         get() = lanUrl.ifBlank { tailscaleUrl.orEmpty() }.trimEnd('/')
 
     val hasValidToken: Boolean
         get() = accessToken.isNotBlank()
+
+    val hasRemoteTunnelConfig: Boolean
+        get() = !pcNodeId.isNullOrBlank()
 }
 
 data class DiscoveredPc(

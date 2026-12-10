@@ -104,6 +104,7 @@ data class HostUpdateInfoResponse(
     val asset_name: String? = null,
     val asset_size: Long = 0L,
     val has_checksum: Boolean = false,
+    val has_signature: Boolean = false,
     val state: String = "idle",
     val message: String = "",
     val error: String? = null,
@@ -134,7 +135,63 @@ data class PairRequest(
 @Serializable
 data class PairResponse(
     val access_token: String,
+    val refresh_token: String? = null,
     val expires_at: String = "",
+    val scopes: List<String> = emptyList(),
+)
+
+@Serializable
+data class WsTicketResponse(
+    val ticket: String = "",
+    val expires_at: String = "",
+    val ttl_seconds: Int = 30,
+)
+
+@Serializable
+data class PairV2HelloRequest(
+    val mobile_node_id: String,
+    val proof: String,
+    val device_name: String? = null,
+)
+
+@Serializable
+data class PairV2HelloResponse(
+    val status: String = "",
+    val challenge_id: String = "",
+    val sas: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class PairV2PollResponse(
+    val status: String = "",
+    val sas: String = "",
+    val access_token: String? = null,
+    val refresh_token: String? = null,
+    val expires_at: String? = null,
+    val token_id: String? = null,
+    val scopes: List<String> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class SecurityStatusResponse(
+    val pc_node_id: String = "",
+    val remote_enabled: Boolean = true,
+    val allow_lan: Boolean = true,
+    val relay_mode: String = "default",
+    val custom_relay_url: String? = null,
+    val remote_paused: Boolean = false,
+    val active_remote_peers: Int = 0,
+    val paired_devices: Int = 0,
+)
+
+@Serializable
+data class ApproveMcpResponse(
+    val approved: Boolean = false,
+    val project_id: String = "",
+    val sha256: String = "",
+    val servers: List<String> = emptyList(),
 )
 
 @Serializable
@@ -506,6 +563,9 @@ data class ApprovalDecisionResponse(
     val session_id: String = "",
     val request_id: String = "",
     val decision: String = "",
+    val was_clamped: Boolean = false,
+    val clamp_reason: String? = null,
+    val command_prefix: String? = null,
 )
 
 @Serializable

@@ -106,6 +106,12 @@ sealed class WsEvent {
         val options: List<ApprovalOption>,
         val timeoutSeconds: Long,
         val receivedAtMs: Long = System.currentTimeMillis(),
+        val isDangerous: Boolean = false,
+        val dangerKinds: List<String> = emptyList(),
+        val requiresStepUp: Boolean = false,
+        val clampToAllowOnce: Boolean = false,
+        val commandPrefix: String? = null,
+        val dangerReason: String = "",
     ) : WsEvent()
 
     data class ApprovalResolved(
@@ -571,6 +577,14 @@ object WsProtocol {
         val timeout = obj["timeout_seconds"]?.jsonPrimitive?.longOrNull ?: 300L
         val options = parseOptions(obj["options"])
         val readable = extractReadableApprovalSummary(detail, title)
+        val isDangerous = obj["is_dangerous"]?.jsonPrimitive?.booleanOrNull == true
+        val requiresStepUp = obj["requires_step_up"]?.jsonPrimitive?.booleanOrNull == true
+        val clampToAllowOnce = obj["clamp_to_allow_once"]?.jsonPrimitive?.booleanOrNull == true
+        val dangerKinds = (obj["danger_kinds"] as? JsonArray)?.mapNotNull { el ->
+            (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+        val commandPrefix = obj.str("command_prefix").takeIf { it.isNotBlank() }
+        val dangerReason = obj.str("danger_reason")
         return WsEvent.ApprovalRequired(
             eventId = eventId,
             requestId = requestId,
@@ -580,6 +594,12 @@ object WsProtocol {
             options = options,
             timeoutSeconds = timeout.coerceAtLeast(1L),
             receivedAtMs = nowMs,
+            isDangerous = isDangerous,
+            dangerKinds = dangerKinds,
+            requiresStepUp = requiresStepUp,
+            clampToAllowOnce = clampToAllowOnce,
+            commandPrefix = commandPrefix,
+            dangerReason = dangerReason,
         )
     }
 

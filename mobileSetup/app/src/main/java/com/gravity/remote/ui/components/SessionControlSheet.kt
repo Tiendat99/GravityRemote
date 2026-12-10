@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,8 @@ import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.RulePreset
 import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.security.BiometricLockHelper
+import com.gravity.remote.security.StepUpReason
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 
@@ -64,6 +67,7 @@ fun SessionControlSheet(
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
+    val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -220,7 +224,18 @@ fun SessionControlSheet(
                                 if (selected) mod.border(1.dp, palette.accentBorder, RoundedCornerShape(14.dp))
                                 else mod
                             }
-                            .clickable(enabled = !isUpdatingConfig) { onSelectMode(mode) }
+                            .clickable(enabled = !isUpdatingConfig) {
+                                if (mode == AgentMode.AUTO && selectedMode != AgentMode.AUTO) {
+                                    BiometricLockHelper.authenticateStepUp(
+                                        context = context,
+                                        reason = StepUpReason.AUTO_MODE,
+                                        isVietnamese = strings.isVietnamese,
+                                        onApproved = { onSelectMode(mode) },
+                                    )
+                                } else {
+                                    onSelectMode(mode)
+                                }
+                            }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,

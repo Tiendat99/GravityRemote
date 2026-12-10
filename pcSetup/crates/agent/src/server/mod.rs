@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
@@ -20,6 +21,7 @@ use gravity_remote_core::network;
 use gravity_remote_core::providers::registry::ProviderRegistry;
 use gravity_remote_core::providers::ProviderId;
 
+use crate::audit::AuditLogger;
 use crate::auth::{AuthManager, PairError};
 use crate::session_manager::SessionManager;
 
@@ -27,6 +29,7 @@ mod host_control;
 mod media;
 mod projects;
 mod providers;
+pub mod security;
 mod tasks;
 mod ws;
 
@@ -42,6 +45,12 @@ use projects::{
     api_project_file, api_project_tree, api_projects,
 };
 use providers::{api_list_providers, api_refresh_provider};
+use security::{
+    api_approve_project_mcp, api_auth_ws_ticket, api_pair_v2_confirm, api_pair_v2_hello,
+    api_pair_v2_poll, api_pair_v2_reject, api_pair_v2_start, api_pair_v2_status,
+    api_security_pause_remote, api_security_revoke_all, api_security_status, is_request_remote,
+    security_middleware, PeerTransportContext,
+};
 use tasks::{api_project_tasks, api_run_project_task, ws_project_task_stream};
 use ws::{ws_events, ws_session};
 
@@ -61,6 +70,9 @@ pub struct AppState {
     pub config: Arc<RwLock<BridgeConfig>>,
     pub persist_state: bool,
     pub auth: Arc<AuthManager>,
+    pub audit: Arc<AuditLogger>,
+    pub remote_paused: Arc<AtomicBool>,
+    pub remote_tunnel: Arc<Mutex<Option<crate::remote_tunnel::RemoteTunnelHandle>>>,
     pub sessions: Arc<SessionManager>,
     pub providers: Arc<ProviderRegistry>,
     pub host_update: Arc<Mutex<HostUpdateRuntimeState>>,
@@ -107,11 +119,14 @@ impl AppState {
     pub fn new(config: BridgeConfig, persist_state: bool) -> Self {
         let initial_mtime = if persist_state { current_config_mtime() } else { None };
         let cfg = Arc::new(RwLock::new(config));
-        let (pin, ttl_hours) = {
+        let (pin, ttl_hours, initial_remote_paused) = {
             let g = cfg.read().unwrap();
-            (g.pairing_pin.clone(), g.token_ttl_hours)
+            (g.pairing_pin.clone(), g.token_ttl_hours, g.remote.remote_paused)
         };
         let auth = Arc::new(AuthManager::new(pin, ttl_hours, persist_state));
+        let audit = Arc::new(AuditLogger::new(persist_state));
+        let remote_paused = Arc::new(AtomicBool::new(initial_remote_paused));
+        let remote_tunnel = Arc::new(Mutex::new(None));
         let sessions = Arc::new(SessionManager::new_with_persistence(
             Arc::clone(&cfg),
             persist_state,
@@ -121,6 +136,9 @@ impl AppState {
             config: cfg,
             persist_state,
             auth,
+            audit,
+            remote_paused,
+            remote_tunnel,
             sessions,
             providers,
             host_update: Arc::new(Mutex::new(HostUpdateRuntimeState::default())),
@@ -139,6 +157,22 @@ impl AppState {
             state.trigger_background_health_refresh();
         }
         state
+    }
+
+    pub fn attach_remote_tunnel(&self, handle: crate::remote_tunnel::RemoteTunnelHandle) {
+        *self.remote_tunnel.lock().unwrap() = Some(handle);
+    }
+
+    pub fn revoke_remote_peer(&self, peer_node_id: &str) {
+        if let Some(ref handle) = *self.remote_tunnel.lock().unwrap() {
+            let _ = handle.revoke_peer(peer_node_id);
+        }
+    }
+
+    pub fn close_all_remote_tunnels(&self, reason: &[u8]) {
+        if let Some(ref handle) = *self.remote_tunnel.lock().unwrap() {
+            let _ = handle.close_all_connections(reason);
+        }
     }
 
     fn trigger_background_health_refresh(&self) {
@@ -195,7 +229,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/host/update", get(api_get_host_update))
         .route("/api/host/update/apply", post(api_apply_host_update))
         .route("/api/pair", post(api_pair))
+        .route("/api/pair/v2/start", post(api_pair_v2_start))
+        .route("/api/pair/v2/status", get(api_pair_v2_status))
+        .route("/api/pair/v2/hello", post(api_pair_v2_hello))
+        .route("/api/pair/v2/poll/{challenge_id}", get(api_pair_v2_poll))
+        .route("/api/pair/v2/confirm", post(api_pair_v2_confirm))
+        .route("/api/pair/v2/reject", post(api_pair_v2_reject))
         .route("/api/auth/refresh", post(api_auth_refresh))
+        .route("/api/auth/ws-ticket", post(api_auth_ws_ticket))
+        .route("/api/security/status", get(api_security_status))
+        .route("/api/security/pause-remote", post(api_security_pause_remote))
+        .route("/api/security/revoke-all", post(api_security_revoke_all))
         .route("/api/devices", get(api_list_devices))
         .route("/api/devices/{token_id}", delete(api_revoke_device))
         .route("/api/projects", get(api_projects).post(api_create_project))
@@ -208,6 +252,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/{id}/tree", get(api_project_tree))
         .route("/api/projects/{id}/file", get(api_project_file))
         .route("/api/projects/{id}/capabilities", get(api_project_capabilities))
+        .route("/api/projects/{id}/mcp/approve", post(api_approve_project_mcp))
         .route("/api/projects/{id}/git/stage", post(api_git_stage))
         .route("/api/projects/{id}/git/commit", post(api_git_commit))
         .route("/api/projects/{id}/git/pull", post(api_git_pull))
@@ -234,6 +279,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/{id}/approvals/{request_id}", post(api_resolve_approval))
         .route("/ws/sessions/{id}", get(ws_session))
         .route("/ws/events", get(ws_events))
+        .layer(middleware::from_fn_with_state(state.clone(), security_middleware))
         .with_state(state)
 }
 
@@ -297,8 +343,21 @@ struct HealthQuery {
 
 async fn api_health(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    peer_ctx: Option<Extension<PeerTransportContext>>,
     Query(q): Query<HealthQuery>,
 ) -> Json<Value> {
+    // EC-72: Unauthenticated remote probes receive ONLY {"status":"ok"} (0 leak of host/MAC/providers)
+    let is_remote = is_request_remote(addr, peer_ctx.as_ref().map(|e| &e.0));
+    if is_remote {
+        let tok = extract_bearer_token(&headers);
+        let ip = addr.ip().to_string();
+        if tok.is_empty() || !state.auth.verify_token_with_ip(tok, Some(&ip)) {
+            return Json(json!({ "status": "ok" }));
+        }
+    }
+
     let force_refresh = q.refresh == Some(1);
     let gaming_mode = state.sessions.is_gaming_mode();
     let focus_mode = state.sessions.is_focus_mode();
@@ -369,6 +428,9 @@ async fn api_health(
         "focus_mode": focus_mode,
         "focus_started_at": focus_started_at,
         "host_update_status": host_update_status,
+        "remote_paused": state.remote_paused.load(Ordering::Relaxed),
+        "circuit_breaker_active": state.auth.is_circuit_breaker_active().is_some(),
+        "pc_node_id": state.auth.pc_node_id(),
         "mac_addresses": mac_addresses,
         "capabilities": [
             "mdns",
@@ -387,7 +449,12 @@ async fn api_health(
             "rest_approval",
             "multi_provider",
             "focus_mode",
-            "remote_host_update"
+            "remote_host_update",
+            "security_v2",
+            "ws_ticket",
+            "danger_clamp",
+            "pair_v2",
+            "embedded_iroh"
         ],
     }))
 }
@@ -445,43 +512,118 @@ struct PairRequest {
 async fn api_pair(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    peer_ctx: Option<Extension<PeerTransportContext>>,
     Json(body): Json<PairRequest>,
 ) -> Response {
     let client_ip = addr.ip().to_string();
+    let cfg = state.config_snapshot();
+    if is_request_remote(addr, peer_ctx.as_ref().map(|e| &e.0)) || !cfg.legacy_lan_pin_enabled {
+        state.audit.record(
+            "pair_pin_failed",
+            Some(&client_ip),
+            json!({ "reason": "pin_disabled_on_remote" }),
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Legacy PIN pairing is disabled for remote connections. Use gravity://pair/v2." })),
+        )
+            .into_response();
+    }
     match state
         .auth
-        .pair_with_pin_for_device(&client_ip, body.pin.trim(), body.device_name.as_deref())
+        .pair_with_pin_full(&client_ip, body.pin.trim(), body.device_name.as_deref())
     {
-        Ok((access_token, expires_at)) => Json(json!({
-            "access_token": access_token,
-            "expires_at": expires_at,
-        }))
-        .into_response(),
-        Err(PairError::LockedOut(secs)) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "error": format!("Too many failed PIN attempts. Locked for {}s.", secs) })),
-        )
-            .into_response(),
-        Err(PairError::InvalidPin) => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid pairing PIN" })),
-        )
-            .into_response(),
+        Ok(issued) => {
+            state.audit.record(
+                "pair_pin_success",
+                Some(&client_ip),
+                json!({ "token_id": issued.token_id }),
+            );
+            Json(json!({
+                "access_token": issued.access_token,
+                "refresh_token": issued.refresh_token,
+                "expires_at": issued.expires_at,
+                "scopes": issued.scopes,
+            }))
+            .into_response()
+        }
+        Err(PairError::LockedOut(secs)) => {
+            state.audit.record(
+                "pair_pin_failed",
+                Some(&client_ip),
+                json!({ "reason": "rate_limited", "lockout_secs": secs }),
+            );
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": format!("Too many failed PIN attempts. Locked for {}s.", secs) })),
+            )
+                .into_response()
+        }
+        Err(PairError::CircuitBreaker(secs)) => {
+            state.audit.record(
+                "circuit_breaker_tripped",
+                Some(&client_ip),
+                json!({ "lockout_secs": secs }),
+            );
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": format!("Global pairing circuit breaker active for {}s.", secs) })),
+            )
+                .into_response()
+        }
+        Err(_) => {
+            state.audit.record(
+                "pair_pin_failed",
+                Some(&client_ip),
+                json!({ "reason": "invalid_pin" }),
+            );
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid pairing PIN" })),
+            )
+                .into_response()
+        }
     }
+}
+
+#[derive(Deserialize, Default)]
+struct RefreshTokenReq {
+    #[serde(default)]
+    refresh_token: Option<String>,
 }
 
 async fn api_auth_refresh(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    body: Option<Json<RefreshTokenReq>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
-    let tok = verify_bearer_header(&headers, Some(&ip), &state)?;
-    match state.auth.refresh_token(&tok, Some(&ip)) {
-        Some((new_tok, expires_at)) => Ok(Json(json!({
-            "access_token": new_tok,
-            "expires_at": expires_at,
-        }))),
+    let candidate = body
+        .and_then(|b| b.0.refresh_token)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| extract_bearer_token(&headers).to_string());
+    if candidate.is_empty() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing bearer or refresh_token" })),
+        ));
+    }
+    match state.auth.refresh_token_full(&candidate, Some(&ip)) {
+        Some(issued) => {
+            state.audit.record(
+                "token_refreshed",
+                Some(&ip),
+                json!({ "token_id": issued.token_id }),
+            );
+            Ok(Json(json!({
+                "access_token": issued.access_token,
+                "refresh_token": issued.refresh_token,
+                "expires_at": issued.expires_at,
+                "scopes": issued.scopes,
+            })))
+        }
         None => Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Token could not be refreshed" })),
@@ -508,7 +650,18 @@ async fn api_revoke_device(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
+    let peer_nid = state.auth.node_id_for_token_id(&token_id);
     let revoked = state.auth.revoke_device(&token_id);
+    if revoked {
+        if let Some(ref nid) = peer_nid {
+            state.revoke_remote_peer(nid);
+        }
+        state.audit.record(
+            "device_revoked",
+            Some(&ip),
+            json!({ "token_id": token_id }),
+        );
+    }
     Ok(Json(json!({ "revoked": revoked })))
 }
 
@@ -825,14 +978,32 @@ async fn api_resolve_approval(
     verify_bearer_header(&headers, Some(&ip), &state)?;
     match state
         .sessions
-        .resolve_approval(&session_id, &request_id, req.decision.trim())
+        .resolve_approval_clamped(&session_id, &request_id, req.decision.trim())
     {
-        Ok(()) => Ok(Json(json!({
-            "resolved": true,
-            "session_id": session_id,
-            "request_id": request_id,
-            "decision": req.decision.trim(),
-        }))),
+        Ok(clamped) => {
+            if clamped.was_clamped {
+                state.audit.record(
+                    "approval_clamped",
+                    Some(&ip),
+                    json!({
+                        "session_id": session_id,
+                        "request_id": request_id,
+                        "requested": req.decision.trim(),
+                        "effective": clamped.effective_decision,
+                        "reason": clamped.clamp_reason,
+                    }),
+                );
+            }
+            Ok(Json(json!({
+                "resolved": true,
+                "session_id": session_id,
+                "request_id": request_id,
+                "decision": clamped.effective_decision,
+                "was_clamped": clamped.was_clamped,
+                "clamp_reason": clamped.clamp_reason,
+                "command_prefix": clamped.command_prefix,
+            })))
+        }
         Err(e) => Err((StatusCode::CONFLICT, Json(json!({ "error": e })))),
     }
 }

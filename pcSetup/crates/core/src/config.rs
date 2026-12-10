@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::providers::{default_provider, ProviderId, ProvidersConfig};
-use crate::win::clean_windows_path;
+use crate::win::{atomic_write_bytes, clean_windows_path};
 
 pub const DEFAULT_PORT: u16 = 8765;
 
@@ -28,6 +28,39 @@ pub struct ManagedProjectConfig {
     pub default_provider: Option<ProviderId>,
     #[serde(default)]
     pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_lan: bool,
+    #[serde(default = "default_relay_mode")]
+    pub relay_mode: String,
+    #[serde(default)]
+    pub custom_relay_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub notify_on_remote_connect: bool,
+    #[serde(default)]
+    pub remote_paused: bool,
+}
+
+fn default_relay_mode() -> String {
+    "default".to_string()
+}
+
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_lan: true,
+            relay_mode: default_relay_mode(),
+            custom_relay_url: None,
+            notify_on_remote_connect: true,
+            remote_paused: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +109,12 @@ pub struct BridgeConfig {
     pub default_provider: ProviderId,
     #[serde(default)]
     pub providers: ProvidersConfig,
+    #[serde(default)]
+    pub remote: RemoteConfig,
+    #[serde(default = "default_true")]
+    pub legacy_lan_pin_enabled: bool,
+    #[serde(default)]
+    pub approved_mcp_configs: HashMap<String, String>,
 }
 
 fn default_host() -> String {
@@ -180,6 +219,9 @@ impl Default for BridgeConfig {
             max_live_acp_sessions: default_max_live_acp_sessions(),
             default_provider: default_provider(),
             providers: ProvidersConfig::default(),
+            remote: RemoteConfig::default(),
+            legacy_lan_pin_enabled: true,
+            approved_mcp_configs: HashMap::new(),
         }
     }
 }
@@ -226,6 +268,18 @@ pub fn tokens_file_path() -> PathBuf {
     app_data_dir().join("tokens.json")
 }
 
+pub fn tokens_dpapi_file_path() -> PathBuf {
+    app_data_dir().join("tokens.dpapi")
+}
+
+pub fn pc_identity_file_path() -> PathBuf {
+    app_data_dir().join("pc_identity.dpapi")
+}
+
+pub fn audit_log_file_path() -> PathBuf {
+    app_data_dir().join("audit.jsonl")
+}
+
 pub fn sessions_dir() -> PathBuf {
     app_data_dir().join("sessions")
 }
@@ -268,14 +322,10 @@ pub fn load_or_default_config() -> BridgeConfig {
 
 pub fn save_config(cfg: &BridgeConfig) -> Result<PathBuf, String> {
     let path = config_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {}", e))?;
-    }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed serializing config: {}", e))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &json).map_err(|e| format!("Failed writing temp config: {}", e))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("Failed committing config.json: {}", e))?;
+    atomic_write_bytes(&path, json.as_bytes())
+        .map_err(|e| format!("Failed committing config.json: {}", e))?;
     Ok(path)
 }
 

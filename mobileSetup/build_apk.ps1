@@ -1,5 +1,7 @@
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$SkipNativeBuild,
+    [switch]$AbiSplits
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +39,36 @@ $escapedSdk = $sdkPath -replace '\\', '\\'
 "sdk.dir=$escapedSdk" | Set-Content -Path (Join-Path $PSScriptRoot "local.properties") -Encoding ASCII
 Write-Host "[SDK] Using $sdkPath"
 
+# 2b. Optional Rust -> Android NDK native build (libgravity_tunnel.so + UniFFI Kotlin bindings)
+if (-not $SkipNativeBuild) {
+    $cargoNdk = Get-Command cargo-ndk -ErrorAction SilentlyContinue
+    if (-not $cargoNdk) {
+        Write-Warning "[NATIVE] cargo-ndk not found; skipping native build (pass -SkipNativeBuild to silence). Install with: cargo install cargo-ndk"
+    } else {
+        $pcRoot = Resolve-Path (Join-Path $PSScriptRoot "..\pcSetup")
+        $jniDir = Join-Path $PSScriptRoot "app\src\main\jniLibs"
+        $uniffiOut = Join-Path $PSScriptRoot "app\build\generated\uniffi\kotlin"
+        New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $uniffiOut | Out-Null
+
+        Write-Host "[NATIVE] Building libgravity_tunnel.so (arm64-v8a, armeabi-v7a)..."
+        Push-Location $pcRoot
+        try {
+            & cargo ndk -t arm64-v8a -t armeabi-v7a -o $jniDir build -p gravity-mobile-bridge --release --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $soPath = Join-Path $jniDir "arm64-v8a\libgravity_tunnel.so"
+            Write-Host "[NATIVE] Generating UniFFI Kotlin bindings..."
+            & cargo run --manifest-path (Join-Path $pcRoot "Cargo.toml") -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen -- generate --library $soPath --language kotlin --out-dir $uniffiOut
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+            Pop-Location
+        }
+    }
+} else {
+    Write-Host "[NATIVE] -SkipNativeBuild enabled: skipping libgravity_tunnel.so rebuild."
+}
+
 # 3. Ensure release keystore exists for direct APK installation
 $ksFile = Join-Path $PSScriptRoot "gravity-remote-release.jks"
 $ksProps = Join-Path $PSScriptRoot "keystore.properties"
@@ -58,21 +90,30 @@ keyPassword=gravityremote
 
 # 4. Run unit & MockWebServer integration tests
 $gradlew = Join-Path $PSScriptRoot "gradlew.bat"
+$extraGradleArgs = @("--no-daemon")
+if ($AbiSplits) {
+    $extraGradleArgs += "-PabiSplits=true"
+}
 if (-not $SkipTests) {
     Write-Host "[TEST] Running unit tests..."
-    & $gradlew testDebugUnitTest --no-daemon
+    & $gradlew testDebugUnitTest @extraGradleArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 # 5. Assemble signed release APK
 Write-Host "[BUILD] Building signed release APK..."
-& $gradlew assembleRelease --no-daemon
+& $gradlew assembleRelease @extraGradleArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$apkSrc = Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"
-if (-not (Test-Path $apkSrc)) {
-    throw "Expected APK not found at $apkSrc"
+$apkSrcCandidates = @(
+    (Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"),
+    (Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-arm64-v8a-release.apk"),
+    (Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-universal-release.apk")
+) | Where-Object { Test-Path $_ }
+if (-not $apkSrcCandidates) {
+    throw "Expected release APK not found under app\build\outputs\apk\release\"
 }
+$apkSrc = @($apkSrcCandidates)[0]
 $apkDst = Join-Path $PSScriptRoot "GravityRemote.apk"
 Copy-Item $apkSrc $apkDst -Force
 

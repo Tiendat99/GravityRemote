@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.security.SecureRandom
 
 private val Context.gravityDataStore: DataStore<Preferences> by preferencesDataStore(name = "gravity_remote_store")
 
@@ -28,6 +29,7 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyActivePcId = stringPreferencesKey("active_pc_id")
     private val keySettings = stringPreferencesKey("app_settings_json")
     private val keyWorkspaceState = stringPreferencesKey("last_workspace_state_json")
+    private val keyMobileIrohSeedHex = stringPreferencesKey("mobile_iroh_seed_hex")
 
     val profilesFlow: Flow<List<PcProfile>> = context.gravityDataStore.data
         .map { it[keyProfiles] }
@@ -112,14 +114,47 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun getOrCreateMobileIrohSeed32(): ByteArray {
+        val currentHex = context.gravityDataStore.data.first()[keyMobileIrohSeedHex]
+            ?.let { CryptoTokenVault.decrypt(it) }
+            ?.trim()
+        val parsed = currentHex?.takeIf { it.length == 64 }?.let(::hexToBytesOrNull)
+        if (parsed != null && parsed.size == 32) return parsed
+
+        val generated = ByteArray(32)
+        SecureRandom().nextBytes(generated)
+        val hex = generated.joinToString("") { "%02x".format(it) }
+        val sealed = CryptoTokenVault.encrypt(hex)
+        context.gravityDataStore.edit { prefs ->
+            prefs[keyMobileIrohSeedHex] = sealed
+        }
+        return generated
+    }
+
+    private fun hexToBytesOrNull(hex: String): ByteArray? = runCatching {
+        ByteArray(hex.length / 2) { i ->
+            hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }.getOrNull()
+
     private fun decodeProfiles(raw: String?): List<PcProfile> {
         if (raw.isNullOrBlank()) return emptyList()
         val list = runCatching { json.decodeFromString<List<PcProfile>>(raw) }.getOrElse { emptyList() }
-        return list.map { it.copy(accessToken = CryptoTokenVault.decrypt(it.accessToken)) }
+        return list.map {
+            it.copy(
+                accessToken = CryptoTokenVault.decrypt(it.accessToken),
+                refreshToken = CryptoTokenVault.decrypt(it.refreshToken),
+            )
+        }
     }
 
     private fun encodeProfiles(list: List<PcProfile>): String {
-        val sealed = list.map { it.copy(accessToken = CryptoTokenVault.encrypt(it.accessToken)) }
+        val sealed = list.map {
+            it.copy(
+                accessToken = CryptoTokenVault.encrypt(it.accessToken),
+                refreshToken = CryptoTokenVault.encrypt(it.refreshToken),
+            )
+        }
         return json.encodeToString(sealed)
     }
 }

@@ -1,6 +1,6 @@
 # KẾ HOẠCH TỐI ƯU & MỞ RỘNG DỰ ÁN: **REMOTE-ANTIGRAVITY (GRAVITY REMOTE v2)**
 
-> **Trạng thái hiện tại (`v2.0.0` Đã phát hành — Hoàn tất toàn bộ Giai đoạn 7 / `Sprint 13–15` + Remote Host Self-Update & Focus Mode · Sẵn sàng cho `Sprint 16`):**
+> **Trạng thái hiện tại (`v2.1.0` — Hoàn tất Giai đoạn 8: `Sprint 16` Security Hardening + `Sprint 17a` Embedded Iroh PC/Bridge + `Sprint 17b` Android Proxy & Smart Failover UI · Sẵn sàng cho Giai đoạn 9):**
 > - **Repository chính thức (`Tiendat99/GravityRemote`):** Đã hoàn tất `v1.0.0 → v2.0.0` (bao gồm toàn bộ **Giai đoạn 7 / `Sprint 13–15`**: Đa CLI Provider `Antigravity` + `Claude Code` + `OpenAI Codex`, Guided Setup Dashboard, Session Handoff, Sub-Account 2 tầng `PC -> CLI`, Deterministic Smart Startup, **Remote Host Self-Update từ GitHub Releases** & **Windows Focus Mode**), CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), bộ kiểm thử tự động (`cargo test --workspace --locked`: **51/51 đạt**, `cargo clippy --workspace --all-targets -- -D warnings`: **0 cảnh báo**; `gradlew testDebugUnitTest` với JDK 21: **67/67 đạt**) và phát hành OTA qua GitHub Releases.
 > - **PC (`pcSetup/` — Rust Workspace):**
 >   - `crates/core`: `i18n.rs`, `updater.rs`, `diagnostics.rs` (kèm trạng thái 3 CLI `providers`), `config.rs` (`default_provider`, `providers`, `max_live_sessions` alias, `default_provider` trên project), `win.rs` (`ProcessJobObject` + `SingleInstanceGuard` + `SHQueryUserNotificationState` + Win32 native Registry PATH reader không dùng PowerShell + **`FocusPowerGuard` thread-affine `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` & `SC_MONITORPOWER` + `ProcessPriorityMode`**), `network.rs` (Win32 `GetAdaptersAddresses`), `acp.rs` (**đọc trực tiếp `conversation_summaries.db` qua `rusqlite` in-process < 3ms, 0 subprocess**), `agy.rs`, và đầy đủ tầng **`providers/{mod,antigravity,claude,codex,registry}.rs`** (`ProviderId`, `ProviderEvent`, `ProviderDriver`, `ProviderRegistry`, `ClaudeProcess` stream-json hai chiều, `CodexAppServerProcess` JSON-RPC 2.0 + fallback `codex exec --json`, đọc lịch sử 0-subprocess và quét capabilities cho cả 3 CLI).
@@ -13,21 +13,26 @@
 >   - **UX & An toàn:** Bottom-anchor auto-scroll, scoped Flows, serialized `HistoryReplace`, Long-Press Sheet + Select Text, Search `1/N`, Queue song song nút Stop, Approval retry-safe, WS backoff 30s, **fail-closed `CryptoTokenVault.kt`** + `dataExtractionRules`, Nav Bar thông minh, `WorkspaceSessionState` + Deep-Link, Terminal ANSI, Khóa Sinh trắc học, Home Screen Widget, và tách gọn các module lớn (`WorkspaceScreen.kt` / `WorkspaceComposer.kt` / `WorkspaceChatComponents.kt`, `MultiPcCoordinator.kt` + domain stores).
 > - **Lịch sử triển khai `v1.0.0 → v1.5.1` (Giai đoạn 1–6 / `Sprint 1–12`):** Được lưu trữ đầy đủ tại [docs/PLAN_ARCHIVE_V1.md](./docs/PLAN_ARCHIVE_V1.md).
 >
-> **Nợ kỹ thuật nhỏ còn lại cần giải quyết trong lộ trình sắp tới:**
+> **Nợ kỹ thuật & khoảng trống kỹ thuật cần giải quyết trong lộ trình sắp tới:**
 > 1. ~~`acp.rs::list_all_acp_conversations` spawn 2 tiến trình `agy acp --stdio`~~ → **ĐÃ XỬ LÝ XONG ở Sprint 13** (chuyển sang đọc trực tiếp SQLite `conversation_summaries.db` in-process `< 3ms`, 0 subprocess; thay `read_process_path_from_registry()` từ PowerShell sang Win32 Registry API).
-> 2. `web_ui/app.js` vẫn dùng `.innerHTML` ở ~15 vị trí (kể cả nội dung Markdown AI) → **Ưu tiên xử lý DOM-safe + Strict CSP sớm ngay từ Sprint 16** (cùng Security Hardening) thay vì chờ tới Sprint 19.
+> 2. ~~`web_ui/app.js` vẫn dùng `.innerHTML` ở ~15 vị trí (kể cả nội dung Markdown AI)~~ → **ĐÃ XỬ LÝ XONG ở Sprint 16** (chuyển 100% sang DOM-safe `renderMarkdownDom` + `replaceChildren` + Strict CSP; test tự động chặn tái phát `.innerHTML`/`insertAdjacentHTML`).
+> 3. **Harden 3-CLI Drivers & Streaming (phát hiện qua đối chiếu kiến trúc đa-engine):** Hiện `provider_loops.rs` chưa gộp delta (`16ms/50ms`) trước khi đẩy WS, chưa có `CrashLoop` breaker & `Warm Park` giữ Prompt Cache; `claude.rs` chưa gắn boot kill-switches & MCP Readiness Gate; `codex.rs` chưa bật `optOutNotificationMethods` & fallback `thread/archive -> unarchive` khi lệnh con treo trên Windows → **Giải quyết dứt điểm ở Sprint 21**.
 
 ---
 
-## Tổng quan Lộ trình Tiếp theo (3 Giai đoạn · `Sprint 13 → Sprint 20` · `EC-43 → EC-79`)
+## Tổng quan Lộ trình Tiếp theo (5 Giai đoạn · `Sprint 13 → Sprint 25` · `EC-43 → EC-98`)
+
+> **Lưu ý bản quyền tham chiếu:** Các nâng cấp kiến trúc từ `Sprint 16–25` được thiết kế **clean-room bằng Rust + Kotlin** dựa trên giao thức chuẩn mở (ACP, Claude `stream-json`, Codex `app-server`, MCP Streamable HTTP, PowerShell OSC 133, Git plumbing, RFC 8291) và nguyên lý UX thực chiến — không sao chép mã nguồn dự án ngoài.
 
 | Phiên bản | Giai đoạn | Sprint | Trọng tâm chính | Phạm vi Edge Cases |
 | :--- | :--- | :---: | :--- | :---: |
 | **`v1.4.0`** *(Đã xong)* | Giai đoạn 1–5 ([Archive](./docs/PLAN_ARCHIVE_V1.md)) | `Sprint 1–9` | Nền tảng PC + Android, Zero-Lag Gaming Mode, Auto-Sync, State Restore, Deep-Link, Rich Chat v1, Spinner, Task Terminal, Biometric, Widget. | `EC-01..EC-27` |
 | **`v1.5.1`** *(Đã xong)* | Giai đoạn 6 ([Archive](./docs/PLAN_ARCHIVE_V1.md)) | `Sprint 10–12` | Vá 21 lỗi Mobile, Chat Engine AST + Pure-Compose LaTeX/Mermaid + `<details>` + Resilience guards (`v1.5.1`), Coil 3 + Camera full-res, fail-closed `CryptoTokenVault.kt`, dọn dẹp & mô-đun hóa mã nguồn (`33/33` Rust + `56/56` Android tests đạt). | `EC-28..EC-42` |
-| **`v2.0.0`** *(Đã xong)* | **Giai đoạn 7 (Mục 1)** | `Sprint 13–15` ✅ | Đa CLI Provider (`Antigravity` + `Claude Code` + `Codex`), cắt spawn `list_all_acp_conversations`, Guided Setup 3 CLI, Session Handoff, Sub-Account 2 tầng (`PC -> CLI`), Smart Startup Auto-Failover (`grace 1.5s`) (`48/48` Rust + `64/64` Android tests đạt). | `EC-43..EC-63` |
-| **`v2.1.0`** | **Giai đoạn 8 (Mục 2)** | `Sprint 16–17b` | Security Hardening nền tảng (DPAPI, OTPT 256-bit 120s + SAS, Circuit Breaker, `ws-ticket`, DOM-safe `web_ui` + CSP, Step-Up Biometric, `audit.jsonl`) & **Embedded Iroh** Standalone 4G/5G + LAN Priority (chia `17a` & `17b`). | `EC-64..EC-75` |
-| **`v2.2.0`** | **Giai đoạn 9 (Mục 3)** | `Sprint 18–20` | Push Zero-Payload (VAPID RFC 8291 + UnifiedPush/`ntfy`), Full PWA cho iOS/Web qua Tailscale Serve HTTPS, Git Worktree Isolation, Voice Streaming & Local Whisper. | `EC-76..EC-79` |
+| **`v2.0.0`** *(Đã xong)* | **Giai đoạn 7 (Mục 1)** | `Sprint 13–15` ✅ | Đa CLI Provider (`Antigravity` + `Claude Code` + `Codex`), cắt spawn `list_all_acp_conversations`, Guided Setup 3 CLI, Session Handoff, Sub-Account 2 tầng (`PC -> CLI`), Smart Startup Auto-Failover (`grace 1.5s`), kèm Focus Mode & Remote Host Self-Update (`51/51` Rust + `67/67` Android tests khi phát hành `v2.0.0`). | `EC-43..EC-63` |
+| **`v2.1.0`** *(Đã xong)* | **Giai đoạn 8 (Mục 2)** | `Sprint 16–17b` ✅ | Security Hardening nền tảng (DPAPI, OTPT 256-bit 120s + SAS, Circuit Breaker, `ws-ticket`, DOM-safe `web_ui` + CSP, Step-Up Biometric, **Server-Side Danger Clamp 14 nhóm**, `.mcp.json` fail-closed, Error Scrubber, Ed25519 Update Sig, `renameRetrying`, `audit.jsonl`) & **Embedded Iroh** Standalone 4G/5G + LAN Priority (`17a` & `17b`). | `EC-64..EC-75` |
+| **`v2.2.0`** | **Giai đoạn 9 (Mục 3)** | `Sprint 18–20` | Push Zero-Payload (VAPID RFC 8291 + UnifiedPush/`ntfy` + Streak Dedup + *"Needs You"* Priority), Full PWA cho iOS/Web qua Tailscale Serve HTTPS, **Git Worktree Isolation Pro** (`.worktreeinclude`, stash `carryChanges` có rollback, ownership handover), Voice Streaming & Local Whisper. | `EC-76..EC-79` |
+| **`v2.3.0`** | **Giai đoạn 10 (Mục 4)** | `Sprint 21–23` | **Engine Intelligence & Mobile UX Pro:** 3-CLI Driver Hardening (stall retry, `optOutNotificationMethods`, Win stop trick, Delta Coalescing, `CrashLoop`), Warm Process Pool + `corpse-adopt` + Idle Auto-Compact + `BurnForecast`, Real 3-CLI Quota + Near-Limit Triage + Warm/Cold Cost Insights, **In-App MCP Server (`127.0.0.1:0`: `wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`)**, `StatusMachine` + Reconnect Reconciliation, **Side Chats (Asides `Simple`)**, Steer Float/Queue/Unsend, Sticky Prompt + ActionFolds, Cross-Engine Turn Fork, **Time Machine JSONL Byte-Offset + Two-Tier Rewind (FR-34 Provenance Gate)**, Guided Code Review Walk-Through, Partial Hunk Commit & Push Diagnosis. | `EC-80..EC-91` |
+| **`v2.4.0`** | **Giai đoạn 11 (Mục 5)** | `Sprint 24–25` | **Automation, Smart Terminal & Multi-Session Orchestration:** Smart Run Launcher (Task/Service, URL `localhost:<port>`, `1.2s` Stdin Quick-Reply, AI Failure Diagnosis), **PowerShell OSC 133 Shell Integration** + Credit-Based Backpressure (`200KB/20KB`) + `$terminal` chip/MCP, **Scheduled Tasks & `/loop`** (Sleep/Wake Catch-up, `EngineHolds`, Unattended 45m Latch, Bypass Safety), Cross-Session Messaging (`#session`), Depth-1 Nested Sessions (`PeerLoopGuard` + `ask-gate`), 3-CLI Anchor-Verified Full-Text Search & Local Loopback Provider Proxy (tùy chọn). | `EC-92..EC-98` |
 
 ---
 
@@ -218,7 +223,7 @@ Vì PC Agent điều khiển trực tiếp AI CLI, chạy terminal task và thao
 4. **Default-Deny Handshake:** PC duy trì `allowlist` gồm các `mobile_node_id` (Ed25519 Public Key) đã duyệt. Kết nối từ Public Key lạ bị ngắt ngay tại tầng QUIC handshake (`403`), không bao giờ chạm tới Axum HTTP router.
 5. **Ephemeral Out-of-Band Pairing + Hardening:** Bỏ phụ thuộc PIN 6 số tĩnh cho remote (`config.rs` giữ PIN chỉ như tùy chọn legacy trên LAN nội bộ). Cổng ghép đôi mặc định **ĐÓNG**, chỉ mở **120 giây** khi bấm nút trên PC, yêu cầu QR chứa **OTPT 256-bit** (`OsRng`) + so sánh **constant-time (`subtle`)** + đối chiếu mã **SAS 6 ký tự** + bấm **Chấp nhận** vật lý trên PC.
 6. **Fail-Closed Secret Storage:** Khóa riêng PC + allowlist bọc bằng **Windows DPAPI** (`CryptProtectData`, `CurrentUser`); Android dùng **Android Keystore (StrongBox / AES-256-GCM)** đã vá fail-closed từ `v1.5.0` + `allowBackup="false"` kèm `dataExtractionRules`.
-7. **Defense-in-Depth ở Tầng Ứng dụng:** Cấm `?token=` dài hạn qua remote (thay bằng `POST /api/auth/ws-ticket` 30s 1-use & First-Frame Auth), Dual Rate Limit + Global Circuit Breaker, redacted `/api/health` khi chưa xác thực trên remote, Scoped Tokens + Refresh Rotation, **Step-Up Biometric Auth** cho lệnh nguy hiểm (`rm -rf`, `del /s`, `git push --force`, bật `auto`), **loại bỏ toàn bộ `.innerHTML` trong `web_ui/app.js` + Strict CSP**, HTTP Security Headers / Host+Origin check, Kill-Switch (`Pause Remote` / `Revoke All`), và nhật ký kiểm toán append-only `audit.jsonl` (tự xoay vòng 10 MB).
+7. **Defense-in-Depth ở Tầng Ứng dụng:** Cấm `?token=` dài hạn qua remote (thay bằng `POST /api/auth/ws-ticket` 30s 1-use & First-Frame Auth), Dual Rate Limit + Global Circuit Breaker, redacted `/api/health` khi chưa xác thực trên remote, Scoped Tokens + Refresh Rotation, **Step-Up Biometric Auth + Server-Side Danger Clamp** (phân loại **14 nhóm rủi ro `DangerKind`**: `deletes-files`, `rewrites-history`, `runs-as-root`, `egress`, `writes-outside-project`, ...; PC Agent **tự ép về `allow-once`** bất kể client gửi `allow-always`, hạ grant `Edit`/`Write` từ session xuống turn, khóa Bash grant theo `commandPrefix`, và chặn fail-closed mọi `.mcp.json` project server chưa được user phê duyệt), **loại bỏ toàn bộ `.innerHTML` trong `web_ui/app.js` + Strict CSP**, HTTP Security Headers / Host+Origin check, **Privacy-Safe Error Scrubber (`error_scrub.rs`)** lọc sạch đường dẫn/username/token (`sk-`, `gh*_`, `AKIA*`, JWT `eyJ...`, `Bearer`) khỏi mọi gói log chẩn đoán, **Ed25519 Signature Verification** cho Host Self-Update kèm **`renameRetrying` (5×200ms chống Windows Defender lock)**, Kill-Switch (`Pause Remote` / `Revoke All`), và nhật ký kiểm toán append-only `audit.jsonl` (tự xoay vòng 10 MB).
 
 ---
 
@@ -319,7 +324,7 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 | **EC-70** | Seamless Roaming | Đang stream AI trên Wi-Fi (LAN) -> tắt Wi-Fi sang 4G/5G -> bật lại Wi-Fi | Chuyển mạch `LAN -> Iroh (Relay/P2P) -> LAN` mượt, `sync_hello` + `last_event_id` không mất/lặp tin, không flapping nhờ hysteresis 10s. |
 | **EC-71** | Strict LAN-Off | Bật `allow_lan = false` trong PC Settings | PC không mở cổng `:8765` trên card mạng LAN; chỉ hoạt động qua Iroh E2EE mTLS. |
 | **EC-72** | Zero Info Leak | Request từ remote chưa xác thực gọi `GET /api/health` hoặc truyền `?token=...` trên URL WS | `/api/health` chỉ trả `{"status":"ok"}` (0 lộ hostname/MAC/providers); WS từ chối `?token=` dài hạn, yêu cầu `ws-ticket` / First-Frame Auth. |
-| **EC-73** | Step-Up Auth | Bật chế độ `auto` hoặc duyệt lệnh nguy hiểm (`rm -rf`, `del /s`, `git push --force`) trên Android | Bắt buộc xác nhận `BiometricPrompt` trước khi gửi về PC; hủy sinh trắc học -> không gửi request. |
+| **EC-73** | Step-Up & Clamp | Bật chế độ `auto`, duyệt lệnh thuộc 14 `DangerKind` (`rm -rf`, `del /s`, `git push --force`, ghi ngoài workspace), hoặc mở project chứa `.mcp.json` lạ | Android bắt buộc `BiometricPrompt`; PC Agent **server-side clamp** ép về `allow-once` (từ chối nâng lên `allow-always`), khóa `.mcp.json` chưa duyệt (fail-closed); hủy sinh trắc học -> không gửi request. |
 | **EC-74** | Header Spoofing | Thiết bị trên LAN gửi giả mạo `X-Forwarded-For` / `CF-Connecting-IP` để vượt rate limit | Cổng LAN `:8765` bỏ qua hoàn toàn mọi header proxy; xác thực Host/Origin chống CSWSH. |
 | **EC-75** | Gaming + Iroh | Chơi game DirectX Fullscreen khi Iroh Tunnel đang hoạt động | **0 cửa sổ console**, 0 tiến trình ngoài phụ thuộc (`iroh` nhúng in-process trong `GravityRemoteAgent.exe`), FPS ổn định tuyệt đối. |
 
@@ -329,9 +334,9 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 
 | Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
 | :--- | :--- | :--- | :--- |
-| **Sprint 16 (P0) — Security Hardening Nền tảng (PC + Android + DOM-Safe `web_ui`)** | Tạo `crates/core/src/dpapi.rs` bọc khóa/allowlist PC; nâng cấp `auth.rs` & `server/` (Pairing Window 120s + OTPT 256-bit `subtle` constant-time + SAS 6 ký tự + popup Accept PC, Dual Rate-Limit + Global Circuit Breaker, Scoped Tokens + Refresh Rotation, `POST /api/auth/ws-ticket` 30s thay `?token=`, redacted `/api/health`, Host/Origin/Security Headers + Strict CSP, `audit.jsonl`, Kill-Switch `Pause Remote`/`Revoke All` trên Tray & Setup); **chuyển toàn bộ ~15 vị trí `.innerHTML` trong `web_ui/app.js` sang DOM-safe**; Android cập nhật `QrPayloadParser.kt` (`gravity://pair/v2`) & **Step-Up Biometric Auth**. | `pcSetup/crates/core/src/{dpapi.rs, config.rs}`, `pcSetup/crates/agent/src/{auth.rs, server/*, tray.rs}`, `pcSetup/assets/setup_ui/index.html`, `pcSetup/assets/web_ui/app.js`, `mobileSetup/.../{QrPayloadParser.kt, BiometricLockHelper.kt, ApprovalBannerCard.kt, DiffScreen.kt}` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-65, EC-69, EC-72..EC-74** + kiểm tra XSS vectors trên `web_ui`. |
-| **Sprint 17a (P0) — PoC Iroh 4G/Doze, PC `remote_tunnel.rs` & CI Native Toolchain** | **Bước 1 (PoC):** Kiểm chứng `iroh` PC ↔ Android qua 4G/5G CGNAT & Android Doze.<br/>**Bước 2:** Xây dựng `crates/agent/src/remote_tunnel.rs` (ALPN `pair/1` & `tunnel/1`, strict allowlist, in-process Axum bridge, Default + Custom Relay URL, `allow_lan`, Windows Toast) và dựng khung `pcSetup/crates/mobile-bridge` (UniFFI + `cargo-ndk` + ProGuard rules) cùng workflow CI `android-ci.yml` / `release.yml` / `build_apk.ps1` (`-SkipNativeBuild`, ABI split). | `pcSetup/crates/agent/src/remote_tunnel.rs`, `pcSetup/crates/mobile-bridge/*`, `.github/workflows/{android-ci.yml, release.yml}`, `mobileSetup/build_apk.ps1`, `mobileSetup/app/proguard-rules.pro` | CI biên dịch xanh `libgravity_tunnel.so` (`arm64-v8a` + `armeabi-v7a`) & Windows Agent; vượt qua **EC-64, EC-68, EC-71, EC-75**. |
-| **Sprint 17b (P0–P1) — Android `mobile-bridge` Integration, Local Proxy & Smart Failover UI** | Nối `mobile-bridge` Authenticated Local Proxy (`X-Gravity-Local-Secret`) vào **OkHttp Interceptor dùng chung** (`GravityApiClient`, `WsSessionClient`, và **Coil 3 `GravityMediaLoader`**); triển khai `NetworkMonitor` failover `LAN -> P2P -> Relay` (hysteresis 10s), luồng QR `gravity://pair/v2` + SAS 6 ký tự trên Android, và badge kết nối trên `PcFleetScreen`/`WorkspaceScreen`/`SetupScreen`. | `mobileSetup/.../{GravityApiClient.kt, WsSessionClient.kt, NetworkMonitor.kt, DomainModels.kt, PcFleetScreen.kt, WorkspaceScreen.kt, SetupScreen.kt, RichChatComponents.kt}` | Test thật Wi-Fi ↔ 4G/5G vượt qua **EC-66, EC-67, EC-70** (ảnh inline + WS stream + failover mượt không mất/lặp tin). |
+| **Sprint 16 (P0) ✅ ĐÃ HOÀN THÀNH — Security Hardening Nền tảng (PC + Android + DOM-Safe `web_ui`)** | Đã tạo `crates/core/src/{dpapi.rs, error_scrub.rs}` (Windows DPAPI `CryptProtectData`/`CryptUnprotectData` + `pc_identity.dpapi` + `tokens.dpapi`, privacy-safe scrubber cho log & báo cáo chẩn đoán) & `atomic_write_bytes` + `rename_retrying` (5×200ms chống AV lock); nâng cấp `updater.rs` & `release.yml` xác minh **chữ ký Ed25519** song song SHA-256; nâng cấp `auth.rs`, `audit.rs`, `danger.rs`, `server/{mod,security,ws,projects,tasks}.rs`, `session_manager/*` & `tray.rs` (Pairing Window 120s + OTPT 256-bit `subtle` constant-time + SAS 6 ký tự + physical Accept loopback-only, Dual Rate-Limit + Global Circuit Breaker 15p, Scoped Tokens + Refresh Rotation, `POST /api/auth/ws-ticket` 30s 1-use & chặn `?token=` trên `/ws/*`, redacted `/api/health` cho remote chưa auth, Host/Origin anti-CSWSH + bỏ qua `X-Forwarded-For`/`CF-Connecting-IP` + Strict CSP, **Server-Side Danger Clamp 14 `DangerKind` + `Edit`/`Write` session->turn downgrade + `commandPrefix` + `.mcp.json` fail-closed approval**, `audit.jsonl` xoay vòng 10 MB, Kill-Switch `Pause Remote`/`Revoke All` trên Tray & Setup); **viết lại 100% `web_ui/app.js` DOM-safe không còn `.innerHTML`/`insertAdjacentHTML`**; Android cập nhật `QrPayloadParser.kt` (`gravity://pair/v2` + HMAC/SAS), `GravityApiClient.kt` (`ws-ticket`, `mcp/approve`), `WsModels.kt` & **Step-Up Biometric Auth** (`BiometricLockHelper.kt`, `ApprovalBannerCard.kt`, `SessionControlSheet.kt`, `DiffScreen.kt`). | `pcSetup/crates/core/src/{dpapi.rs, error_scrub.rs, updater.rs, config.rs, win.rs, network.rs}`, `pcSetup/crates/agent/src/{auth.rs, audit.rs, danger.rs, server/*, session_manager/*, tray.rs, self_tests.rs}`, `pcSetup/crates/setup/src/gui.rs`, `pcSetup/assets/setup_ui/index.html`, `pcSetup/assets/web_ui/app.js`, `.github/workflows/release.yml`, `mobileSetup/.../{QrPayloadParser.kt, BiometricLockHelper.kt, WsModels.kt, ApiModels.kt, GravityApiClient.kt, ApprovalBannerCard.kt, SessionControlSheet.kt, DiffScreen.kt, Sprint16SecurityHardeningTest.kt}` | `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings) + `cargo test --workspace --locked` (**64/64 đạt**) + `gradlew testDebugUnitTest` trên JDK 21 (**71/71 đạt**); đã kiểm chứng **EC-65, EC-69, EC-72..EC-74**, XSS/DOM-safe `web_ui`, Ed25519 verify & server-side danger clamp. |
+| **Sprint 17a (P0) ✅ ĐÃ HOÀN THÀNH — Embedded Iroh PC `remote_tunnel.rs`, `mobile-bridge` Local Proxy & CI Native Toolchain** | Đã xây dựng `crates/agent/src/remote_tunnel.rs` (Iroh 1.6.0 in-process ALPN `gravity-remote/pair/1` & `gravity-remote/tunnel/1`, default-deny QUIC handshake qua `EndpointHooks::after_handshake`, `http1().half_close(true)` + `AutoHttpBuilder` in-process Axum bridge gắn `PeerTransportContext`, `build_relay_mode` Default/Custom/Disabled, Windows Toast rate-limit 5p/thiết bị, thu hồi kết nối QUIC `< 1s` khi revoke / Pause Remote / Revoke All, và giữ `allow_lan = false` loopback-only + bỏ qua mDNS), thêm helper `pc_identity_seed_bytes` / `is_endpoint_id_allowed` trong `auth.rs`; dựng crate `pcSetup/crates/mobile-bridge` (UniFFI 0.33 `GravityTunnelBridge` + `uniffi_bindgen` + Authenticated Local Proxy `127.0.0.1:0` bắt buộc header `X-Gravity-Local-Secret` kiểm tra constant-time `subtle` & `RST` ngay nếu sai/thiếu); bổ sung `NativeTunnelBridge.kt` + `Sprint17aNativeBridgeTest.kt`, ProGuard keep rules JNA/UniFFI, `-SkipNativeBuild` & `-AbiSplits` trong `build_apk.ps1`, và cấu hình `cargo-ndk` + `uniffi-bindgen` trong `android-ci.yml`, `release.yml`, `pc-ci.yml`. *Lưu ý môi trường:* host Windows chưa cài `cargo-ndk` nên cross-build `.so` Android được chạy trên GitHub Actions CI (`build_apk.ps1` mặc định fallback `-SkipNativeBuild` tại local). | `pcSetup/crates/agent/src/remote_tunnel.rs`, `pcSetup/crates/agent/src/{auth.rs, tray.rs, server/mod.rs, server/security.rs}`, `pcSetup/crates/mobile-bridge/{Cargo.toml, src/lib.rs, src/bin/uniffi_bindgen.rs}`, `mobileSetup/app/{build.gradle.kts, proguard-rules.pro}`, `mobileSetup/build_apk.ps1`, `mobileSetup/.../{NativeTunnelBridge.kt, Sprint17aNativeBridgeTest.kt}`, `.github/workflows/{android-ci.yml, release.yml, pc-ci.yml}` | `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings) + `cargo test --workspace --locked` (**68/68 đạt**: core 39/39, agent 26/26, mobile-bridge 2/2, setup 1/1) + `gradlew testDebugUnitTest assembleDebug` trên JDK 21 (**73/73 đạt** trên 14 suite, Debug APK build xanh); đã kiểm chứng **EC-64, EC-65 (ALPN Pair path gate), EC-66 (Local Proxy auth/RST), EC-68 (revoke QUIC `< 1s`), EC-71, EC-75**; CI cross-build `libgravity_tunnel.so` xác minh trên GitHub Actions. |
+| **Sprint 17b (P0–P1) ✅ ĐÃ HOÀN THÀNH — Android `mobile-bridge` Integration, Local Proxy & Smart Failover UI** | Đã nối `mobile-bridge` Authenticated Local Proxy (`X-Gravity-Local-Secret`) vào **OkHttp Interceptor dùng chung** (`GravityApiClient`, `WsSessionClient`, và **Coil 3 `GravityMediaLoader`**); triển khai `TransportFailoverPolicy.kt` + `NetworkMonitor` failover `LAN -> P2P -> Relay` (hysteresis 10s), luồng QR `gravity://pair/v2` + SAS 6 ký tự trên Android, và badge kết nối trên `PcFleetScreen`/`WorkspaceScreen`/`SetupScreen`. | `mobileSetup/.../{TransportFailoverPolicy.kt, GravityApiClient.kt, MultiPcCoordinator.kt, DomainModels.kt, PcFleetScreen.kt, WorkspaceScreen.kt, SetupScreen.kt, RichChatComponents.kt, Sprint17bTunnelFailoverTest.kt}` | Kiểm chứng unit tests (`Sprint17bTunnelFailoverTest.kt`) & kiểm thử **EC-66, EC-67, EC-70** (ảnh inline + WS stream + failover mượt không mất/lặp tin). |
 
 ---
 
@@ -341,7 +346,8 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 
 ### 3.1. Trụ cột A — Push Notification Zero-Payload & Adaptive Battery (`push_service.rs`)
 - **Nguyên tắc Zero-Leak:** Tuyệt đối **0 byte** prompt, mã nguồn, tên file hay lệnh shell gửi qua server push bên thứ 3. Chỉ đẩy Wakeup Envelope tối giản:
-  `{ "v": 1, "kind": "approval_required | turn_complete | session_error", "pc_fp": "<12-hex>", "session_id": "<uuid>", "provider": "...", "ts": ... }`
+  `{ "v": 1, "kind": "approval_required | turn_complete | session_error | quota_near_limit | schedule_attention", "pc_fp": "<12-hex>", "session_id": "<uuid>", "provider": "...", "ts": ... }`
+- **Failure-Streak Dedup & *"Needs You"* Priority Sorting:** Giảm ồn thông báo bằng cách chỉ đẩy 1 lần cho mỗi chuỗi lỗi liên tiếp cùng nguyên nhân (tự reset khi chạy thành công) và chặn push trùng chu kỳ quota (`resetsAt` ±10p). Trên Android Drawer/Quick Switcher/Notification, luôn đưa các phiên `awaiting_permission` / `awaiting_input` lên đầu danh sách kèm nhãn thời gian chờ (*"Cần bạn duyệt · 2p"*).
 - Khi nhận Push (kể cả lúc Android Doze / MIUI ngủ sâu hoặc iPhone khóa màn hình), thiết bị thức dậy `< 1s`, gọi thẳng về PC qua kênh mã hóa (Iroh / LAN / Tailscale) để kéo chi tiết thật và hiển thị thông báo kèm nút duyệt nhanh.
 - **2 Kênh Push ưu tiên (0 server phải tự vận hành):**
   1. **Web Push API chuẩn RFC 8291 (VAPID + E2EE P-256 tích hợp sẵn trên PC):** Tự sinh khóa VAPID tại `%LOCALAPPDATA%\GravityRemote\vapid.json`; gắn `PushSubscription` theo `token_id` (thu hồi thiết bị = xóa subscription); hoạt động native trên iOS 16.4+ Safari PWA & Chrome.
@@ -355,10 +361,12 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
   - Đồng bộ đủ tính năng: Multi-Provider Switcher & Handoff, Nested Lists / GFM Table / KaTeX nhẹ / Mermaid / Lightbox / `file:///` Code Viewer, Diff + Git Actions, Quota đa Provider, Remote Task Terminal ANSI, và khóa **WebAuthn (Face ID / Touch ID)** (đăng ký credential per-device trên origin HTTPS Tailnet).
 
 ### 3.3. Trụ cột C — Git Worktree Isolation & Nâng cấp Voice-to-Prompt
-1. **Git Worktree Isolation (`git_service.rs`, `session_manager/`, `server/`):**
+1. **Git Worktree Isolation Pro (`git_service.rs`, `session_manager/`, `server/`):**
    - `POST /api/sessions` hỗ trợ `use_worktree: true` -> tạo thư mục cô lập tại `%LOCALAPPDATA%\GravityRemote\worktrees\<project_id>\<session_id>` (kiểm tra dung lượng trống >= 500 MB) với nhánh `gr/<provider>/<short_id>` (`git worktree add`, chạy ẩn `HIDDEN_BG_CREATION_FLAGS`).
-   - Cho phép chạy song song Antigravity + Claude Code + Codex trên **cùng 1 repo** mà không bao giờ ghi đè file nhau.
-   - `GET /api/sessions/{id}/diff`, `POST /api/sessions/{id}/worktree/merge` (bắt buộc chạy `git merge-tree` dry-run kiểm tra conflict trước, xác nhận 2 bước, tuyệt đối không force-merge), `DELETE /api/sessions/{id}/worktree` (dọn sạch worktree + nhánh tạm, cảnh báo worktree quá 7 ngày).
+   - **`.worktreeinclude` Seeding:** Tự đọc tệp `.worktreeinclude` (hỗ trợ đầy đủ cú pháp `.gitignore`, `!` negation, `**`) đối chiếu `git ls-files --others --ignored --exclude-standard` để tự động sao chép các tệp cấu hình cục bộ bị ignore (như `.env.local`, chứng chỉ dev) vào worktree mới tạo.
+   - **1-Tap *"Chuyển sang Worktree mới"* (`carryChanges`):** Nếu người dùng đã có tệp sửa dở / untracked trên nhánh chính, đóng gói tạm bằng stash gắn UUID (`git stash push --include-untracked -m gravity-move-<uuid>`), `apply --index` sang worktree mới, **tự rollback (`giveBack`)** nếu apply lỗi, chỉ drop stash khi thành công 100%.
+   - **An toàn Vòng đời & Ownership Handover:** `GET /api/sessions/{id}/worktree/facts` trả chính xác `uncommittedFiles`, `untrackedFiles`, `branchOnlyCommits` và số phiên đang sống trước khi xóa; nếu xóa phiên cha đang giữ worktree được phiên con mượn -> tự động bàn giao quyền sở hữu sang phiên con cũ nhất thay vì xóa mất code.
+   - `GET /api/sessions/{id}/diff`, `POST /api/sessions/{id}/worktree/merge` (bắt buộc chạy `git merge-tree` dry-run kiểm tra conflict trước, xác nhận 2 bước, tuyệt đối không force-merge), `DELETE /api/sessions/{id}/worktree` (dọn sạch worktree + nhánh tạm với fallback `rm` + `git worktree prune`, cảnh báo worktree quá 7 ngày).
 2. **Nâng cấp Voice-to-Prompt (mở rộng từ nút Micro `RecognizerIntent` đã có trong `WorkspaceComposer.kt`):**
    - **Android:** Nâng cấp từ popup `RecognizerIntent` sang **inline `android.speech.SpeechRecognizer`** (sóng âm trực tiếp trong `WorkspaceComposer`, streaming text song ngữ Việt–Anh vào ô nhập để kiểm tra thuật ngữ code trước khi bấm Gửi, tự lưu vào `composerDraftByScope`).
    - **Web PWA:** Dùng Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`).
@@ -372,11 +380,229 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 | :-: | :--- | :--- | :--- |
 | **EC-76** | Push & Battery | Android tắt màn hình 2 giờ (Doze / MIUI), PC phát Approval / Turn Complete | Server push nhận **0 byte** code/prompt; Android thức dậy `< 2s`, kéo chi tiết trực tiếp từ PC và duyệt lệnh thành công (nếu không cài UnifiedPush distributor thì WS nền vẫn hoạt động bình thường). |
 | **EC-77** | iOS PWA & XSS | Mở trên iPhone Safari (Add to Home Screen) qua Tailscale Serve HTTPS; AI trả về `<script>alert(1)</script>`, `<img src=x onerror=...>`, `[x](javascript:alert(1))` | Web Push & Deep-Link chạy chuẩn trên iOS; DOM-safe renderer + Strict CSP chặn 100% XSS test vectors. |
-| **EC-78** | Git Worktree | Chạy song song Antigravity + Claude Code ở chế độ Worktree trên cùng 1 repo | 2 phiên sửa file độc lập không đè nhau; `merge-tree` dry-run báo rõ conflict trước khi merge; xóa worktree dọn sạch thư mục & nhánh tạm. |
+| **EC-78** | Git Worktree | Chạy song song Antigravity + Claude Code ở chế độ Worktree trên cùng 1 repo; di chuyển file sửa dở (`carryChanges`) và repo có `.worktreeinclude` (`.env.local`) | 2 phiên sửa file độc lập không đè nhau; `.env.local` được seed tự động; `carryChanges` chuyển nguyên vẹn (và tự rollback nếu apply lỗi); `merge-tree` dry-run báo rõ conflict trước khi merge; xóa worktree hiển thị đủ `worktreeFacts` và dọn sạch thư mục & nhánh tạm. |
 | **EC-79** | Voice Streaming | Đọc prompt tiếng Việt pha từ khóa code tiếng Anh qua Micro inline trên Android / PWA khi mạng chập chờn | Text stream trực tiếp vào ô nhập để soát trước khi gửi; rớt mạng vẫn giữ nguyên trong `composerDraftByScope`. |
 
 | Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
 | :--- | :--- | :--- | :--- |
 | **Sprint 18 (P0–P1) — Zero-Payload Push & Adaptive Battery** | Tạo `crates/agent/src/push_service.rs` (VAPID RFC 8291 + UnifiedPush/`ntfy` Zero-Payload Wakeup, gắn theo `token_id`); Android Push Wakeup receiver + hướng dẫn UX distributor + Adaptive Power Mode trên `AgentMonitorService`. | `pcSetup/crates/agent/src/{push_service.rs, server/*, session_manager/*, auth.rs}`, `mobileSetup/.../{AgentMonitorService.kt, ApprovalNotifier.kt, SetupScreen.kt}` | Unit + E2E kiểm chứng **EC-76** (0 byte code trên server push, thông báo nổ `< 2s` sau 2 giờ Doze). |
 | **Sprint 19 (P1) — Full Commercial-Grade PWA (iOS/Web) & Tailscale Serve** | Hoàn thiện `manifest.json`, `sw.js`, Multi-Provider/Handoff/Diff/Terminal/WebAuthn trên nền DOM-safe `web_ui` (từ Sprint 16); nút 1 chạm `tailscale serve --bg` trên PC Setup. | `pcSetup/assets/web_ui/{index.html, app.js, style.css, manifest.json, sw.js, icons/*}`, `pcSetup/crates/agent/src/server/*`, `pcSetup/crates/setup/src/gui.rs` | Test trên iPhone Safari (A2HS), Android Chrome & Desktop vượt qua **EC-77** (100% XSS blocked, WCAG AA Light/Dark). |
-| **Sprint 20 (P1–P2) — Git Worktree Isolation & Voice-to-Prompt Nâng cao** | Quản lý Git Worktree trong `git_service.rs`/`session_manager/`/`server/` + UI tạo/diff/merge/dọn trên Android & PWA; nâng cấp Voice sang inline `SpeechRecognizer` (Android), Web Speech API (PWA) và tùy chọn `POST /api/transcribe` Local Whisper. | `pcSetup/crates/agent/src/{git_service.rs, session_manager/*, server/*}`, `mobileSetup/.../{WorkspaceScreen.kt, WorkspaceComposer.kt, DiffScreen.kt, SessionControlSheet.kt}`, `pcSetup/assets/web_ui/*` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-78, EC-79**. |
+| **Sprint 20 (P1–P2) — Git Worktree Isolation Pro & Voice-to-Prompt Nâng cao** | Quản lý Git Worktree trong `git_service.rs`/`session_manager/`/`server/` (kèm `.worktreeinclude` seeding, UUID-stash `carryChanges` có rollback, `worktreeFacts` & ownership handover) + UI tạo/diff/merge/dọn trên Android & PWA; nâng cấp Voice sang inline `SpeechRecognizer` (Android), Web Speech API (PWA) và tùy chọn `POST /api/transcribe` Local Whisper. | `pcSetup/crates/agent/src/{git_service.rs, session_manager/*, server/*}`, `mobileSetup/.../{WorkspaceScreen.kt, WorkspaceComposer.kt, DiffScreen.kt, SessionControlSheet.kt}`, `pcSetup/assets/web_ui/*` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-78, EC-79**. |
+
+---
+
+## 4. Giai đoạn 10 — Engine Intelligence, In-App MCP, Side Chats, Time Machine & Pro Git Review (`v2.3.0` · Sprint 21–23)
+
+> **Mục tiêu:** Đưa độ ổn định 3 CLI trên Windows lên chuẩn production thực chiến, cắt triệt để chi phí cold-write Prompt Cache & hao pin Mobile, đồng nhất trải nghiệm có cấu trúc trên cả 3 hãng thông qua **In-App MCP Server**, và mang lên điện thoại bộ công cụ lập trình đắt giá nhất: **Side Chats (`Simple`)**, **Steer/Queue/Unsend**, **Cross-Engine Turn Fork**, **Time Machine + Two-Tier Rewind an toàn**, **Guided AI Code Review**, và **Partial Hunk Commit / Push Diagnosis**.
+
+```mermaid
+flowchart LR
+    subgraph Mobile["Android + PWA (Mobile Ergonomics Pro)"]
+        TurnUX["Sticky Prompt + ActionFolds/EditRollup<br/>SteerFloat + QueueTail + Cross-Engine Fork"]
+        Side["Read-Only Side Chat (Simple Mode)<br/>& Next-Step 1-Tap Chips"]
+        Review["Time Machine Scrub + Two-Tier Rewind<br/>Guided Code Review + Hunk Commit + Push Fix"]
+        Quota["Near-Limit Triage (Stop Session)<br/>BurnForecast + Warm/Cold Cost Insights"]
+    end
+
+    subgraph Agent["PC Agent (Rust — Zero-Lag Engine Core)"]
+        Coalesce["Delta Coalescer (16ms/50ms)<br/>+ StatusMachine + Reconnect Reconciler"]
+        Warm["Warm Park Pool + corpse-adopt<br/>+ Idle Auto-Compact + HeldCards"]
+        AppMcp["In-App MCP Server (127.0.0.1:0)<br/>wrap_up · update_plan · report_code_review · check_mermaid"]
+        TmGit["TimelineStore (JSONL Byte-Offset + FR-34 Gate)<br/>Scratch GIT_INDEX_FILE + Push Classifier"]
+    end
+
+    subgraph CLIs["3 Hardened Drivers"]
+        Agy["Antigravity (Env Scrub + 30s Stall Retry + Usage JSON)"]
+        Cld["Claude Code (Boot Kill-Switches + MCP Cache Gate + Usage)"]
+        Cdx["Codex (optOut 25+ + Win Archive Stop + RateLimits RPC)"]
+    end
+
+    Mobile <-->|"WS / Iroh / LAN"| Coalesce
+    Coalesce <--> Warm
+    Warm <--> Agy & Cld & Cdx
+    AppMcp <-->|"Bearer + Host/Origin Guard"| Agy & Cld & Cdx
+    TmGit <--> Coalesce
+```
+
+### 4.1. Trụ cột A — 3-CLI Driver Hardening, Warm Pool, Quota Thực & Insights (`Sprint 21`)
+
+1. **Harden từng Driver CLI trên Windows (`providers/{antigravity,claude,codex}.rs` & `provider_loops.rs`):**
+   - **Antigravity (`agy`):**
+     - **Env Scrubbing:** Gỡ sạch biến môi trường chéo hãng (`CLAUDE_*`, `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `GEMINI_*`, `GOOGLE_*`) khỏi subprocess.
+     - **30s Silent-Stall Recovery:** Nếu `session/prompt` im lặng 0 update trong `30s` -> gửi `session/cancel` (chờ tối đa `10s`) rồi **tự động gửi lại đúng 1 lần** cùng payload.
+     - **False-Success `"Verification required"`:** Bắt phản hồi `end_turn` có nội dung khớp `^\W*verification required\W*$` -> phân loại lỗi `auth_verification` mà **không** flip sai trạng thái `signed-out`.
+     - Giới hạn cứng khung NDJSON `32 MiB/line` chống OOM; đếm token streaming tổng hợp (`chars / 4`) khi `agy` không phát token từng turn.
+   - **Claude Code (`claude`):**
+     - **Boot Kill-Switches:** Tiêm `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_AUTOUPDATER=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `DISABLE_GROWTHBOOK=1`, `CLAUDE_CODE_DISABLE_CRON=1` để khởi chạy nhanh, yên lặng, không chạy ngầm mạng thừa.
+     - **MCP Readiness Gate:** Giữ prompt đầu phiên tối đa `30s` (poll `200ms`, ổn định 2 nhịp) cho đến khi MCP server ngoài rời trạng thái `pending` — **bảo vệ tỷ lệ hit Prompt Cache**; lưu server lỗi vào `STUCK_MCP_SERVERS` để các turn sau không phải chờ lại.
+     - Trả `{ behavior: "deny", interrupt: false }` cho `AskUserQuestion` và các thẻ duyệt bị giữ (`HeldCards`) để phiên không bị crash khi người dùng trên điện thoại trả lời chậm.
+   - **OpenAI Codex (`codex`):**
+     - Chạy `codex app-server -c analytics.enabled=false`; khai báo **`optOutNotificationMethods`** khi `initialize` để cắt 25+ notification rác ngay từ nguồn; retry 1 lần khi cold startup exit code `1`; backoff `[250, 500, 1000]ms` cho mã `-32001` (`SERVER_OVERLOADED`); luôn truyền `excludeTurns: true` khi `thread/resume`.
+     - **Auto-Trust Worktree:** Tự ghi `trust_level = "trusted"` cho cả main repo lẫn linked worktree root (`.git` `gitdir` -> `commondir`).
+     - **Windows Orphan-Stop Trick:** Khi `turn/interrupt` trên Windows vẫn còn lệnh con chưa thoát, thực thi `thread/archive` -> `thread/unarchive` để ép `codex app-server` giải phóng sạch tiến trình con; tự clamp `reasoning_effort` theo `supportedReasoningEfforts` thực tế của từng model.
+   - **Windows Stability & Stream Efficiency:**
+     - **Event Delta Coalescing:** Gộp `text_delta`/`thought_delta` mỗi **`16ms`** và tool/terminal `output_delta` mỗi **`50ms`** ngay trên PC Agent trước khi đẩy WS (flush tức thì khi gặp structural event) -> giảm 60–80% số gói WS và tải recompose trên Android.
+     - **`CrashLoop` Circuit Breaker:** Nếu 1 driver thoát bất thường **3 lần trong 60s** -> mở mạch cooldown `60s` + báo rõ nguyên nhân cho Mobile, chống vòng lặp spawn vô hạn.
+   - **Shared `EngineCapabilities` Matrix:** Mở rộng `ProviderCapabilities` (`modes`, `live_mode`, `efforts`, `steer_lands`, `steer_withdrawable`, `asides`, `rewind`, `fork`, `carry_to`, `limits`, `schedules`, `idle_compact`) làm nguồn chân lý duy nhất điều khiển UI Android/PWA (không rẽ nhánh `if (provider == ...)` rải rác).
+
+2. **Warm Process Pooling, Prompt-Cache Economics & Idle Auto-Compact:**
+   - **Warm Park Pool (`session_manager/warm_pool.rs`):** Giữ các tiến trình CLI hỗ trợ steer ở trạng thái nghỉ ấm (khớp theo `turn_config_fingerprint`, TTL mặc định `60m` + `5m` linger khớp prompt cache 1 giờ, giới hạn trong `max_live_sessions`, không evict phiên đang có background task).
+   - **`corpse-adopt` Recovery:** Nếu tiến trình warm vừa nhận prompt bị chết âm thầm trước khi trả chữ đầu tiên -> tự động khởi tạo mới và **re-drive nguyên vẹn prompt** (người dùng Mobile không bao giờ bị mất lệnh).
+   - **Cold-Write Predictor (`BurnForecast`) & Idle Auto-Compact:**
+     - Cảnh báo gọn trên Composer khi phiên đã nguội (`idle-expired`, `reopened`, `model-changed`): *"Phiên nguội 24p — gửi tiếp sẽ ghi mới ~64k token"*.
+     - **Idle Auto-Compact khi còn Warm:** Tự động compact khi phiên nghỉ sắp hết TTL cache (~`55p`) hoặc context đạt `>= 90%` sau `5p` nghỉ (có guard chống lặp vô hạn và tạm hoãn nếu chạm plan limit).
+     - **`HeldCards` Gate Hand-Off:** Nếu phiên đang mở thẻ duyệt/hỏi lúc sắp hết cache -> giải phóng tạm CLI để compact ấm xong, **vẫn giữ nguyên thẻ trên màn hình Android** để người dùng trả lời sau rồi tự nối tiếp.
+
+3. **Real 3-Engine Quota, Near-Limit Triage & Warm/Cold Cost Insights (`stats.rs`, `QuotaSessionsScreen.kt`):**
+   - **Quota thật cả 3 CLI:** `agy usage --json` (chấp nhận 3 lớp envelope JSON, cache `60s` + single-flight), Codex `account/rateLimits/read` + push `account/rateLimits/updated`, Claude rate-limit buckets (`5h`, `7d`, per-model + lưu snapshot đĩa chống mất khi không chạy phiên + chuỗi lịch sử 8 ngày).
+   - **Near-Limit Monitor & Triage Sheet:** Theo dõi headroom theo gói (`Claude Max 3%`, `Claude Pro 15%`, `Codex 5%`, chống trùng theo `resetsAt` ±10p). Khi chạm ngưỡng -> mở **Near-Limit Triage Sheet** trên Android liệt kê các phiên đang chạy với nút **Stop 1 chạm từng phiên** (vừa tạm dừng queue vừa interrupt turn).
+   - **Warm/Cold Token Insights:** Quét tăng dần JSONL (lưu checkpoint) phân tách chi phí **`warmUsd`** (cache read), **`coldUsd`** (uncached + cache write), **`outputUsd`**, **Cache Hit %**, **Guardrails Saved** (token tiết kiệm nhờ auto-compact) và heatmap nhịp làm việc 24h.
+
+---
+
+### 4.2. Trụ cột B — In-App MCP Server, `StatusMachine` & Mobile Turn UX Thế hệ mới (`Sprint 22`)
+
+1. **In-App Streamable-HTTP MCP Server (`crates/agent/src/app_mcp/`):**
+   - Mở 1 HTTP server loopback nội bộ **`127.0.0.1:0`** phục vụ MCP Streamable HTTP tại `/mcp/<server>`, bảo mật bắt buộc: **từ chối mọi request có `Origin` (`403`)**, kiểm tra khớp chính xác `Host: 127.0.0.1:<port>`, xác thực **Bearer Lease Token 32-byte** bằng `subtle` constant-time gắn chặt vào `run_id`, và chặn sub-agent gọi tool chỉ dành cho hội thoại chính.
+   - Tiêm cấu hình MCP nội bộ vào cả 3 CLI (`agy`, `claude`, `codex`) kèm **capability check & graceful fallback** (kiểm tra `mcpCapabilities.http` trên `agy`, `--mcp-config` trên `claude`, `config` override trên `codex`; nếu bản CLI cũ không hỗ trợ HTTP MCP -> fallback an toàn xuống native parsing/Quick Reply có sẵn, không crash phiên) cung cấp 4 tool nền tảng (`alwaysLoad`):
+     - **`wrap_up`:** AI gọi cuối turn để xuất tóm tắt ≤40 từ + câu hỏi 1 dòng + **1–2 nút hành động 1 chạm** (VD *"Chạy test"*, *"Sửa lỗi"*, *"Mở PR"* trong worktree) -> hiển thị thành **Next-Step Action Card** trên Android, cắt giảm tối đa việc gõ phím trên điện thoại.
+     - **`update_plan`:** Danh sách 1–12 bước (`items`, `advance`, `done/start`, liên kết `session` con) -> đồng bộ **Collapsible Live `PlanCard`** (thu gọn thành 1 dòng *"Bước 3/7 · Đang chạy..."* ngay dưới thread).
+     - **`report_code_review`:** Trả kết quả review chuẩn cấu trúc (`severity: P0/P1/P2`, `file`, `line`, `title`, `suggestion`, `category`) cho màn hình Guided Review.
+     - **`check_mermaid`:** Xác thực cú pháp Mermaid trước khi xuất kết quả để AI tự sửa lỗi biểu đồ trước khi gửi tới Android `MathMermaidViews.kt`.
+
+2. **Deterministic `StatusMachine` & Reconnect Reconciliation (`session_manager/status.rs`):**
+   - Tách cứng `base_activity` (`idle | running | stopped | error`) và `open_gates: HashMap<GateId, GateKind>` -> chiếu trạng thái hiển thị duy nhất (`awaiting_permission` ưu tiên trên `awaiting_input`, rồi mới tới `base_activity`) -> **triệt tiêu 100% trạng thái kẹt/nhấp nháy** khi nhiều thẻ duyệt/hỏi chồng nhau.
+   - **Reconnect Reconciliation:** Khi mất kết nối 4G/Wi-Fi, đệm `pending_cancels` và gắn `(sequence_num, epoch)`; lúc reconnect gửi snapshot toàn bộ `open_gates` + trạng thái hiện tại, kèm **`PromptMirror` Dual Echo-Suppression** (tập UUID + multiset text TTL `60s`) chống lặp bong bóng prompt hoặc thẻ duyệt ma.
+
+3. **Mobile Turn UX Thế hệ mới (Android Jetpack Compose + PWA):**
+   - **Read-Only Side Chats (Asides) + 1-Tap *"Giải thích ngắn (`Simple`)"*:**
+     - Kéo Bottom-Sheet hỏi nhanh về toàn phiên hoặc trích đoạn 1 tin nhắn (có `MessageChip` bấm nhảy lại đúng vị trí) **trong lúc turn chính vẫn đang chạy**, hoàn toàn **Read-Only** (không sửa file, không làm bẩn ngữ cảnh phiên chính; trên Claude ưu tiên dùng cache-prefix fork để ăn prompt cache).
+     - Nút **"Giải thích ngắn" (`Break down`)** ngay chân mỗi câu trả lời dài + công tắc **`Simple`** bật mặc định trên Mobile để trả lời gọn, tách hộp *"Cần bạn quyết định"*.
+   - **Mid-Turn Steer Float + Interactive Queue + Early-Stop Unsend:**
+     - Nhắn tin khi AI đang chạy hiện thanh nổi **`SteerFloat`** (*"Gửi ở điểm dừng kế tiếp · [Gửi ngay | Thu hồi]"*); khi AI đã nuốt lệnh giữ checkmark `1.6s` rồi gập mượt vào thread.
+     - **`QueueTail`** docked trên Composer cho phép **Tạm dừng/Tiếp tục** (tự tạm dừng khi bấm Stop), **sắp xếp lại**, **đưa về Composer để sửa**, hoặc **đẩy thẳng vào turn đang chạy (`Steer-in`)**.
+     - **Early-Stop Unsend:** Bấm Stop ngay sau khi gửi trước khi AI kịp phản hồi -> rút bong bóng user và khôi phục nguyên văn bản + ảnh đính kèm về lại Composer.
+   - **Sticky Prompt Header + Smart ActionFolds + EditRollup:**
+     - **`TurnSticky`:** Khi cuộn đọc câu trả lời dài, ghim gọn câu hỏi hiện tại trên đỉnh màn hình (chạm để mở rộng hoặc nhảy về đầu turn).
+     - **`ActionFolds` & `EditRollup`:** Gộp các tool call liên tiếp thành 1 dòng dễ hiểu (*"Đọc 5 tệp, chạy 2 lệnh"*) và gộp nhiều lần sửa cùng 1 tệp thành **1 net diff duy nhất** (`+38 −12`); giữ trạng thái running tối thiểu **`MIN_LIVE_MS = 1200ms`** chống nhấp nháy; hỗ trợ **Word-Boundary Stream Smoothing** mượt mắt.
+   - **Cross-Engine Fork từ Bất kỳ Turn nào (`/fork [agy|claude|codex]`):**
+     - Nâng cấp vượt trội so với Handoff ở cuối phiên: chạm nút **Fork** ngay chân bất kỳ turn lịch sử nào để rẽ nhánh sang CLI khác cùng hoặc khác hãng (`Claude <-> Codex <-> Antigravity`) với **Budget-Aware Transcript Carry** (và 2-hop carry khi chuyển sang Codex).
+
+---
+
+### 4.3. Trụ cột C — Time Machine, Two-Tier Rewind, Guided Code Review & Pro Git (`Sprint 23`)
+
+1. **Time Machine — Append-Only JSONL Byte-Offset Index (`crates/agent/src/timeline.rs`):**
+   - Lưu lịch sử diff theo từng turn vào `%LOCALAPPDATA%\GravityRemote\timelines\<project_id>.jsonl` cho **cả 3 CLI** (bắt cặp `Edit`/`Write` trên Claude, `fileChange` trên Codex, `tool_call` diff trên Antigravity).
+   - **Tối ưu RAM tuyệt đối:** Khi nạp chỉ giữ trong RAM bảng tóm tắt không chứa hunk + `{ byte_offset, byte_len }`; chỉ khi Mobile chạm vào 1 mốc thời gian mới `seek + read_exact` đúng 1 dòng để trả diff. Tự động tỉa dữ liệu quá `30 ngày` bằng atomic tail-rewrite.
+   - Trên mỗi turn có sửa code hiện chip **`TurnGloss` (`3 tệp +42 −8`)** -> chạm nhảy thẳng vào đúng mốc Time Machine; hỗ trợ thanh tua **`← / → / Go live`** và tùy chọn AI tạo **Gloss** (tóm tắt 1 câu về thay đổi của turn đó, cache sidecar).
+
+2. **Two-Tier Rewind & Bất biến An toàn Provenance (FR-34):**
+   - Chạm **Rewind** ở một turn trước sẽ gọi `POST /api/sessions/{id}/rewind/preview` tính trước chính xác ảnh hưởng file, hiển thị 2 mức rõ ràng:
+     - **Mức 1 — Rewind hội thoại:** Giữ nguyên toàn bộ file trên ổ cứng, chỉ quay lại nhánh chat (dùng sidecar `dead_roots` không phá hỏng JSONL gốc).
+     - **Mức 2 — Rewind & Khôi phục tệp:** Hiện rõ *"Khôi phục N tệp, xóa M tệp mới tạo"* kèm cảnh báo nếu khác model (cache cold).
+   - **FR-34 Provenance Gate & Cơ chế Khôi phục Đa CLI:** Trước khi xóa/khôi phục bất kỳ đường dẫn nào, PC Agent đối chiếu từng đường dẫn với `TimelineStore` từ mốc chọn trở về sau. Nếu có **bất kỳ tệp nào không xác minh được nguồn gốc (`unclassified > 0`)** hoặc nội dung hiện tại lệch hash ngoài phiên -> **từ chối tự động rollback** để tuyệt đối không mất tệp ngoài phiên! Việc khôi phục đĩa dùng cơ chế checkpoint gốc (khi CLI hỗ trợ) hoặc **reverse-patch xác minh hash từ `TimelineStore`** để hoạt động đồng nhất trên cả `agy`, `claude`, `codex`.
+
+3. **Guided AI Code Review Walk-Through (`DiffScreen.kt` + `report_code_review`):**
+   - Bấm **Review** từ bất kỳ đâu cho *Uncommitted*, *Branch vs Base*, hoặc *Commit lịch sử* -> hiển thị thẻ findings xếp hạng `P0/P1/P2` ngay trong thread.
+   - Chạm **Walk through** mở `DiffScreen` với thanh **`FindingsBar` (`Finding 1/N`, `< >`, `Fix all`)** và thẻ finding gắn thẳng đúng dòng code; chạm **Fix** gửi yêu cầu sửa có cấu trúc về thread kèm trạng thái `Fixing…`; tích hợp **Branch-Safety Guard** vô hiệu hóa nút Fix nếu người dùng đã checkout nhánh khác.
+
+4. **Partial Hunk Commit (Không chạm `.git/index`) & Structured Git Push Diagnosis (`git_service.rs`):**
+   - **Hunk-Level Selective Commit:** Trên Mobile bật/tắt từng hunk để commit sạch từng phần. Phía PC Agent tạo **`GIT_INDEX_FILE` tạm** (`read-tree HEAD` -> splice hunk ở mức raw bytes kèm kiểm tra round-trip chống drift -> `git hash-object -w` -> `update-index --cacheinfo` -> `write-tree` -> `commit-tree` -> `update-ref HEAD`) — **tuyệt đối không làm hỏng staging index đang dở trên PC**; bổ sung cảnh báo *Partial-Commit Build-Break* khi file được giữ có import tới file bị bỏ lại.
+   - **Structured Git Push Diagnosis:** Phân tích stderr `git push` thành mã lỗi cấu trúc (`behind`, `ssh-key-refused`, `https-auth`, `host-key-unknown`, `no-remote`, `detached`, `hook-rejected`) + kiểm tra phương án khả thi (`dry-run` HTTPS, `ssh-keyscan` đối chiếu fingerprint GitHub) -> hiện nút khắc phục **1 chạm** trên Android (*Pull & Push*, *Chuyển HTTPS*, *Tin cậy Host Key*, *Mở Draft PR qua `gh`* với tiêu đề/mô tả AI tự soạn).
+
+---
+
+### 4.4. Ma trận Kiểm chứng & Lộ trình Giai đoạn 10 (`EC-80..EC-91` · `Sprint 21 – Sprint 23`)
+
+| Mã | Nhóm | Kịch bản kiểm thử | Tiêu chí Đạt Bắt buộc |
+| :-: | :--- | :--- | :--- |
+| **EC-80** | AGY Hardening | `agy` treo im lặng 30s không trả frame hoặc trả `end_turn` với nội dung `"Verification required"` | Tự cancel + resend đúng 1 lần sau `30s`; phân loại đúng `auth_verification` mà không xóa phiên đăng nhập; cắt khung >32 MiB an toàn. |
+| **EC-81** | Codex Windows | Bấm Stop khi lệnh con Codex bị treo trên Windows; server trả `-32001`; chạy phiên trong linked worktree | Tự retry `-32001` theo backoff; tự trust cả main repo + worktree; kích hoạt fallback `thread/archive -> unarchive` dọn sạch lệnh treo. |
+| **EC-82** | Claude Cache | Mở phiên Claude có 1 MCP server chậm + 1 MCP server lỗi; dùng lại tiến trình warm nhưng process chết trước khi đáp | MCP Readiness Gate chờ ổn định trước prompt đầu & ghi nhớ server lỗi (`STUCK_MCP_SERVERS`); `corpse-adopt` tự re-drive prompt không mất lệnh. |
+| **EC-83** | Stream & Crash | Agent xuất 500 token/giây; hoặc CLI crash 3 lần liên tiếp trong 60s; hoặc Windows Defender lock file khi ghi config | Delta Coalescer gộp `16ms/50ms` giữ Android mượt 60/120fps; `CrashLoop` ngắt cooldown `60s`; `renameRetrying` (5×200ms) không làm mất config. |
+| **EC-84** | Warm Compact | Phiên Claude nghỉ 55p (hoặc đạt 90% context) trong khi đang có thẻ duyệt chưa bấm trên điện thoại | `HeldCards` giải phóng tạm CLI để Auto-Compact khi còn warm, giữ nguyên thẻ duyệt trên Mobile; `BurnForecast` hiện cảnh báo chính xác khi phiên nguội. |
+| **EC-85** | 3-CLI Quota | 1 trong 3 CLI chạm ngưỡng headroom (Max 3% / Pro 15% / Codex 5%) trong lúc 2 phiên đang chạy | Quota thật hiển thị cả 3 CLI; Near-Limit Triage Sheet hiện 1 lần/chu kỳ kèm nút Stop từng phiên hoạt động ngay lập tức; Insights tách rõ `warmUsd`/`coldUsd`. |
+| **EC-86** | In-App MCP | Request giả mạo có `Origin` hoặc sai Bearer token gọi `127.0.0.1:<mcp_port>`; cả 3 CLI gọi `wrap_up`, `update_plan`, `check_mermaid` | Request giả bị chặn `403` (constant-time); cả 3 CLI hiển thị đồng nhất Next-Step Chips, Live `PlanCard` và tự sửa sơ đồ Mermaid lỗi trước khi render. |
+| **EC-87** | State Sync | Mở đồng thời 1 Approval + 1 Question rồi rớt 4G trong lúc PC hủy 1 gate -> nối mạng lại | `StatusMachine` hiển thị chuẩn xác không nhấp nháy; Reconnect Reconciliation xóa gate đã hủy, đồng bộ gate còn mở, `PromptMirror` 0 lặp tin nhắn. |
+| **EC-88** | Side Chats | Đang chạy turn refactor 2 phút -> mở Side Chat hỏi *"Hàm này làm gì?"* ở chế độ `Simple` hoặc bấm *"Giải thích ngắn"* | Side Chat trả lời song song không làm gián đoạn turn chính, không ghi vào lịch sử phiên chính, không thể sửa file (`Read-Only` fence). |
+| **EC-89** | Turn Controls | Nhắn tin lúc AI đang chạy -> bấm *Thu hồi* hoặc *Gửi ngay*; bấm Stop trong `300ms` đầu; bấm **Fork** ở turn #3 sang CLI khác | `SteerFloat` / `QueueTail` / Early-Stop Unsend hoạt động không mất nội dung Composer; Cross-Engine Turn Fork tạo phiên mới đúng ngữ cảnh tới turn #3. |
+| **EC-90** | Time Machine | Mở Time Machine của project 500 turn; thử *Rewind & Khôi phục tệp* khi có 1 file ngoài phiên trùng vùng | Nạp danh sách `< 20ms` (chỉ đọc offset khi mở diff); **FR-34 Provenance Gate** từ chối tự xóa file không rõ nguồn gốc, giữ an toàn tuyệt đối code trên ổ cứng. |
+| **EC-91** | Review & Git | Chạy Guided Code Review -> bấm Fix sau khi đổi nhánh; chọn commit 1/3 hunk của 1 file; `git push` gặp lỗi `behind` / `ssh-key-refused` | Branch-Safety Guard khóa Fix khi sai nhánh; Scratch `GIT_INDEX_FILE` commit đúng 1 hunk không sửa index thật trên PC; Push Diagnosis hiện nút 1 chạm chính xác. |
+
+| Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
+| :--- | :--- | :--- | :--- |
+| **Sprint 21 (P0) — 3-CLI Hardening, Warm Pool, Real Quota & Cost Insights** | Harden `antigravity.rs`, `claude.rs`, `codex.rs` (env scrub, 30s stall retry, `Verification required`, boot kill-switches, MCP gate, `optOutNotificationMethods`, Win `thread/archive` stop, worktree trust); thêm Delta Coalescer (`16ms/50ms`), `CrashLoop` breaker, `warm_pool.rs` (`corpse-adopt` + Idle Auto-Compact + `HeldCards` + `BurnForecast`), Quota thật 3 CLI + Near-Limit Triage + Warm/Cold Cost Insights (`stats.rs`). | `pcSetup/crates/core/src/providers/*`, `pcSetup/crates/agent/src/{session_manager/*, stats.rs, server/*}`, `mobileSetup/.../{QuotaSessionsScreen.kt, WorkspaceScreen.kt, WorkspaceComposer.kt}` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-80..EC-85**. |
+| **Sprint 22 (P0–P1) — In-App MCP Server, `StatusMachine` & Mobile Turn UX Pro** | Xây `crates/agent/src/app_mcp/` (`127.0.0.1:0` Streamable HTTP + Origin/Host/Bearer guard + `wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`), `StatusMachine` + Reconnect Reconciliation (`PromptMirror`); Mobile + PWA bổ sung Read-Only Side Chats (`Simple` + *Break down*), `SteerFloat`, `QueueTail`, Early-Stop Unsend, `TurnSticky`, `ActionFolds`/`EditRollup` (`MIN_LIVE_MS=1200`), Live `PlanCard`, và **Cross-Engine Turn Fork**. | `pcSetup/crates/agent/src/{app_mcp/*, session_manager/*, server/*}`, `mobileSetup/.../{WorkspaceScreen.kt, WorkspaceChatComponents.kt, WorkspaceComposer.kt, SessionControlSheet.kt, SideChatSheet.kt}`, `pcSetup/assets/web_ui/*` | Unit + Integration + UI tests vượt qua **EC-86..EC-89** trên cả 3 CLI. |
+| **Sprint 23 (P1) — Time Machine, Two-Tier Rewind, Guided Review & Pro Git** | Xây `crates/agent/src/timeline.rs` (append-only JSONL Byte-Offset Index + 30d pruning + Gloss sidecar), Two-Tier Rewind + **FR-34 Provenance Gate**; nâng cấp `git_service.rs` (Scratch `GIT_INDEX_FILE` Partial Hunk Commit + Structured Push Diagnosis + Draft PR `gh`); Android + PWA thêm Time Machine scrubber, `TurnGloss` pill, Guided Code Review `FindingsBar` + `Branch-Safety Guard`, và Push Recovery actions. | `pcSetup/crates/agent/src/{timeline.rs, git_service.rs, session_manager/*, server/*}`, `mobileSetup/.../{DiffScreen.kt, TimeMachineSheet.kt, CodeReviewSheet.kt, WorkspaceChatComponents.kt}`, `pcSetup/assets/web_ui/*` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-90, EC-91**. |
+
+---
+
+## 5. Giai đoạn 11 — Smart Run, PowerShell OSC 133, Automation & Cross-Session Orchestration (`v2.4.0` · Sprint 24–25)
+
+> **Mục tiêu:** Biến Gravity Remote thành trạm điều khiển tác vụ tự động hóa toàn diện trên PC Windows từ điện thoại: chạy/khởi động lại dev server & bộ test thông minh với **Smart Run**, biết chính xác trạng thái lệnh Windows ConPTY qua **PowerShell OSC 133** + chống OOM bằng **Credit-Based Backpressure**, lập lịch định kỳ **Scheduled Tasks / `/loop`** an toàn khi không giám sát, điều phối nhiều phiên **Cross-Session / Nested Sessions**, và tìm kiếm toàn văn tức thì trên mọi lịch sử 3 CLI.
+
+### 5.1. Trụ cột A — Smart Run Launcher, PowerShell OSC 133 & Terminal Backpressure (`Sprint 24`)
+
+1. **Smart Run Engine (`crates/agent/src/smart_run.rs` — nâng cấp từ `server/tasks.rs`):**
+   - **Auto-Fingerprint & AI Contract:** Tự quét manifest (`package.json` + lockfile `pnpm`/`yarn`/`bun`/`npm`, `Cargo.toml`, `pyproject.toml`, `docker-compose.yml`, `gradlew`, `Makefile` — giới hạn `256 KB`/file) để đề xuất hợp đồng chạy gồm `steps[]`, phân loại **`Task`** vs **`Service`**, lệnh `stop` riêng (ưu tiên chạy `stop` grace `5s` trước khi `ProcessJobObject` kill tree), và tự gán thẻ rủi ro (`destroys` ngoài thư mục build / mạng ngoài). Tự sao chép hợp đồng Smart Run khi tạo Git Worktree mới.
+   - **Service Readiness & URL Detection:** Với `type == Service`, quét rolling window `4 KB` bắt địa chỉ `http://localhost:<port>` -> chuyển trạng thái `starting -> ready` + hiện nút **Mở / Khởi động lại / Xem Log** ngay trên Android.
+   - **Interactive Stdin Prompt Detection:** Nếu đầu ra im lặng `1.2s` và dòng cuối khớp mẫu hỏi tương tác (`(y/n)`, `?:`, `[a/b]`, `password:`) -> đẩy **chip trả lời nhanh (`Yes` / `No` / nhập nhanh)** lên điện thoại để trả lời thẳng vào `stdin`!
+   - **AI Failure Diagnosis (Memoized):** Khi thoát mã lỗi `!= 0`, phân tích `8 KB` cuối cùng để giải thích ngắn nguyên nhân & cách sửa (cache theo `(exit_code, tail_600_chars)` tránh đốt token cho lỗi lặp lại) + nút *"Đưa lỗi vào Chat"* không tự động gửi.
+   - **Agent Integration:** Mở tool In-App MCP `read_run_output` giúp AI đọc trực tiếp log build/test (tối đa `64 KB`/step, đã lọc ANSI) để tự sửa lỗi mà người dùng không cần copy-paste.
+
+2. **PowerShell OSC 133 Shell Integration, Credit Backpressure & `$terminal` Chip (`crates/agent/src/terminal/`):**
+   - **PowerShell OSC 133 (Giải quyết điểm mù lớn nhất của Windows ConPTY):** Khởi chạy PowerShell trong Windows ConPTY ẩn hoàn toàn (0 cửa sổ console, gắn vào `ProcessJobObject` tránh sót `powershell.exe`/`conhost.exe`) bằng `-NoExit -EncodedCommand <UTF-16LE base64>` bọc `Global:Prompt` và `Global:PSConsoleHostReadLine` để phát `OSC 133;A/B/C/D;<exitCode>;gravity` -> PC Agent và Android biết **chính xác 100%** khi nào lệnh bắt đầu, khi nào về dấu nhắc và mã thoát `$LASTEXITCODE`, không còn đoán mò trên Windows!
+   - **Credit-Based Backpressure (`ack(chars)`):** Khi stream terminal qua WS/Iroh, lưu backlog `256 KB` theo `seq` và áp dụng cơ chế tín dụng: tạm dừng đọc PTY (`pause`) nếu lượng chưa ack > **`200 KB`**, mở lại (`resume`) khi < **`20 KB`**, tự nhả nếu client treo > **`5s`** -> chạy build/test xả hàng trăm nghìn dòng log cũng không bao giờ làm OOM hay đơ Android.
+   - **`$terminal` Composer Chip & 5 Terminal MCP Tools:** Gõ `$` trong Composer trên Mobile để đính kèm nhanh buffer terminal đang chạy vào prompt; mở 5 tool MCP (`list_terminals`, `read_terminal` hỗ trợ `since` & `wait_for`, `run_in_terminal`, `send_keys`, `open_terminal`, tối đa 6 terminal/project) kèm **`typing-guard`** chặn AI gửi lệnh khi người dùng đang gõ trên PC (sau `133;B` hoặc trong `1000ms` từ phím cuối) và cấm ghi ở chế độ `plan`.
+
+---
+
+### 5.2. Trụ cột B — Scheduled Tasks, `/loop`, Cross-Session Orchestration, 3-CLI Search & Local Proxy (`Sprint 25`)
+
+1. **Scheduled Tasks & In-Session `/loop` (`crates/agent/src/scheduler.rs`):**
+   - **2 chế độ lịch:** (a) **Standalone Task** (`cron` 5 trường / `every >= 5m` / `once` — tạo phiên mới, hỗ trợ chạy trong Worktree cô lập và tự dọn sạch worktree + giữ tóm tắt reply nếu 0 file bẩn & 0 commit mới khi vượt 10 lần chạy gần nhất), và (b) **Session Repeat (`/loop <interval> <prompt>`)** lặp trong phiên hiện tại (tự hết hạn sau 7 ngày, hoãn nếu turn trước chưa xong).
+   - **Sleep/Wake Catch-up & `EngineHolds`:** Tick mỗi `30s` (0% CPU lúc nghỉ); phát hiện PC ngủ/tắt >`5p` -> đợi `60s` ổn định mạng rồi catch-up tối đa **3 job/tick**. Nếu CLI gặp `signed-out` hoặc `usage_limit` -> ghi nhận **`EngineHolds`** (tự mở lại tại `resetsAt`) để các lịch tiếp theo fail-fast thay vì spam lỗi.
+   - **Unattended 45m Gate Deadline Latch:** Phiên chạy lịch (không có người trực) gắn hạn chờ `45p` cho thẻ duyệt; ngay khi **1 thẻ quá hạn**, kích hoạt chốt phiên khiến mọi thẻ kế tiếp bị từ chối tức thì (`delay = 0`) tránh treo hàng giờ.
+   - **Bypass Safety:** Khi AI gọi tool lập lịch (`save_schedule` / `delete_schedule`), luôn bắt buộc thẻ xác nhận người dùng và **cấm tuyệt đối** AI tự tạo lịch ở chế độ `auto`/`bypass`.
+
+2. **Cross-Session Messaging (`#session`), Depth-1 Nested Sessions & Cross-Engine Sub-Agent:**
+   - Cho phép phiên này trao đổi với phiên khác trong cùng Project (hoặc Project đã liên kết) qua `#session` / `send_message_to_session`, hoặc sinh phiên con có thể **khác CLI** (`start_session`, giới hạn cứng **`depth = 1`**, tự tạo worktree riêng khi sinh >1 tác vụ song song, tự gom báo cáo con về cha khi xong).
+   - **Chống vòng lặp & ảo giác:**
+     - **`PeerLoopGuard`:** Đếm số bước chuyển tiếp không có người dùng (`hops_since_user`): chèn nhắc nhẹ ở **hop 6**, bắt buộc mở thẻ xác nhận người dùng ở **hop 10** hoặc khi gửi quá **5 lần/turn** tới cùng 1 đích.
+     - **Anti-Hallucination `ask-gate`:** Trước khi cho phép gọi `run_cross_engine_agent`, PC Agent xác minh tham số `user_request` (>=12 ký tự, có từ khóa engine + động từ hành động) **tồn tại nguyên văn** trong tin nhắn người dùng hoặc tệp rules workspace — chặn triệt để AI tự ý thuê engine khác đốt quota!
+
+3. **Full-Text Search 3 CLI với Anchor-Verified Incremental Scanner (`crates/agent/src/search.rs`):**
+   - Lưu chỉ mục quét tăng dần `ScanCursor { offset, anchor: last 256B }` (tối đa 4.096 tệp, ghi atomic); khi tệp lớn lên chỉ đọc phần byte mới nối thêm.
+   - Tìm kiếm toàn văn 2 tầng: **quét raw UTF-8 buffer (`mentions`) trước khi parse JSON** cho Claude/AGY, kết hợp LRU text cache (`32 phiên`, negative cache `30s`) cho Codex/external; sắp xếp mới nhất trước và **hủy ngang ngay lập tức** khi người dùng gõ ký tự tiếp theo trên Mobile -> kết quả `< 200ms` kèm đoạn trích ±60 ký tự.
+
+4. **Local Loopback Provider Translation Proxy (`crates/agent/src/provider_proxy.rs` — Tùy chọn nâng cao):**
+   - Tùy chọn mở proxy nội bộ `127.0.0.1:0` (Bearer token per-session, mặc định **HTTPS-only** tới upstream, khóa API mã hóa qua **Windows DPAPI**, redaction 100% log) chuyển dịch Anthropic `/v1/messages` + SSE <-> OpenAI-compatible (`/v1/chat/completions`, Ollama, OpenRouter, DeepSeek, Gemini) -> cho phép người dùng chạy giao diện & công cụ Claude Code bằng model cục bộ/bên thứ 3 mà không sửa một dòng code nào trên Mobile.
+
+---
+
+### 5.3. Ma trận Kiểm chứng & Lộ trình Giai đoạn 11 (`EC-92..EC-98` · `Sprint 24 – Sprint 25`)
+
+| Mã | Nhóm | Kịch bản kiểm thử | Tiêu chí Đạt Bắt buộc |
+| :-: | :--- | :--- | :--- |
+| **EC-92** | Smart Run | Bấm chạy dev server (`npm run dev`) và 1 lệnh hỏi `(y/n)` từ Android; chạy lệnh build bị lỗi exit code `1` | Tự phát hiện `http://localhost:<port>` -> `ready` + nút Restart/Stop; sau `1.2s` đẩy chip `Yes`/`No` trả lời stdin; AI giải thích lỗi (memoized không gọi trùng) + MCP `read_run_output` đọc đúng log. |
+| **EC-93** | OSC 133 & PTY | Chạy lệnh xả 100.000 dòng stdout trên PowerShell Windows qua 4G và 1 lệnh lỗi `exit 42` | `OSC 133;D;42;gravity` báo chính xác mã thoát `42` & trạng thái về prompt; Credit Backpressure (`200KB`/`20KB`) giữ RAM Android ổn định 0 OOM/đơ; `typing-guard` chặn AI gõ đè khi PC đang nhập lệnh. |
+| **EC-94** | Schedules | Lập lịch cron + `/loop 10m`; cho PC Sleep 20p rồi đánh thức; CLI hết quota giữa chừng; AI thử gọi `save_schedule(mode="auto")` | Sau thức dậy chờ `60s` rồi catch-up tối đa 3 job/tick; `EngineHolds` chặn fail-fast tới `resetsAt`; từ chối/hạ cấp lệnh lập lịch `auto`/`bypass` của AI; worktree sạch tự dọn sau 10 lần chạy. |
+| **EC-95** | Unattended | Phiên scheduled task không người trực bật thẻ Approval và không ai bấm trong 45 phút | Sau `45p` thẻ 1 tự deny; chốt phiên `UnattendedLatch` lập tức từ chối (`delay = 0`) mọi thẻ tiếp theo trong phiên đó thay vì treo thêm 45p mỗi thẻ. |
+| **EC-96** | Multi-Agent | Phiên A nhắn vòng lặp sang Phiên B; Phiên A tự ý gọi `run_cross_engine_agent` khi user không yêu cầu; Phiên con thử gọi `start_session` | `PeerLoopGuard` mở thẻ xác nhận người dùng ở hop 10 (hoặc >5 tin/turn); `ask-gate` từ chối gọi cross-engine thiếu trích dẫn user; chặn cứng nesting `depth > 1`. |
+| **EC-97** | Full Search | Tìm từ khóa trong kho 200+ hội thoại tổng >50 MB trải đều `agy` + `claude` + `codex` trong khi gõ nhanh trên Android | `ScanCursor` chỉ đọc delta; raw-buffer pre-filter bỏ qua tệp không chứa chuỗi; hủy truy vấn cũ tức thì khi gõ tiếp; trả kết quả snippet `< 200ms`. |
+| **EC-98** | Local Proxy | Bật Local Proxy trỏ Claude Code tới endpoint OpenAI-compatible/Ollama; thử cấu hình URL `http://` ra ngoài Internet | Chặn `http://` không an toàn mặc định; khóa API lưu DPAPI không lộ trong log; streaming text + `tool_use`/`tool_result` hoạt động thông suốt trên Mobile. |
+
+| Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
+| :--- | :--- | :--- | :--- |
+| **Sprint 24 (P1) — Smart Run Launcher, PowerShell OSC 133 & Terminal Backpressure** | Xây `crates/agent/src/smart_run.rs` (fingerprint manifest, Task/Service, URL `localhost:<port>`, `1.2s` stdin prompt detection + quick-reply, AI failure diagnosis memoized, MCP `read_run_output`); nâng cấp `terminal/` với **PowerShell OSC 133 wrapper**, **Credit-Based Backpressure (`200KB/20KB`)**, 5 Terminal MCP tools (`typing-guard`), và Mobile `$terminal` chip + Smart Run cards. | `pcSetup/crates/agent/src/{smart_run.rs, terminal/*, app_mcp/*, server/tasks.rs}`, `mobileSetup/.../{WorkspaceScreen.kt, WorkspaceComposer.kt, TaskTerminalController.kt, SmartRunSheet.kt}`, `pcSetup/assets/web_ui/*` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-92, EC-93** trên Windows PowerShell ConPTY thật. |
+| **Sprint 25 (P1–P2) — Schedules & `/loop`, Cross-Session Orchestration, 3-CLI Search & Local Proxy** | Xây `scheduler.rs` (cron/`/loop`, Sleep/Wake catch-up, `EngineHolds`, Unattended 45m Latch, Bypass Safety), mở rộng `app_mcp/` (`message-bus`: `#session`, `start_session` depth-1, `run_cross_engine_agent` + `ask-gate`, `PeerLoopGuard`), `search.rs` (256B-anchor incremental scanner + raw-buffer pre-filter 3 CLI), và `provider_proxy.rs` (tùy chọn loopback proxy + DPAPI); cập nhật UI Android/PWA cho Schedules, Search & Orchestration cards. | `pcSetup/crates/agent/src/{scheduler.rs, search.rs, provider_proxy.rs, app_mcp/*, session_manager/*, server/*}`, `mobileSetup/.../{HistoryDrawer.kt, WorkspaceScreen.kt, WorkspaceComposer.kt, SchedulesScreen.kt, SetupScreen.kt}`, `pcSetup/assets/web_ui/*` | `cargo test --workspace` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-94..EC-98**. |
+
+---
+
+## 6. Nguyên tắc Kiến trúc Loại trừ Có Chủ đích (Out-of-Scope Guardrails)
+
+Để giữ vững triết lý cốt lõi của **Gravity Remote** (*Rust PC Agent siêu nhẹ, Zero-Lag Gaming Mode, Zero-Server E2EE, tối ưu cho Mobile*), các hướng mở rộng sau **cố ý không đưa vào lộ trình lõi**:
+1. **Không nhúng Embedded Chromium Browser CDP hay Remote Desktop Computer-Use (chiếm chuột/bàn phím Windows):** Đi ngược mục tiêu Zero-Lag/nhẹ RAM và mở rộng bề mặt rủi ro RCE không cần thiết trên máy cá nhân; thay vào đó dùng **Smart Run Service URL** + **Tailscale/Iroh** khi cần mở preview web.
+2. **Không phụ thuộc Cloud Bridge của riêng một hãng AI (như Hosted Remote Control của riêng Claude):** Kênh remote chính luôn là **LAN Direct + Embedded Iroh E2EE** tự chủ 100%, phục vụ bình đẳng cả 3 CLI (`Antigravity` + `Claude Code` + `Codex`) không cần server trung gian.
+3. **Không dùng Electron / Node runtime trên PC Agent:** Toàn bộ PC Host giữ nguyên 100% **Rust native** (Win32 API, DPAPI, `ProcessJobObject`, `rusqlite`, `iroh`) nhằm duy trì mức tiêu thụ RAM/CPU nền gần 0% và 0 cửa sổ console nhấp nháy.

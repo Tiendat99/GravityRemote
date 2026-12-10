@@ -1,6 +1,9 @@
+pub mod audit;
 pub mod auth;
+pub mod danger;
 pub mod git_service;
 pub mod mdns;
+pub mod remote_tunnel;
 pub mod self_tests;
 pub mod server;
 pub mod session_manager;

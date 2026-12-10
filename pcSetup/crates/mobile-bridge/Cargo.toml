@@ -1,0 +1,28 @@
+[package]
+name = "gravity-mobile-bridge"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "gravity_tunnel"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+hex = "0.4"
+iroh = { version = "1.6.0", default-features = false, features = ["tls-ring", "metrics"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+uniffi = "0.33"

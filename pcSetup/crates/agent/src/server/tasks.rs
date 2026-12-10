@@ -144,6 +144,7 @@ pub(super) async fn api_run_project_task(
 #[derive(Deserialize)]
 pub(super) struct TaskStreamQuery {
     token: Option<String>,
+    ticket: Option<String>,
     task_id: Option<String>,
 }
 
@@ -155,12 +156,18 @@ pub(super) async fn ws_project_task_stream(
     ws: WebSocketUpgrade,
 ) -> Response {
     let ip = addr.ip().to_string();
-    let tok = q.token.unwrap_or_default();
-    let already_authed = if !tok.is_empty() {
-        if !state.auth.verify_token_with_ip(&tok, Some(&ip)) {
+    if q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Long-lived ?token= in WebSocket URL is forbidden; use POST /api/auth/ws-ticket or first-frame auth" })),
+        )
+            .into_response();
+    }
+    let already_authed = if let Some(ticket) = q.ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.auth.consume_ws_ticket(ticket) {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Unauthorized WebSocket token" })),
+                Json(json!({ "error": "Invalid, expired, or already-used WebSocket ticket" })),
             )
                 .into_response();
         }
@@ -191,7 +198,9 @@ async fn handle_project_task_stream_socket(
             let _ = socket.close().await;
             return;
         };
-        if !state.auth.verify_token_with_ip(&token, Some(&client_ip)) {
+        if !state.auth.verify_token_with_ip(&token, Some(&client_ip))
+            && !state.auth.consume_ws_ticket(&token)
+        {
             let _ = socket.close().await;
             return;
         }

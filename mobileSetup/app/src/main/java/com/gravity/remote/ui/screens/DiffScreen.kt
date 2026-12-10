@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,8 @@ import com.gravity.remote.data.model.ProjectFileResponse
 import com.gravity.remote.data.model.ProjectTaskDto
 import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
+import com.gravity.remote.security.BiometricLockHelper
+import com.gravity.remote.security.StepUpReason
 import com.gravity.remote.ui.components.DesktopIdentityBadge
 import com.gravity.remote.ui.components.GravityDangerButton
 import com.gravity.remote.ui.components.GravityIconLoadingButton
@@ -86,6 +89,7 @@ fun DiffScreen(
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
+    val context = LocalContext.current
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
@@ -730,15 +734,26 @@ fun DiffScreen(
                 GravityPrimaryButton(
                     loading = gitBusyAction == "push",
                     onClick = {
-                        showPushConfirm = false
-                        gitBusyAction = "push"
-                        scope.launch {
-                            try {
-                                coordinator.gitPush(activePcId!!, project.id)
-                                    .onSuccess { coordinator.showToast(it.ifBlank { strings.pushSuccessToast }) }
-                                    .onFailure { coordinator.showToast(it.message ?: strings.pushErrorToast) }
-                            } finally { gitBusyAction = null }
-                        }
+                        BiometricLockHelper.authenticateStepUp(
+                            context = context,
+                            reason = StepUpReason.GIT_PUSH,
+                            isVietnamese = strings.isVietnamese,
+                            detailHint = project.name,
+                            onApproved = {
+                                showPushConfirm = false
+                                gitBusyAction = "push"
+                                scope.launch {
+                                    try {
+                                        coordinator.gitPush(activePcId!!, project.id)
+                                            .onSuccess { coordinator.showToast(it.ifBlank { strings.pushSuccessToast }) }
+                                            .onFailure { coordinator.showToast(it.message ?: strings.pushErrorToast) }
+                                    } finally { gitBusyAction = null }
+                                }
+                            },
+                            onCancelled = {
+                                showPushConfirm = false
+                            },
+                        )
                     },
                 ) { Text("Push", maxLines = 1, softWrap = false) }
             },

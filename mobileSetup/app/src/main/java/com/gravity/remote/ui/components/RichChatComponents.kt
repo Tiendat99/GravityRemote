@@ -235,12 +235,18 @@ object GravityMediaLoader {
     @Volatile
     private var cachedLoader: ImageLoader? = null
 
+    @Volatile
+    private var activeHttpClient: OkHttpClient = com.gravity.remote.data.remote.GravityApiClient.createDefaultHttpClient()
+
     fun get(context: Context, okHttpClient: OkHttpClient?): ImageLoader {
+        if (okHttpClient != null) {
+            activeHttpClient = okHttpClient
+        }
         cachedLoader?.let { return it }
         return synchronized(this) {
             cachedLoader ?: ImageLoader.Builder(context.applicationContext)
                 .components {
-                    add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient ?: OkHttpClient() }))
+                    add(OkHttpNetworkFetcherFactory(callFactory = { activeHttpClient }))
                     add(SvgDecoder.Factory())
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         add(AnimatedImageDecoder.Factory())
