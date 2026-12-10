@@ -1675,7 +1675,7 @@ version = "2.1.0"
 dependencies = [
  "hex",
  "iroh",
- "rand 0.8.8",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "subtle",
@@ -1698,7 +1698,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
- "rand 0.8.8",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1720,7 +1720,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
  "qrcode",
- "rand 0.8.8",
+ "rand 0.10.4",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2196,7 +2196,7 @@ dependencies = [
  "papaya",
  "pin-project",
  "portable-atomic",
- "rand 0.10.5",
+ "rand 0.10.4",
  "reqwest",
  "rustc-hash",
  "rustls",
@@ -2226,7 +2226,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.4",
  "n0-error",
- "rand 0.10.5",
+ "rand 0.10.4",
  "serde",
  "tracing",
  "url",
@@ -2247,7 +2247,7 @@ dependencies = [
  "n0-error",
  "n0-future",
  "portable-atomic",
- "rand 0.10.5",
+ "rand 0.10.4",
  "rustls",
  "simple-dns",
  "strum",
@@ -2311,7 +2311,7 @@ dependencies = [
  "percent-encoding",
  "pin-project",
  "postcard",
- "rand 0.10.5",
+ "rand 0.10.4",
  "reqwest",
  "rustls",
  "rustls-pki-types",
@@ -2646,7 +2646,7 @@ dependencies = [
  "n0-error",
  "n0-future",
  "ndk-context",
- "rand 0.10.5",
+ "rand 0.10.4",
  "reqwest",
  "rustc-hash",
  "rustls",
@@ -2901,7 +2901,7 @@ dependencies = [
  "getrandom 0.4.4",
  "identity-hash",
  "lru-slab",
- "rand 0.10.5",
+ "rand 0.10.4",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -3573,44 +3573,23 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rand"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
-dependencies = [
- "libc",
- "rand_chacha 0.3.1",
- "rand_core 0.6.4",
-]
-
-[[package]]
-name = "rand"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "rand_core 0.9.5",
 ]
 
 [[package]]
 name = "rand"
-version = "0.10.5"
+version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
  "getrandom 0.4.4",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -4722,7 +4701,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http",
  "httparse",
- "rand 0.10.5",
+ "rand 0.10.4",
  "ring",
  "rustls-pki-types",
  "sha1_smol",
