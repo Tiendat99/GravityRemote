@@ -51,15 +51,19 @@ if (-not $SkipNativeBuild) {
         New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
         New-Item -ItemType Directory -Force -Path $uniffiOut | Out-Null
 
-        Write-Host "[NATIVE] Building libgravity_tunnel.so (arm64-v8a, armeabi-v7a)..."
+        Write-Host "[NATIVE] Building libgravity_tunnel.so (arm64-v8a, armeabi-v7a, API 26)..."
         Push-Location $pcRoot
         try {
-            & cargo ndk -t arm64-v8a -t armeabi-v7a -o $jniDir build -p gravity-mobile-bridge --release --locked
+            & cargo ndk -t arm64-v8a -t armeabi-v7a -P 26 -o $jniDir build -p gravity-mobile-bridge --release --locked
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            $soPath = Join-Path $jniDir "arm64-v8a\libgravity_tunnel.so"
+            Write-Host "[NATIVE] Building unstripped host cdylib for UniFFI metadata extraction..."
+            & cargo build -p gravity-mobile-bridge --lib --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $hostLibPath = Join-Path $pcRoot "target\debug\gravity_tunnel.dll"
             Write-Host "[NATIVE] Generating UniFFI Kotlin bindings..."
-            & cargo run --manifest-path (Join-Path $pcRoot "Cargo.toml") -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen -- generate --library $soPath --language kotlin --out-dir $uniffiOut
+            & cargo run --manifest-path (Join-Path $pcRoot "Cargo.toml") -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen --locked -- generate $hostLibPath --language kotlin --no-format --out-dir $uniffiOut
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             Pop-Location

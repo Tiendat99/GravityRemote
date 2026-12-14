@@ -138,12 +138,20 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
+          set -euo pipefail
           mkdir -p mobileSetup/app/src/main/jniLibs mobileSetup/app/build/generated/uniffi/kotlin
           cd pcSetup
-          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../mobileSetup/app/src/main/jniLibs build -p gravity-mobile-bridge --release --locked
-          cargo run -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen -- \
-            generate --library ../mobileSetup/app/src/main/jniLibs/arm64-v8a/libgravity_tunnel.so \
-            --language kotlin --out-dir ../mobileSetup/app/build/generated/uniffi/kotlin
+          echo "=== [1/3] Build Android libgravity_tunnel.so (arm64-v8a, armeabi-v7a, API 26) ==="
+          cargo ndk -t arm64-v8a -t armeabi-v7a -P 26 -o ../mobileSetup/app/src/main/jniLibs build -p gravity-mobile-bridge --release --locked
+          echo "=== [2/3] Build unstripped host cdylib for UniFFI metadata extraction ==="
+          cargo build -p gravity-mobile-bridge --lib --locked
+          echo "=== [3/3] Generate UniFFI Kotlin bindings ==="
+          cargo run -p gravity-mobile-bridge --features bindgen-cli --bin uniffi-bindgen --locked -- \
+            generate target/debug/libgravity_tunnel.so \
+            --language kotlin --no-format --out-dir ../mobileSetup/app/build/generated/uniffi/kotlin
+          ls -lh ../mobileSetup/app/src/main/jniLibs/arm64-v8a/libgravity_tunnel.so \
+                 ../mobileSetup/app/src/main/jniLibs/armeabi-v7a/libgravity_tunnel.so \
+                 ../mobileSetup/app/build/generated/uniffi/kotlin/uniffi/gravity_tunnel/gravity_tunnel.kt
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

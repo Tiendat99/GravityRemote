@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -270,7 +271,7 @@ class Sprint17bTunnelFailoverTest {
     }
 
     @Test
-    fun coordinatorPairV2OverEmbeddedIrohPersistsProfileAndOpensLocalProxy() = runBlocking {
+    fun coordinatorPairV2OverEmbeddedIrohPersistsProfileAndOpensLocalProxy() {
         val ctx = ApplicationProvider.getApplicationContext<GravityRemoteApp>()
         val prefs = AppPreferencesRepository(ctx)
         val mockPcServer = MockWebServer()
@@ -395,15 +396,22 @@ class Sprint17bTunnelFailoverTest {
             assertTrue(rt!!.isOnline)
             assertEquals(TransportPathMode.IROH_P2P, rt.transportMode)
         } finally {
+            runCatching { mockPcServer.shutdown() }
             pairedProfile?.let { prof ->
                 coord?.forgetPc(prof.id)
-                prefs.removeProfile(prof.id)
             }
-            prefs.getProfilesOnce().forEach { prefs.removeProfile(it.id) }
-            prefs.setActivePcId(null)
-            prefs.updateWorkspaceState { com.gravity.remote.data.model.WorkspaceSessionState() }
-            ShadowLooper.idleMainLooper(100L, TimeUnit.MILLISECONDS)
-            runCatching { mockPcServer.shutdown() }
+            val cleanupJob = CoroutineScope(Dispatchers.IO).launch {
+                pairedProfile?.let { prof -> prefs.removeProfile(prof.id) }
+                prefs.getProfilesOnce().forEach { prefs.removeProfile(it.id) }
+                prefs.setActivePcId(null)
+                prefs.updateWorkspaceState { com.gravity.remote.data.model.WorkspaceSessionState() }
+            }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (cleanupJob.isActive && System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+                Thread.sleep(20L)
+            }
+            cleanupJob.cancel()
         }
     }
 
