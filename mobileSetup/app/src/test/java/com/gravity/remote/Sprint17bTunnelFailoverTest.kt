@@ -1,8 +1,10 @@
 package com.gravity.remote
 
+import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import coil3.annotation.ExperimentalCoilApi
 import com.gravity.remote.data.local.AppPreferencesRepository
@@ -35,6 +37,7 @@ import com.gravity.remote.ui.theme.GravityRemoteTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -56,13 +59,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import java.io.File
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = GravityRemoteApp::class, qualifiers = "w411dp-h915dp")
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h915dp")
 class Sprint17bTunnelFailoverTest {
     @get:Rule
     val composeRule = createComposeRule()
@@ -144,7 +149,7 @@ class Sprint17bTunnelFailoverTest {
             wsClient.close()
 
             // 4. Coil 3 GravityMediaLoader shares live OkHttpClient + injects X-Gravity-Local-Secret
-            val ctx = ApplicationProvider.getApplicationContext<GravityRemoteApp>()
+            val ctx = ApplicationProvider.getApplicationContext<Application>()
             GravityMediaLoader.get(ctx, apiClient.httpClient())
             val oneByOnePng = Base64.getDecoder().decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -272,8 +277,14 @@ class Sprint17bTunnelFailoverTest {
 
     @Test
     fun coordinatorPairV2OverEmbeddedIrohPersistsProfileAndOpensLocalProxy() {
-        val ctx = ApplicationProvider.getApplicationContext<GravityRemoteApp>()
-        val prefs = AppPreferencesRepository(ctx)
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val testStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val testStoreFile = File(ctx.cacheDir, "pairv2_test_${UUID.randomUUID()}.preferences_pb")
+        val testDataStore = PreferenceDataStoreFactory.create(
+            scope = testStoreScope,
+            produceFile = { testStoreFile },
+        )
+        val prefs = AppPreferencesRepository(ctx, testDataStore)
         val mockPcServer = MockWebServer()
         mockPcServer.start()
         var coord: MultiPcCoordinator? = null
@@ -372,10 +383,10 @@ class Sprint17bTunnelFailoverTest {
             }
 
             // Advance Robolectric main looper + IO/DataStore worker threads
-            for (i in 0 until 120) {
+            val pairDeadline = System.currentTimeMillis() + 15_000L
+            while (pairedProfile == null && c.pairV2State.value !is PairV2UiState.Failed && System.currentTimeMillis() < pairDeadline) {
                 ShadowLooper.idleMainLooper(100L, TimeUnit.MILLISECONDS)
-                Thread.sleep(40L)
-                if (pairedProfile != null) break
+                Thread.sleep(25L)
             }
 
             assertNotNull("Pair v2 flow should complete approval (state=${c.pairV2State.value})", pairedProfile)
@@ -386,16 +397,17 @@ class Sprint17bTunnelFailoverTest {
             assertTrue(c.pairV2State.value is PairV2UiState.Approved)
 
             // Wait for failover probe against mock proxy server
-            for (i in 0 until 40) {
+            val failoverDeadline = System.currentTimeMillis() + 10_000L
+            while (c.pcStates.value[pairedProfile!!.id]?.transportMode != TransportPathMode.IROH_P2P && System.currentTimeMillis() < failoverDeadline) {
                 ShadowLooper.idleMainLooper(100L, TimeUnit.MILLISECONDS)
-                Thread.sleep(30L)
-                if (c.pcStates.value[pairedProfile!!.id]?.transportMode == TransportPathMode.IROH_P2P) break
+                Thread.sleep(25L)
             }
             val rt = c.pcStates.value[pairedProfile!!.id]
             assertNotNull(rt)
             assertTrue(rt!!.isOnline)
             assertEquals(TransportPathMode.IROH_P2P, rt.transportMode)
         } finally {
+            coord?.cancelPairV2()
             runCatching { mockPcServer.shutdown() }
             pairedProfile?.let { prof ->
                 coord?.forgetPc(prof.id)
@@ -412,6 +424,8 @@ class Sprint17bTunnelFailoverTest {
                 Thread.sleep(20L)
             }
             cleanupJob.cancel()
+            testStoreScope.cancel()
+            runCatching { testStoreFile.delete() }
         }
     }
 

@@ -19,7 +19,10 @@ import java.security.SecureRandom
 
 private val Context.gravityDataStore: DataStore<Preferences> by preferencesDataStore(name = "gravity_remote_store")
 
-class AppPreferencesRepository(private val context: Context) {
+class AppPreferencesRepository(
+    context: Context,
+    private val dataStore: DataStore<Preferences> = context.gravityDataStore,
+) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -31,16 +34,16 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyWorkspaceState = stringPreferencesKey("last_workspace_state_json")
     private val keyMobileIrohSeedHex = stringPreferencesKey("mobile_iroh_seed_hex")
 
-    val profilesFlow: Flow<List<PcProfile>> = context.gravityDataStore.data
+    val profilesFlow: Flow<List<PcProfile>> = dataStore.data
         .map { it[keyProfiles] }
         .distinctUntilChanged()
         .map { decodeProfiles(it) }
 
-    val activePcIdFlow: Flow<String?> = context.gravityDataStore.data
+    val activePcIdFlow: Flow<String?> = dataStore.data
         .map { it[keyActivePcId] }
         .distinctUntilChanged()
 
-    val workspaceStateFlow: Flow<WorkspaceSessionState> = context.gravityDataStore.data
+    val workspaceStateFlow: Flow<WorkspaceSessionState> = dataStore.data
         .map { it[keyWorkspaceState] }
         .distinctUntilChanged()
         .map { raw ->
@@ -49,7 +52,7 @@ class AppPreferencesRepository(private val context: Context) {
                 .getOrElse { WorkspaceSessionState() }
         }
 
-    val settingsFlow: Flow<AppSettings> = context.gravityDataStore.data
+    val settingsFlow: Flow<AppSettings> = dataStore.data
         .map { it[keySettings] }
         .distinctUntilChanged()
         .map { raw ->
@@ -64,7 +67,7 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun getWorkspaceStateOnce(): WorkspaceSessionState = workspaceStateFlow.first()
 
     suspend fun updateWorkspaceState(transform: (WorkspaceSessionState) -> WorkspaceSessionState) {
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val cur = prefs[keyWorkspaceState]?.let {
                 runCatching { json.decodeFromString<WorkspaceSessionState>(it) }.getOrNull()
             } ?: WorkspaceSessionState()
@@ -77,14 +80,14 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setActivePcId(pcId: String?) {
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             if (pcId == null) prefs.remove(keyActivePcId)
             else prefs[keyActivePcId] = pcId
         }
     }
 
     suspend fun upsertProfile(profile: PcProfile) {
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeProfiles(prefs[keyProfiles]).toMutableList()
             val idx = current.indexOfFirst {
                 it.id == profile.id || (it.hostName.equals(profile.hostName, true) && it.port == profile.port)
@@ -95,7 +98,7 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun removeProfile(pcId: String) {
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeProfiles(prefs[keyProfiles]).filterNot { it.id == pcId }
             prefs[keyProfiles] = encodeProfiles(current)
             if (prefs[keyActivePcId] == pcId) {
@@ -106,7 +109,7 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val cur = prefs[keySettings]?.let {
                 runCatching { json.decodeFromString<AppSettings>(it) }.getOrNull()
             } ?: AppSettings()
@@ -115,7 +118,7 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun getOrCreateMobileIrohSeed32(): ByteArray {
-        val currentHex = context.gravityDataStore.data.first()[keyMobileIrohSeedHex]
+        val currentHex = dataStore.data.first()[keyMobileIrohSeedHex]
             ?.let { CryptoTokenVault.decrypt(it) }
             ?.trim()
         val parsed = currentHex?.takeIf { it.length == 64 }?.let(::hexToBytesOrNull)
@@ -125,7 +128,7 @@ class AppPreferencesRepository(private val context: Context) {
         SecureRandom().nextBytes(generated)
         val hex = generated.joinToString("") { "%02x".format(it) }
         val sealed = CryptoTokenVault.encrypt(hex)
-        context.gravityDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[keyMobileIrohSeedHex] = sealed
         }
         return generated
