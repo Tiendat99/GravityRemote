@@ -154,7 +154,7 @@ jobs:
                  ../mobileSetup/app/build/generated/uniffi/kotlin/uniffi/gravity_tunnel/gravity_tunnel.kt
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Configure release signing keystore
         working-directory: mobileSetup
