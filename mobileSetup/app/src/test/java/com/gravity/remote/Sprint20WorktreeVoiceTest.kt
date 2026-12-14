@@ -1,5 +1,6 @@
 package com.gravity.remote
 
+import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.gravity.remote.data.local.AppPreferencesRepository
@@ -16,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -27,7 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = GravityRemoteApp::class)
+@Config(sdk = [34], application = Application::class)
 class Sprint20WorktreeVoiceTest {
 
     @Test
@@ -129,7 +131,7 @@ class Sprint20WorktreeVoiceTest {
         assertEquals("en-US", VoiceDraftMerger.toggleLocaleTag("vi-VN"))
 
         // 3. Partial transcript saved into composerDraftByScope survives disconnect/reload (EC-79)
-        val app = ApplicationProvider.getApplicationContext<GravityRemoteApp>()
+        val app = ApplicationProvider.getApplicationContext<Application>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val storeFile = File(app.cacheDir, "sprint20_test_${UUID.randomUUID()}.preferences_pb")
         val testDataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile }
@@ -140,13 +142,14 @@ class Sprint20WorktreeVoiceTest {
             val draftScopeKey = "pc1:proj1:sess_voice_ec79"
             store.saveComposerDraft(draftScopeKey, committed)
             assertEquals(committed, store.getComposerDraft(draftScopeKey))
-            // Allow background DataStore write to flush
-            kotlinx.coroutines.delay(150)
-            val persisted = prefs.workspaceStateFlow.first()
+            // Wait deterministically for background DataStore write to flush
+            val persisted = withTimeout(5_000L) {
+                prefs.workspaceStateFlow.first { it.composerDraftByScope[draftScopeKey] == committed }
+            }
             assertEquals(committed, persisted.composerDraftByScope[draftScopeKey])
         } finally {
             scope.cancel()
-            storeFile.delete()
+            runCatching { storeFile.delete() }
         }
     }
 }

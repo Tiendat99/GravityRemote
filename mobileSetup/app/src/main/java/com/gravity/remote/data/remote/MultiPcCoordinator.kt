@@ -69,6 +69,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -3785,6 +3786,18 @@ class MultiPcCoordinator(
                 )
             }
         }
+    }
+
+    fun shutdown() {
+        scanJob?.cancel()
+        nsdJob?.cancel()
+        networkJob?.cancel()
+        pairV2Job?.cancel()
+        wsClients.values.forEach { runCatching { it.close() } }
+        wsClients.clear()
+        pcEventClients.values.forEach { runCatching { it.close() } }
+        pcEventClients.clear()
+        scope.cancel()
     }
 
     private fun resolveReachableBaseUrl(profile: PcProfile): String =

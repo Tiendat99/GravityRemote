@@ -23,6 +23,14 @@
 -keepclasseswithmembers class com.gravity.remote.update.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class com.gravity.remote.service.ZeroPayloadEnvelope { *; }
+-keep,includedescriptorclasses class com.gravity.remote.service.ZeroPayloadEnvelope$$serializer { *; }
+-keepclassmembers class com.gravity.remote.service.ZeroPayloadEnvelope {
+    *** Companion;
+}
+-keepclasseswithmembers class com.gravity.remote.service.ZeroPayloadEnvelope {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 -dontwarn okhttp3.**
 -dontwarn okio.**

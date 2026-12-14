@@ -1,5 +1,6 @@
 package com.gravity.remote
 
+import android.app.Application
 import com.gravity.remote.data.model.ConversationRecord
 import com.gravity.remote.data.model.CrossPcAlert
 import com.gravity.remote.data.model.PushSubscriptionRequest
@@ -25,7 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = GravityRemoteApp::class)
+@Config(sdk = [34], application = Application::class)
 class Sprint18PushAdaptiveBatteryTest {
 
     @Test

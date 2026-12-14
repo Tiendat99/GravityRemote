@@ -1,6 +1,7 @@
 package com.gravity.remote
 
 import android.app.Application
+import android.os.Build
 import com.gravity.remote.data.local.AppPreferencesRepository
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.service.ApprovalNotifier
@@ -27,6 +28,16 @@ class GravityRemoteApp : Application() {
             httpClient = coordinator.apiClient.httpClient(),
             isVietnameseProvider = { AppStrings.resolve(coordinator.settings.value.language).isVietnamese },
         )
-        coordinator.startInitialDiscoveryIfConfigured()
+        // Avoid launching live /24 LAN subnet scans on Dispatchers.IO during JVM Robolectric unit tests
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            coordinator.startInitialDiscoveryIfConfigured()
+        }
+    }
+
+    override fun onTerminate() {
+        if (::coordinator.isInitialized) {
+            coordinator.shutdown()
+        }
+        super.onTerminate()
     }
 }
