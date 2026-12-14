@@ -81,9 +81,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.ConversationRecord
+import com.gravity.remote.data.model.CrossPcAlert
 import com.gravity.remote.data.model.DrawerViewMode
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.service.NeedsYouPriority
 import com.gravity.remote.ui.i18n.AppStrings
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
@@ -122,6 +124,7 @@ fun HistoryDrawerContent(
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
     activeProjectId: String? = null,
+    pendingApprovals: List<CrossPcAlert> = emptyList(),
     onOpenProjectManager: (() -> Unit)? = null,
     drawerViewMode: DrawerViewMode = DrawerViewMode.BY_PROJECT,
     collapsedProjectIds: Set<String> = emptySet(),
@@ -183,15 +186,35 @@ fun HistoryDrawerContent(
         }
     }
 
-    val runningConversations = remember(pcConversations) {
+    val needsYouConversations = remember(pcConversations, pendingApprovals) {
         pcConversations
-            .filter { it.status == "running" || it.status == "initializing" || it.status == "cancelling" }
-            .sortedByDescending { parseConversationEpochMs(it.updatedAt) }
+            .filter { NeedsYouPriority.isNeedsYou(it, pendingApprovals) }
+            .sortedBy { NeedsYouPriority.waitStartEpochMs(it, pendingApprovals) ?: Long.MAX_VALUE }
+    }
+    val needsYouIds = remember(needsYouConversations) {
+        needsYouConversations.map { it.id }.toSet()
     }
 
-    val recentGrouped = remember(pcConversations, strings.dateToday, strings.dateYesterday, strings.dateLast7Days, strings.dateOlder) {
+    val runningConversations = remember(pcConversations, needsYouIds) {
+        pcConversations
+            .filter {
+                it.status == "running" ||
+                    it.status == "initializing" ||
+                    it.status == "cancelling" ||
+                    needsYouIds.contains(it.id)
+            }
+            .sortedWith(
+                compareByDescending<ConversationRecord> { needsYouIds.contains(it.id) }
+                    .thenByDescending { parseConversationEpochMs(it.updatedAt) }
+            )
+    }
+
+    val recentGrouped = remember(pcConversations, strings.dateToday, strings.dateYesterday, strings.dateLast7Days, strings.dateOlder, needsYouIds) {
         groupConversationsByDate(
-            list = pcConversations.sortedByDescending { parseConversationEpochMs(it.updatedAt) },
+            list = pcConversations.sortedWith(
+                compareByDescending<ConversationRecord> { needsYouIds.contains(it.id) }
+                    .thenByDescending { parseConversationEpochMs(it.updatedAt) }
+            ),
             todayLabel = strings.dateToday,
             yesterdayLabel = strings.dateYesterday,
             weekLabel = strings.dateLast7Days,
@@ -199,11 +222,12 @@ fun HistoryDrawerContent(
         )
     }
 
-    val grouped = remember(pcConversations, activeProjectId, strings.freeLabel) {
+    val grouped = remember(pcConversations, activeProjectId, strings.freeLabel, needsYouIds) {
         groupPcConversationsByProjectAndTime(
             list = pcConversations,
             activeProjectId = activeProjectId,
             fallbackGeneral = strings.freeLabel,
+            needsYouIds = needsYouIds,
         )
     }
 
@@ -668,12 +692,55 @@ fun HistoryDrawerContent(
                 Spacer(Modifier.height(4.dp))
             }
 
-            // Conversations list supporting 3 modes + Expand/Collapse per project
+            // Conversations list supporting Needs You priority + 3 modes + Expand/Collapse per project
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                if (needsYouConversations.isNotEmpty()) {
+                    item(key = "needs_you_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawer_needs_you_section")
+                                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.warn),
+                            )
+                            Text(
+                                text = if (isVi) "Cần bạn duyệt (${needsYouConversations.size})" else "Needs You (${needsYouConversations.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.warn,
+                            )
+                        }
+                    }
+                    items(needsYouConversations, key = { "ny_${it.pcId}:${it.id}" }) { conv ->
+                        val waitLabel = NeedsYouPriority.formatWaitLabel(
+                            sinceEpochMs = NeedsYouPriority.waitStartEpochMs(conv, pendingApprovals),
+                            isVietnamese = isVi,
+                        )
+                        DrawerConversationRow(
+                            conv = conv,
+                            isSelected = conv.id == activeConversationId || conv.activeSessionId == activeConversationId,
+                            showProjectPill = true,
+                            isBusy = busyActions.contains("open_conv:${conv.id}") || busyActions.contains("delete_conv:${conv.id}"),
+                            waitBadge = waitLabel,
+                            onSelect = { onSelectConversation(conv) },
+                            onDelete = {
+                                if (conv.status == "running") pendingDeleteRunning = conv
+                                else onDeleteConversation(conv)
+                            },
+                        )
+                    }
+                }
                 when (drawerViewMode) {
                     DrawerViewMode.RUNNING_ONLY -> {
                         if (runningConversations.isEmpty()) {
@@ -945,6 +1012,7 @@ private fun DrawerConversationRow(
     isSelected: Boolean,
     showProjectPill: Boolean,
     isBusy: Boolean,
+    waitBadge: String? = null,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -996,6 +1064,19 @@ private fun DrawerConversationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!waitBadge.isNullOrBlank()) {
+                Text(
+                    text = waitBadge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.onWarnContainer,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.warnContainer)
+                        .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                )
+            }
         }
         if (conv.status == "running" || conv.status == "initializing") {
             Box(
@@ -1108,10 +1189,12 @@ fun groupPcConversationsByProjectAndTime(
     list: List<ConversationRecord>,
     activeProjectId: String? = null,
     fallbackGeneral: String = "Chung",
+    needsYouIds: Set<String> = emptySet(),
 ): List<ProjectConversationGroup> {
     if (list.isEmpty()) return emptyList()
     val sorted = list.sortedWith(
-        compareByDescending<ConversationRecord> { parseConversationEpochMs(it.updatedAt) }
+        compareByDescending<ConversationRecord> { needsYouIds.contains(it.id) }
+            .thenByDescending { parseConversationEpochMs(it.updatedAt) }
             .thenByDescending { it.status == "running" }
             .thenBy { it.title }
     )
@@ -1132,7 +1215,10 @@ fun groupPcConversationsByProjectAndTime(
             )
         }
         .sortedWith(
-            compareByDescending<ProjectConversationGroup> { it.latestEpochMs }
+            compareByDescending<ProjectConversationGroup> { grp ->
+                grp.items.any { needsYouIds.contains(it.id) }
+            }
+                .thenByDescending { it.latestEpochMs }
                 .thenByDescending { !activeProjectId.isNullOrBlank() && it.projectId == activeProjectId }
                 .thenBy { it.projectName.lowercase() }
         )

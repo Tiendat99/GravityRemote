@@ -68,6 +68,16 @@ pub struct SessionSummary {
     pub provider_session_id: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub worktree_repo_root: Option<String>,
+    #[serde(default)]
+    pub worktree_owner_session_id: Option<String>,
+    #[serde(default)]
+    pub worktree_created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +147,58 @@ struct PersistedSessionMeta {
     provider_session_id: Option<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    worktree_path: Option<String>,
+    #[serde(default)]
+    worktree_branch: Option<String>,
+    #[serde(default)]
+    worktree_repo_root: Option<String>,
+    #[serde(default)]
+    worktree_owner_session_id: Option<String>,
+    #[serde(default)]
+    worktree_created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateSessionOptions {
+    pub provider: Option<ProviderId>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub use_worktree: bool,
+    pub carry_changes: bool,
+    pub worktree_from_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionWorktreeMeta {
+    pub worktree_path: String,
+    pub branch: String,
+    pub repo_root: String,
+    pub owner_session_id: Option<String>,
+    pub created_at: Option<String>,
+    pub active_sessions_count: usize,
+}
+
+#[derive(Debug, Clone)]
+struct WorktreeOverride {
+    cwd: String,
+    path: Option<String>,
+    branch: Option<String>,
+    repo_root: Option<String>,
+    owner_session_id: Option<String>,
+    created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionWorktreeRemoveOutcome {
+    pub removed: bool,
+    pub handed_over_to: Option<String>,
+    pub worktree_path: String,
+    pub branch: String,
+    pub message: String,
 }
 
 enum SessionCommand {
@@ -176,10 +238,16 @@ struct SessionInner {
     status: Mutex<String>,
     source: Mutex<String>,
     app_data_dir: Mutex<String>,
+    created_at: String,
     updated_at: Mutex<String>,
     last_activity: Mutex<Instant>,
     context_used: Mutex<Option<u64>>,
     context_size: Mutex<Option<u64>>,
+    worktree_path: Mutex<Option<String>>,
+    worktree_branch: Mutex<Option<String>>,
+    worktree_repo_root: Mutex<Option<String>>,
+    worktree_owner_session_id: Mutex<Option<String>>,
+    worktree_created_at: Mutex<Option<String>>,
     is_test: bool,
     persist_to_disk: bool,
     next_event_id: AtomicU64,
@@ -243,6 +311,7 @@ impl SessionInner {
                 let _ = self.pc_events_tx.send(json!({
                     "type": "pc_event",
                     "session_id": self.id,
+                    "provider": self.provider.as_str(),
                     "project_id": self.project_id,
                     "project_name": self.project_name,
                     "title": self.title.lock().unwrap().clone(),
@@ -369,6 +438,11 @@ impl SessionInner {
             provider: self.provider,
             provider_session_id: acp_sid,
             reasoning_effort: self.reasoning_effort.lock().unwrap().clone(),
+            worktree_path: self.worktree_path.lock().unwrap().clone(),
+            worktree_branch: self.worktree_branch.lock().unwrap().clone(),
+            worktree_repo_root: self.worktree_repo_root.lock().unwrap().clone(),
+            worktree_owner_session_id: self.worktree_owner_session_id.lock().unwrap().clone(),
+            worktree_created_at: self.worktree_created_at.lock().unwrap().clone(),
         }
     }
 
@@ -396,6 +470,12 @@ impl SessionInner {
             provider: self.provider,
             provider_session_id: acp_sid,
             reasoning_effort: self.reasoning_effort.lock().unwrap().clone(),
+            created_at: self.created_at.clone(),
+            worktree_path: self.worktree_path.lock().unwrap().clone(),
+            worktree_branch: self.worktree_branch.lock().unwrap().clone(),
+            worktree_repo_root: self.worktree_repo_root.lock().unwrap().clone(),
+            worktree_owner_session_id: self.worktree_owner_session_id.lock().unwrap().clone(),
+            worktree_created_at: self.worktree_created_at.lock().unwrap().clone(),
         };
         let path = dir.join(format!("{}.meta.json", safe_file_stem(&self.id)));
         let tmp = dir.join(format!("{}.meta.json.tmp", safe_file_stem(&self.id)));
@@ -699,13 +779,25 @@ impl SessionManager {
             default_provider: Some(target_provider),
         };
 
-        let mut new_summary = self.create_session_with_provider(
-            proj,
-            Some(target_provider),
-            target_model,
-            target_mode,
-            None,
-        )?;
+        let wt_from = if source.worktree_path.lock().unwrap().is_some() {
+            Some(source_session_id.to_string())
+        } else {
+            None
+        };
+        let (mut new_summary, _, _) = self
+            .create_session_with_options(
+                proj,
+                CreateSessionOptions {
+                    provider: Some(target_provider),
+                    model: target_model,
+                    mode: target_mode,
+                    reasoning_effort: None,
+                    use_worktree: false,
+                    carry_changes: false,
+                    worktree_from_session_id: wt_from,
+                },
+            )
+            .await?;
 
         if let Some(new_inner) = self.find_session(&new_summary.id) {
             let handoff_title = format!(
@@ -1042,10 +1134,20 @@ impl SessionManager {
                 } else {
                     meta.app_data_dir
                 }),
+                created_at: if meta.created_at.is_empty() {
+                    meta.updated_at.clone()
+                } else {
+                    meta.created_at
+                },
                 updated_at: Mutex::new(meta.updated_at),
                 last_activity: Mutex::new(Instant::now()),
                 context_used: Mutex::new(None),
                 context_size: Mutex::new(None),
+                worktree_path: Mutex::new(meta.worktree_path),
+                worktree_branch: Mutex::new(meta.worktree_branch),
+                worktree_repo_root: Mutex::new(meta.worktree_repo_root),
+                worktree_owner_session_id: Mutex::new(meta.worktree_owner_session_id),
+                worktree_created_at: Mutex::new(meta.worktree_created_at),
                 is_test: false,
                 persist_to_disk: true,
                 next_event_id: AtomicU64::new(max_eid + 1),
@@ -1108,6 +1210,83 @@ impl SessionManager {
             .cloned()
     }
 
+    pub fn session_cwd(&self, session_id: &str) -> Option<String> {
+        self.find_session(session_id).map(|s| s.cwd.clone())
+    }
+
+    pub fn session_worktree_meta(&self, session_id: &str) -> Option<SessionWorktreeMeta> {
+        let s = self.find_session(session_id)?;
+        let wt_path = s.worktree_path.lock().unwrap().clone()?;
+        let branch = s.worktree_branch.lock().unwrap().clone().unwrap_or_default();
+        let repo_root = s.worktree_repo_root.lock().unwrap().clone().unwrap_or_default();
+        let owner = s.worktree_owner_session_id.lock().unwrap().clone();
+        let created_at = s.worktree_created_at.lock().unwrap().clone();
+        let norm_target = normalize_windows_path_str(&wt_path);
+        let active_sessions_count = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .values()
+                .filter(|other| {
+                    *other.status.lock().unwrap() != "closed"
+                        && other
+                            .worktree_path
+                            .lock()
+                            .unwrap()
+                            .as_deref()
+                            .map(|p| normalize_windows_path_str(p).eq_ignore_ascii_case(&norm_target))
+                            .unwrap_or(false)
+                })
+                .count()
+        };
+        Some(SessionWorktreeMeta {
+            worktree_path: wt_path,
+            branch,
+            repo_root,
+            owner_session_id: owner,
+            created_at,
+            active_sessions_count,
+        })
+    }
+
+    fn handover_worktree_owner(&self, departing_session_id: &str, worktree_path: &str) -> Option<String> {
+        let norm_target = normalize_windows_path_str(worktree_path);
+        let borrowers: Vec<Arc<SessionInner>> = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .values()
+                .filter(|s| {
+                    s.id != departing_session_id
+                        && *s.status.lock().unwrap() != "closed"
+                        && s.worktree_path
+                            .lock()
+                            .unwrap()
+                            .as_deref()
+                            .map(|p| normalize_windows_path_str(p).eq_ignore_ascii_case(&norm_target))
+                            .unwrap_or(false)
+                })
+                .cloned()
+                .collect()
+        };
+        if borrowers.is_empty() {
+            return None;
+        }
+        let next_owner = borrowers
+            .iter()
+            .min_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)))
+            .map(|s| s.id.clone())?;
+        for b in &borrowers {
+            *b.worktree_owner_session_id.lock().unwrap() = Some(next_owner.clone());
+            b.persist_meta();
+        }
+        let _ = self.pc_events_tx.send(json!({
+            "type": "worktree_owner_changed",
+            "worktree_path": worktree_path,
+            "previous_owner": departing_session_id,
+            "new_owner": next_owner,
+        }));
+        Some(next_owner)
+    }
+
     pub fn create_session(
         &self,
         project: ProjectInfo,
@@ -1125,12 +1304,236 @@ impl SessionManager {
         mode: Option<String>,
         reasoning_effort: Option<String>,
     ) -> Result<SessionSummary, String> {
+        self.create_session_inner(
+            project,
+            CreateSessionOptions {
+                provider,
+                model,
+                mode,
+                reasoning_effort,
+                use_worktree: false,
+                carry_changes: false,
+                worktree_from_session_id: None,
+            },
+            None,
+        )
+    }
+
+    pub async fn create_session_with_options(
+        &self,
+        project: ProjectInfo,
+        opts: CreateSessionOptions,
+    ) -> Result<(SessionSummary, Vec<String>, bool), String> {
+        let cfg_snap = self.config.read().unwrap().clone();
+        let chosen_provider = opts
+            .provider
+            .or(project.default_provider)
+            .unwrap_or(cfg_snap.default_provider);
+
+        let preallocated_num = self.next_session_num.fetch_add(1, Ordering::SeqCst);
+        let session_id = format!(
+            "sess_{}_{}",
+            chrono::Utc::now().timestamp_millis(),
+            preallocated_num
+        );
+
+        let mut wt_override: Option<WorktreeOverride> = None;
+        let mut seeded_files = Vec::new();
+        let mut carried_changes = false;
+
+        if let Some(ref src_id) = opts.worktree_from_session_id {
+            if let Some(src) = self.find_session(src_id) {
+                if let Some(wt_p) = src.worktree_path.lock().unwrap().clone() {
+                    let wt_b = src.worktree_branch.lock().unwrap().clone();
+                    let wt_r = src.worktree_repo_root.lock().unwrap().clone();
+                    let wt_o = src.worktree_owner_session_id.lock().unwrap().clone();
+                    let wt_c = src.worktree_created_at.lock().unwrap().clone();
+                    wt_override = Some(WorktreeOverride {
+                        cwd: wt_p.clone(),
+                        path: Some(wt_p),
+                        branch: wt_b,
+                        repo_root: wt_r,
+                        owner_session_id: wt_o,
+                        created_at: wt_c,
+                    });
+                }
+            }
+        } else if opts.use_worktree || opts.carry_changes {
+            let repo_root = PathBuf::from(&project.path);
+            let proj_id = project.id.clone();
+            let sid = session_id.clone();
+            let prov_slug = chosen_provider.as_str().to_string();
+            let carry = opts.carry_changes;
+            let wt_res = tokio::task::spawn_blocking(move || {
+                crate::git_service::create_worktree(&repo_root, &proj_id, &sid, &prov_slug, carry)
+            })
+            .await
+            .map_err(|e| format!("Worktree task join error: {}", e))??;
+            seeded_files = wt_res.seeded_files;
+            carried_changes = wt_res.carried_changes;
+            let now_ts = chrono::Utc::now().to_rfc3339();
+            wt_override = Some(WorktreeOverride {
+                cwd: wt_res.worktree_path.clone(),
+                path: Some(wt_res.worktree_path),
+                branch: Some(wt_res.branch),
+                repo_root: Some(wt_res.repo_root),
+                owner_session_id: Some(session_id.clone()),
+                created_at: Some(now_ts),
+            });
+        }
+
+        let summary = self.create_session_inner(
+            project,
+            opts,
+            Some((session_id, wt_override)),
+        )?;
+        Ok((summary, seeded_files, carried_changes))
+    }
+
+    pub async fn carry_session_to_worktree(
+        &self,
+        session_id: &str,
+    ) -> Result<(SessionSummary, Vec<String>, bool), String> {
+        let existing = self
+            .find_session(session_id)
+            .ok_or_else(|| format!("Session '{}' not found", session_id))?;
+        if existing.worktree_path.lock().unwrap().is_some() {
+            return Err("Session is already isolated in a Git worktree".to_string());
+        }
+        let proj = ProjectInfo {
+            id: existing.project_id.clone(),
+            name: existing.project_name.clone(),
+            path: existing.cwd.clone(),
+            is_git: Path::new(&existing.cwd).join(".git").exists(),
+            source: existing.source.lock().unwrap().clone(),
+            is_managed: true,
+            pinned: false,
+            default_model: Some(existing.model.lock().unwrap().clone()),
+            default_mode: Some(existing.mode.lock().unwrap().clone()),
+            default_provider: Some(existing.provider),
+        };
+        let opts = CreateSessionOptions {
+            provider: Some(existing.provider),
+            model: Some(existing.model.lock().unwrap().clone()),
+            mode: Some(existing.mode.lock().unwrap().clone()),
+            reasoning_effort: existing.reasoning_effort.lock().unwrap().clone(),
+            use_worktree: true,
+            carry_changes: true,
+            worktree_from_session_id: None,
+        };
+        self.create_session_with_options(proj, opts).await
+    }
+
+    pub async fn remove_session_worktree(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionWorktreeRemoveOutcome, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| format!("Session '{}' not found", session_id))?;
+        let wt_path = s
+            .worktree_path
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "Session is not attached to a Git worktree".to_string())?;
+        let branch = s
+            .worktree_branch
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default();
+        let repo_root = s
+            .worktree_repo_root
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| s.cwd.clone());
+
+        if let Some(new_owner) = self.handover_worktree_owner(session_id, &wt_path) {
+            *s.worktree_path.lock().unwrap() = None;
+            *s.worktree_branch.lock().unwrap() = None;
+            *s.worktree_repo_root.lock().unwrap() = None;
+            *s.worktree_owner_session_id.lock().unwrap() = None;
+            *s.worktree_created_at.lock().unwrap() = None;
+            s.persist_meta();
+            self.bump_sessions_version();
+            return Ok(SessionWorktreeRemoveOutcome {
+                removed: false,
+                handed_over_to: Some(new_owner.clone()),
+                worktree_path: wt_path,
+                branch,
+                message: format!(
+                    "Worktree kept because another active session borrows it; ownership transferred to {}",
+                    new_owner
+                ),
+            });
+        }
+
+        let repo_clone = repo_root.clone();
+        let wt_clone = wt_path.clone();
+        let br_clone = branch.clone();
+        let rm = tokio::task::spawn_blocking(move || {
+            crate::git_service::remove_worktree(
+                Path::new(&repo_clone),
+                Path::new(&wt_clone),
+                Some(&br_clone),
+            )
+        })
+        .await
+        .map_err(|e| format!("Worktree remove join error: {}", e))??;
+
+        *s.worktree_path.lock().unwrap() = None;
+        *s.worktree_branch.lock().unwrap() = None;
+        *s.worktree_repo_root.lock().unwrap() = None;
+        *s.worktree_owner_session_id.lock().unwrap() = None;
+        *s.worktree_created_at.lock().unwrap() = None;
+        s.persist_meta();
+        let sv = self.bump_sessions_version();
+        let _ = self.pc_events_tx.send(json!({
+            "type": "worktree_removed",
+            "session_id": session_id,
+            "worktree_path": wt_path,
+            "branch": branch,
+            "sync_version": sv,
+        }));
+
+        Ok(SessionWorktreeRemoveOutcome {
+            removed: rm.removed,
+            handed_over_to: None,
+            worktree_path: rm.worktree_path,
+            branch: rm.branch,
+            message: rm.message,
+        })
+    }
+
+    fn create_session_inner(
+        &self,
+        project: ProjectInfo,
+        opts: CreateSessionOptions,
+        preallocated: Option<(String, Option<WorktreeOverride>)>,
+    ) -> Result<SessionSummary, String> {
+        let CreateSessionOptions {
+            provider,
+            model,
+            mode,
+            reasoning_effort,
+            ..
+        } = opts;
         let cfg_snap = self.config.read().unwrap().clone();
         let chosen_provider = provider
             .or(project.default_provider)
             .unwrap_or(cfg_snap.default_provider);
-        let session_num = self.next_session_num.fetch_add(1, Ordering::SeqCst);
-        let session_id = format!("sess_{}_{}", chrono::Utc::now().timestamp_millis(), session_num);
+        let (session_id, wt_override) = match preallocated {
+            Some(pair) => pair,
+            None => {
+                let session_num = self.next_session_num.fetch_add(1, Ordering::SeqCst);
+                (
+                    format!("sess_{}_{}", chrono::Utc::now().timestamp_millis(), session_num),
+                    None,
+                )
+            }
+        };
         let model_name = model
             .filter(|s| !s.trim().is_empty())
             .or_else(|| project.default_model.clone().filter(|s| !s.trim().is_empty()))
@@ -1180,13 +1583,25 @@ impl SessionManager {
             }
         };
 
+        let (effective_cwd, wt_path, wt_branch, wt_repo_root, wt_owner, wt_created_at) =
+            match wt_override {
+                Some(o) => (
+                    o.cwd,
+                    o.path,
+                    o.branch,
+                    o.repo_root,
+                    o.owner_session_id,
+                    o.created_at,
+                ),
+                None => (project.path.clone(), None, None, None, None, None),
+            };
         let inner = Arc::new(SessionInner {
             id: session_id.clone(),
             provider: chosen_provider,
             acp_session_id: Mutex::new(None),
             project_id: project.id.clone(),
             project_name: project.name.clone(),
-            cwd: project.path.clone(),
+            cwd: effective_cwd,
             title: Mutex::new("Cuộc trò chuyện mới".to_string()),
             model: Mutex::new(model_name.clone()),
             mode: Mutex::new(mode_name.clone()),
@@ -1194,10 +1609,16 @@ impl SessionManager {
             status: Mutex::new("initializing".to_string()),
             source: Mutex::new("mobile".to_string()),
             app_data_dir: Mutex::new(app_dir.clone()),
+            created_at: now.clone(),
             updated_at: Mutex::new(now),
             last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
+            worktree_path: Mutex::new(wt_path),
+            worktree_branch: Mutex::new(wt_branch),
+            worktree_repo_root: Mutex::new(wt_repo_root),
+            worktree_owner_session_id: Mutex::new(wt_owner),
+            worktree_created_at: Mutex::new(wt_created_at),
             is_test: false,
             persist_to_disk: self.persist_sessions,
             next_event_id: AtomicU64::new(1),
@@ -1654,10 +2075,16 @@ impl SessionManager {
             status: Mutex::new("initializing".to_string()),
             source: Mutex::new(conv.source.clone()),
             app_data_dir: Mutex::new(app_dir.clone()),
+            created_at: conv.updated_at.clone(),
             updated_at: Mutex::new(conv.updated_at.clone()),
             last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
+            worktree_path: Mutex::new(None),
+            worktree_branch: Mutex::new(None),
+            worktree_repo_root: Mutex::new(None),
+            worktree_owner_session_id: Mutex::new(None),
+            worktree_created_at: Mutex::new(None),
             is_test: false,
             persist_to_disk: self.persist_sessions,
             next_event_id: AtomicU64::new(1),
@@ -1726,10 +2153,16 @@ impl SessionManager {
             status: Mutex::new("idle".to_string()),
             source: Mutex::new("mobile".to_string()),
             app_data_dir: Mutex::new("antigravity-cli".to_string()),
+            created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: Mutex::new(chrono::Utc::now().to_rfc3339()),
             last_activity: Mutex::new(Instant::now()),
             context_used: Mutex::new(None),
             context_size: Mutex::new(None),
+            worktree_path: Mutex::new(None),
+            worktree_branch: Mutex::new(None),
+            worktree_repo_root: Mutex::new(None),
+            worktree_owner_session_id: Mutex::new(None),
+            worktree_created_at: Mutex::new(None),
             is_test: true,
             persist_to_disk: false,
             next_event_id: AtomicU64::new(1),
@@ -1845,6 +2278,26 @@ impl SessionManager {
     }
 
     pub async fn close_session(&self, session_id: &str) -> bool {
+        let handed_over_wt: Option<(String, Option<String>)> = {
+            if let Some(s) = self.find_session(session_id) {
+                let wt = s.worktree_path.lock().unwrap().clone();
+                if let Some(wt_path) = wt {
+                    let owner = s.worktree_owner_session_id.lock().unwrap().clone();
+                    if owner.as_deref() == Some(&s.id) {
+                        let new_owner = self.handover_worktree_owner(&s.id, &wt_path);
+                        Some((wt_path, new_owner))
+                    } else {
+                        Some((wt_path, owner))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let _ = handed_over_wt;
+
         let entry = self.sessions.lock().unwrap().remove(session_id);
         if let Some(s) = entry {
             let tx = s.cmd_tx.lock().unwrap().clone();
@@ -2108,5 +2561,93 @@ impl SessionManager {
             ProviderId::ClaudeCode => ClaudeCodeDriver.fetch_usage("claude"),
             ProviderId::Codex => CodexDriver.fetch_usage("codex"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_ec78_worktree_ownership_handover_on_parent_close() {
+        let cfg = Arc::new(RwLock::new(BridgeConfig {
+            agy_executable: "nonexistent-agy-test".to_string(),
+            ..Default::default()
+        }));
+        let mgr = SessionManager::new_with_persistence(cfg, false);
+
+        let wt_tmp = std::env::temp_dir().join(format!("gr_handover_wt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&wt_tmp);
+        fs::create_dir_all(&wt_tmp).unwrap();
+        let wt_str = wt_tmp.to_string_lossy().to_string();
+
+        let make_mock_sess = |id: &str, created_at: &str, owner: &str| {
+            let (btx, _) = broadcast::channel(16);
+            let (ctx, _) = mpsc::channel(4);
+            Arc::new(SessionInner {
+                id: id.to_string(),
+                provider: ProviderId::Antigravity,
+                acp_session_id: Mutex::new(None),
+                project_id: "proj1".to_string(),
+                project_name: "Proj 1".to_string(),
+                cwd: wt_str.clone(),
+                title: Mutex::new(id.to_string()),
+                model: Mutex::new("m".to_string()),
+                mode: Mutex::new("default".to_string()),
+                reasoning_effort: Mutex::new(None),
+                status: Mutex::new("idle".to_string()),
+                source: Mutex::new("mobile".to_string()),
+                app_data_dir: Mutex::new("antigravity-cli".to_string()),
+                created_at: created_at.to_string(),
+                updated_at: Mutex::new(created_at.to_string()),
+                last_activity: Mutex::new(Instant::now()),
+                context_used: Mutex::new(None),
+                context_size: Mutex::new(None),
+                worktree_path: Mutex::new(Some(wt_str.clone())),
+                worktree_branch: Mutex::new(Some("gr/agy/abc12345".to_string())),
+                worktree_repo_root: Mutex::new(Some(wt_str.clone())),
+                worktree_owner_session_id: Mutex::new(Some(owner.to_string())),
+                worktree_created_at: Mutex::new(Some(created_at.to_string())),
+                is_test: true,
+                persist_to_disk: false,
+                next_event_id: AtomicU64::new(1),
+                replay_capacity: 16,
+                replay_buffer: Mutex::new(VecDeque::new()),
+                pending_approval: Mutex::new(None),
+                broadcast_tx: btx,
+                pc_events_tx: mgr.pc_events_tx.clone(),
+                shared_commands: Arc::clone(&mgr.shared_commands),
+                live_loop_running: AtomicBool::new(false),
+                cmd_tx: Mutex::new(ctx),
+            })
+        };
+
+        let parent = make_mock_sess("sess_parent", "2026-01-01T00:00:00Z", "sess_parent");
+        let child_older = make_mock_sess("sess_child_1", "2026-01-01T00:01:00Z", "sess_parent");
+        let child_newer = make_mock_sess("sess_child_2", "2026-01-01T00:02:00Z", "sess_parent");
+
+        {
+            let mut g = mgr.sessions.lock().unwrap();
+            g.insert("sess_parent".to_string(), parent);
+            g.insert("sess_child_1".to_string(), child_older);
+            g.insert("sess_child_2".to_string(), child_newer);
+        }
+
+        // Closing parent must hand over ownership to oldest surviving child (`sess_child_1`) and preserve directory
+        assert!(mgr.close_session("sess_parent").await);
+        assert!(wt_tmp.is_dir(), "worktree dir must NOT be deleted while children live");
+        let m1 = mgr.session_worktree_meta("sess_child_1").unwrap();
+        let m2 = mgr.session_worktree_meta("sess_child_2").unwrap();
+        assert_eq!(m1.owner_session_id.as_deref(), Some("sess_child_1"));
+        assert_eq!(m2.owner_session_id.as_deref(), Some("sess_child_1"));
+        assert_eq!(m1.active_sessions_count, 2);
+
+        // Removing worktree from child_1 while child_2 lives hands over ownership to child_2
+        let rm_partial = mgr.remove_session_worktree("sess_child_1").await.unwrap();
+        assert!(!rm_partial.removed);
+        assert_eq!(rm_partial.handed_over_to.as_deref(), Some("sess_child_2"));
+        assert!(wt_tmp.is_dir());
+
+        let _ = fs::remove_dir_all(&wt_tmp);
     }
 }

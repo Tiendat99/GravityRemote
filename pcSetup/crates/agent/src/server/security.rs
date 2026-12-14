@@ -24,7 +24,7 @@ use crate::danger::approve_project_mcp_config;
 use super::projects::map_project_lookup;
 use super::{verify_bearer_header, AppState};
 
-pub const STRICT_CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+pub const STRICT_CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
 /// Transport metadata attached by remote tunnels (e.g. Embedded Iroh mTLS in Sprint 17a).
 /// LAN TcpListener connections omit this extension (`is_remote_mtls = false`).
@@ -231,7 +231,9 @@ fn attach_security_headers(mut resp: Response) -> Response {
     );
     h.insert(
         header::HeaderName::from_static("permissions-policy"),
-        HeaderValue::from_static("camera=(), geolocation=(), payment=()"),
+        HeaderValue::from_static(
+            "camera=(), geolocation=(), payment=(), publickey-credentials-get=(self), microphone=(self)",
+        ),
     );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -240,8 +242,36 @@ fn attach_security_headers(mut resp: Response) -> Response {
     resp
 }
 
-fn require_loopback(addr: SocketAddr) -> Result<(), (StatusCode, Json<Value>)> {
-    if addr.ip().is_loopback() {
+pub fn is_proxied_tailscale_serve(headers: &HeaderMap) -> bool {
+    if headers.contains_key("tailscale-user-login")
+        || headers.contains_key("tailscale-user-name")
+        || headers.contains_key("x-forwarded-proto")
+    {
+        return true;
+    }
+    let host_hdr = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if host_hdr.is_empty() {
+        return false;
+    }
+    let host_only = match host_hdr.rsplit_once(':') {
+        Some((h, _)) if !h.contains(']') => h,
+        _ => host_hdr,
+    };
+    !(host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "127.0.0.1"
+        || host_only == "[::1]"
+        || host_only == "::1")
+}
+
+fn require_loopback(
+    addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if addr.ip().is_loopback() && !is_proxied_tailscale_serve(headers) {
         Ok(())
     } else {
         Err((
@@ -256,7 +286,7 @@ fn require_loopback_or_bearer(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if addr.ip().is_loopback() {
+    if addr.ip().is_loopback() && !is_proxied_tailscale_serve(headers) {
         return Ok(());
     }
     let ip = addr.ip().to_string();
@@ -472,9 +502,10 @@ pub(super) struct PairV2DecisionReq {
 pub(super) async fn api_pair_v2_confirm(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<PairV2DecisionReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_loopback(addr)?;
+    require_loopback(addr, &headers)?;
     match state.auth.confirm_pair_v2(&req.challenge_id) {
         Ok(issued) => {
             state.audit.record(
@@ -503,9 +534,10 @@ pub(super) async fn api_pair_v2_confirm(
 pub(super) async fn api_pair_v2_reject(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<PairV2DecisionReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_loopback(addr)?;
+    require_loopback(addr, &headers)?;
     let rejected = state.auth.reject_pair_v2(&req.challenge_id);
     state.audit.record(
         "pair_v2_rejected",
@@ -589,6 +621,7 @@ pub(super) async fn api_security_revoke_all(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_loopback_or_bearer(addr, &headers, &state)?;
     let revoked_count = state.auth.revoke_all_devices();
+    state.push.clear_all();
     state.close_all_remote_tunnels(b"revoked_all");
     state.audit.record(
         "revoke_all",
@@ -657,12 +690,19 @@ mod tests {
     ) -> (u16, String, Value) {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let b = body.unwrap_or("");
-        let mut req = format!(
-            "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
-            method,
-            path,
-            addr.port()
-        );
+        let has_custom_host = extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("host"));
+        let mut req = if has_custom_host {
+            format!("{} {} HTTP/1.1\r\nConnection: close\r\n", method, path)
+        } else {
+            format!(
+                "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
+                method,
+                path,
+                addr.port()
+            )
+        };
         for (k, v) in extra_headers {
             if !k.eq_ignore_ascii_case("connection") {
                 req.push_str(&format!("{}: {}\r\n", k, v));
@@ -813,27 +853,112 @@ mod tests {
 
     #[test]
     fn test_web_ui_is_strictly_dom_safe_no_innerhtml_or_eval() {
-        let js = super::super::WEB_APP_JS;
+        for (name, js) in [
+            ("web_ui/app.js", super::super::WEB_APP_JS),
+            ("web_ui/sw.js", super::super::WEB_SW_JS),
+        ] {
+            assert!(
+                !js.contains(".innerHTML"),
+                "{} must not contain .innerHTML",
+                name
+            );
+            assert!(
+                !js.contains("insertAdjacentHTML"),
+                "{} must not contain insertAdjacentHTML",
+                name
+            );
+            assert!(
+                !js.contains("outerHTML"),
+                "{} must not contain outerHTML",
+                name
+            );
+            assert!(
+                !js.contains("document.write("),
+                "{} must not contain document.write",
+                name
+            );
+            assert!(
+                !js.contains("eval("),
+                "{} must not contain eval(",
+                name
+            );
+            assert!(
+                !js.contains("new Function("),
+                "{} must not contain new Function(",
+                name
+            );
+        }
         assert!(
-            !js.contains(".innerHTML"),
-            "web_ui/app.js must not contain .innerHTML"
-        );
-        assert!(
-            !js.contains("insertAdjacentHTML"),
-            "web_ui/app.js must not contain insertAdjacentHTML"
-        );
-        assert!(
-            !js.contains("outerHTML"),
-            "web_ui/app.js must not contain outerHTML"
-        );
-        assert!(
-            !js.contains("document.write("),
-            "web_ui/app.js must not contain document.write"
-        );
-        assert!(
-            js.contains("renderMarkdownDom"),
+            super::super::WEB_APP_JS.contains("renderMarkdownDom"),
             "web_ui/app.js should use DOM-safe renderMarkdownDom"
         );
+    }
+
+    #[tokio::test]
+    async fn test_ec77_pwa_assets_csp_and_tailscale_loopback_isolation() {
+        let cfg = BridgeConfig {
+            pairing_pin: "654321".to_string(),
+            agy_executable: "nonexistent-agy-test".to_string(),
+            ..Default::default()
+        };
+        let state = AppState::new(cfg, false);
+        let router = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let (code, hdrs, _) = raw_http_request(addr, "GET", "/", &[], None).await;
+        assert_eq!(code, 200);
+        let hdrs_low = hdrs.to_ascii_lowercase();
+        assert!(hdrs_low.contains("script-src 'self'"), "missing script-src: {}", hdrs);
+        assert!(hdrs_low.contains("worker-src 'self'"), "missing worker-src: {}", hdrs);
+
+        let (code, hdrs, _) = raw_http_request(addr, "GET", "/manifest.json", &[], None).await;
+        assert_eq!(code, 200);
+        assert!(hdrs.to_ascii_lowercase().contains("application/manifest+json"));
+
+        let (code, hdrs, _) = raw_http_request(addr, "GET", "/sw.js", &[], None).await;
+        assert_eq!(code, 200);
+        assert!(hdrs.to_ascii_lowercase().contains("service-worker-allowed: /"));
+
+        let (code, hdrs, _) = raw_http_request(addr, "GET", "/icons/icon-192.svg", &[], None).await;
+        assert_eq!(code, 200);
+        assert!(hdrs.to_ascii_lowercase().contains("image/svg+xml"));
+
+        let (code, _, health) = raw_http_request(addr, "GET", "/api/health", &[], None).await;
+        assert_eq!(code, 200);
+        let caps = health["capabilities"].as_array().unwrap();
+        assert!(caps.iter().any(|c| c.as_str() == Some("pwa_v2")));
+
+        // Proxied Tailscale Serve request arriving on 127.0.0.1 must NOT bypass physical loopback checks
+        let (code, _, _) = raw_http_request(
+            addr,
+            "POST",
+            "/api/pair/v2/confirm",
+            &[("Host", "workstation.tail123.ts.net"), ("Tailscale-User-Login", "alice@example.com")],
+            Some(r#"{"challenge_id":"fake"}"#),
+        )
+        .await;
+        assert_eq!(code, 403);
+
+        // Also rejected on Host mismatch alone (without Tailscale-User-Login header)
+        let (code, _, _) = raw_http_request(
+            addr,
+            "POST",
+            "/api/pair/v2/confirm",
+            &[("Host", "workstation.tail123.ts.net")],
+            Some(r#"{"challenge_id":"fake"}"#),
+        )
+        .await;
+        assert_eq!(code, 403);
+
+        srv.abort();
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ pub mod auth;
 pub mod danger;
 pub mod git_service;
 pub mod mdns;
+pub mod push_service;
 pub mod remote_tunnel;
 pub mod self_tests;
 pub mod server;

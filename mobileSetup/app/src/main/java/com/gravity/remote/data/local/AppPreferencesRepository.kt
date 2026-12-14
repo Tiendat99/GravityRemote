@@ -57,7 +57,11 @@ class AppPreferencesRepository(
         .distinctUntilChanged()
         .map { raw ->
             if (raw.isNullOrBlank()) AppSettings()
-            else runCatching { json.decodeFromString<AppSettings>(raw) }.getOrElse { AppSettings() }
+            else runCatching {
+                val decoded = json.decodeFromString<AppSettings>(raw)
+                if (decoded.pushAuthToken.isBlank()) decoded
+                else decoded.copy(pushAuthToken = CryptoTokenVault.decrypt(decoded.pushAuthToken))
+            }.getOrElse { AppSettings() }
         }
 
     suspend fun getProfilesOnce(): List<PcProfile> = profilesFlow.first()
@@ -111,9 +115,17 @@ class AppPreferencesRepository(
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
             val cur = prefs[keySettings]?.let {
-                runCatching { json.decodeFromString<AppSettings>(it) }.getOrNull()
+                runCatching {
+                    val decoded = json.decodeFromString<AppSettings>(it)
+                    if (decoded.pushAuthToken.isBlank()) decoded
+                    else decoded.copy(pushAuthToken = CryptoTokenVault.decrypt(decoded.pushAuthToken))
+                }.getOrNull()
             } ?: AppSettings()
-            prefs[keySettings] = json.encodeToString(transform(cur))
+            val next = transform(cur)
+            val sealed = if (next.pushAuthToken.isBlank()) next else next.copy(
+                pushAuthToken = CryptoTokenVault.encrypt(next.pushAuthToken),
+            )
+            prefs[keySettings] = json.encodeToString(sealed)
         }
     }
 

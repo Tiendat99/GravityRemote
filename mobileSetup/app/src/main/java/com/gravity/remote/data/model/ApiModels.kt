@@ -67,6 +67,7 @@ data class HealthResponse(
     val focus_mode: Boolean = false,
     val focus_started_at: String? = null,
     val host_update_status: String = "idle",
+    val pc_fingerprint: String? = null,
     val mac_addresses: List<String> = emptyList(),
     val capabilities: List<String> = emptyList(),
 )
@@ -445,6 +446,11 @@ data class SessionSummaryDto(
     val provider: String = "antigravity",
     val provider_session_id: String? = null,
     val reasoning_effort: String? = null,
+    val worktree_path: String? = null,
+    val worktree_branch: String? = null,
+    val worktree_repo_root: String? = null,
+    val worktree_owner_session_id: String? = null,
+    val worktree_created_at: String? = null,
 )
 
 @Serializable
@@ -500,6 +506,9 @@ data class CreateSessionRequest(
     val mode: String? = null,
     val provider: String? = null,
     val reasoning_effort: String? = null,
+    val use_worktree: Boolean = false,
+    val carry_changes: Boolean = false,
+    val worktree_from_session_id: String? = null,
 )
 
 @Serializable
@@ -512,6 +521,12 @@ data class CreateSessionResponse(
     val status: String = "initializing",
     val provider: String = "antigravity",
     val reasoning_effort: String? = null,
+    val cwd: String = "",
+    val worktree_path: String? = null,
+    val worktree_branch: String? = null,
+    val worktree_owner_session_id: String? = null,
+    val seeded_files: List<String> = emptyList(),
+    val carried_changes: Boolean = false,
 )
 
 @Serializable
@@ -627,4 +642,122 @@ data class RunTaskResponse(
     val timed_out: Boolean = false,
     val duration_ms: Long = 0L,
     val output: String = "",
+)
+
+@Serializable
+data class PushVapidKeyResponse(
+    val public_key: String = "",
+    val pc_fingerprint: String = "",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class PushSubscriptionRequest(
+    val channel: String,
+    val endpoint: String,
+    val p256dh: String? = null,
+    val auth: String? = null,
+    val auth_token: String? = null,
+    val device_name: String? = null,
+)
+
+@Serializable
+data class PushSubscriptionViewDto(
+    val id: String = "",
+    val channel: String = "",
+    val endpoint_preview: String = "",
+    val device_name: String = "",
+    val created_at: String = "",
+)
+
+@Serializable
+data class PushSubscriptionsListResponse(
+    val subscriptions: List<PushSubscriptionViewDto> = emptyList(),
+    val pc_fingerprint: String = "",
+)
+
+@Serializable
+data class PushRegisterResponse(
+    val subscription: PushSubscriptionViewDto = PushSubscriptionViewDto(),
+    val pc_fingerprint: String = "",
+)
+
+@Serializable
+data class PushTestResponse(
+    val attempted: Int = 0,
+    val delivered: Int = 0,
+    val pruned: Int = 0,
+    val errors: List<String> = emptyList(),
+)
+
+@Serializable
+data class WorktreeFactsResponse(
+    val worktree_path: String = "",
+    val branch: String = "",
+    val repo_root: String = "",
+    val uncommitted_files: Int = 0,
+    val untracked_files: Int = 0,
+    val branch_only_commits: Int = 0,
+    val active_sessions: Int = 0,
+    val age_days: Long = 0L,
+    val stale_warning_gt_7d: Boolean = false,
+    val exists: Boolean = false,
+    val owner_session_id: String? = null,
+)
+
+@Serializable
+data class WorktreeCarryResponse(
+    val session_id: String,
+    val project_id: String = "",
+    val model: String = "",
+    val mode: String = "default",
+    val title: String = "",
+    val status: String = "initializing",
+    val provider: String = "antigravity",
+    val cwd: String = "",
+    val worktree_path: String? = null,
+    val worktree_branch: String? = null,
+    val worktree_owner_session_id: String? = null,
+    val carried_changes: Boolean = false,
+    val seeded_files: List<String> = emptyList(),
+)
+
+@Serializable
+data class WorktreeMergeRequest(
+    val dry_run: Boolean = true,
+    val confirm: Boolean = false,
+)
+
+@Serializable
+data class WorktreeMergeResponse(
+    val dry_run: Boolean = true,
+    val has_conflicts: Boolean = false,
+    val conflict_files: List<String> = emptyList(),
+    val commits_to_merge: Int = 0,
+    val commit_subjects: List<String> = emptyList(),
+    val merged: Boolean = false,
+    val message: String = "",
+)
+
+@Serializable
+data class WorktreeDeleteResponse(
+    val removed: Boolean = false,
+    val handed_over_to: String? = null,
+    val worktree_path: String = "",
+    val branch: String = "",
+    val message: String = "",
+)
+
+@Serializable
+data class TranscribeRequest(
+    val audio_base64: String,
+    val mime_type: String? = null,
+    val language: String? = null,
+)
+
+@Serializable
+data class TranscribeResponse(
+    val text: String = "",
+    val engine: String = "",
+    val language: String = "auto",
 )

@@ -281,6 +281,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                 TrayCmd::RevokeAllDevices => {
                     if let Some(st) = active_state.lock().unwrap().as_ref() {
                         let n = st.auth.revoke_all_devices();
+                        st.push.clear_all();
                         st.close_all_remote_tunnels(b"revoked_all");
                         st.audit.record(
                             "revoke_all",

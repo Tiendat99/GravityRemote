@@ -2,20 +2,27 @@
 <html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Gravity" />
+  <meta name="theme-color" content="#141518" />
   <title>Gravity Remote</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div id="app">
     <section id="pair-screen" class="screen active">
       <div class="pair-card">
-        <div class="brand-badge">GRAVITY REMOTE</div>
+        <div class="brand-badge">GRAVITY REMOTE PWA</div>
         <h1 id="pair-title">Kết nối với máy tính</h1>
         <p class="muted" id="pair-sub">Nhập địa chỉ máy tính và mã PIN 6 chữ số để bắt đầu.</p>
         <label class="field">
           <span id="lbl-server">Địa chỉ máy chủ</span>
-          <input id="pair-url" type="url" placeholder="http://192.168.1.25:8765" autocomplete="off" />
+          <input id="pair-url" type="url" placeholder="https://workstation.tailnet.ts.net" autocomplete="off" />
         </label>
         <label class="field">
           <span id="lbl-pin">Mã PIN ghép đôi (6 số)</span>
@@ -30,12 +37,13 @@
       <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
       <aside id="history-drawer" class="drawer">
         <div class="drawer-top">
-          <span class="drawer-brand">Antigravity</span>
-          <div style="display:flex;gap:4px;">
+          <span class="drawer-brand">Gravity Remote</span>
+          <div class="row-gap-xs">
             <button id="btn-lang" class="btn-icon" title="VI / EN" style="font-size:12px;font-weight:700;">VI</button>
             <button id="btn-theme" class="btn-icon" title="Theme">◐</button>
           </div>
         </div>
+        <div id="provider-pills" class="provider-pills"></div>
         <button id="btn-new-chat" class="btn btn-primary full">+ Cuộc trò chuyện mới</button>
         <input id="history-search" class="drawer-search" type="search" placeholder="Tìm cuộc trò chuyện..." />
         <div id="drawer-view-tabs" class="drawer-tabs">
@@ -47,18 +55,38 @@
         <div class="drawer-footer">
           <div class="drawer-selectors">
             <select id="sel-project" aria-label="Project"></select>
-            <select id="sel-model" aria-label="Model"></select>
-            <select id="sel-mode" aria-label="Mode">
-              <option value="default">An toàn</option>
-              <option value="plan">Lập kế hoạch</option>
-              <option value="accept-edits">Tự sửa tệp</option>
-              <option value="auto">Tự động</option>
-            </select>
+            <div class="row-gap-xs">
+              <select id="sel-model" aria-label="Model" style="flex:1;min-width:0;"></select>
+              <select id="sel-effort" aria-label="Effort" style="width:92px;">
+                <option value="">Effort</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+            <div class="row-gap-xs">
+              <select id="sel-mode" aria-label="Mode" style="flex:1;">
+                <option value="default">An toàn</option>
+                <option value="plan">Lập kế hoạch</option>
+                <option value="accept-edits">Tự sửa tệp</option>
+                <option value="auto">Tự động</option>
+              </select>
+              <button id="btn-handoff" type="button" class="btn btn-secondary" title="Handoff CLI">⇄ Handoff</button>
+            </div>
+            <div class="wt-row">
+              <label class="wt-toggle"><input id="chk-worktree" type="checkbox" /> <span id="lbl-wt-isolate">Worktree cô lập</span></label>
+              <label class="wt-toggle"><input id="chk-carry-changes" type="checkbox" /> <span id="lbl-wt-carry">Mang sửa dở</span></label>
+            </div>
           </div>
           <div class="drawer-actions">
-            <button id="btn-open-diff" class="btn btn-secondary" style="flex:1;">Thay đổi</button>
-            <button id="btn-open-usage" class="btn btn-secondary" style="flex:1;">Hạn mức</button>
-            <button id="btn-unpair" class="btn btn-secondary">Ngắt</button>
+            <button id="btn-open-diff" type="button" class="btn btn-secondary" style="flex:1;">Diff/Git</button>
+            <button id="btn-open-usage" type="button" class="btn btn-secondary" style="flex:1;">Quota</button>
+            <button id="btn-open-terminal" type="button" class="btn btn-secondary" style="flex:1;">Task</button>
+          </div>
+          <div class="drawer-actions">
+            <button id="btn-web-push" type="button" class="btn btn-secondary" style="flex:1;">🔔 Push</button>
+            <button id="btn-webauthn-lock" type="button" class="btn btn-secondary" style="flex:1;">🔒 Face ID</button>
+            <button id="btn-unpair" type="button" class="btn btn-secondary">Ngắt</button>
           </div>
         </div>
       </aside>
@@ -68,6 +96,8 @@
         <div class="topbar-center">
           <div class="topbar-title" id="chat-title">Cuộc trò chuyện mới</div>
           <div class="topbar-sub">
+            <span id="active-provider-badge" class="prov-chip agy">AGY</span>
+            <span id="worktree-badge" class="wt-chip hidden"></span>
             <span id="ws-dot" class="dot offline"></span>
             <span id="ws-label">Đang kết nối</span>
           </div>
@@ -93,8 +123,15 @@
         </div>
 
         <form id="composer" class="composer">
+          <div id="voice-bar" class="voice-bar hidden">
+            <span class="voice-dot"></span>
+            <span id="voice-status-lbl" style="flex:1;font-size:12px;">Đang nghe...</span>
+            <button id="btn-voice-lang" type="button" class="btn btn-secondary" style="padding:3px 8px;font-size:11px;">VI</button>
+            <button id="btn-voice-stop" type="button" class="btn btn-deny" style="padding:3px 10px;font-size:11px;">Dừng</button>
+          </div>
           <div class="composer-box">
             <textarea id="prompt-input" rows="1" placeholder="Hỏi Antigravity..."></textarea>
+            <button id="mic-btn" type="button" class="mic-circle" title="Voice Input">🎤</button>
             <button id="send-btn" type="submit" class="send-circle">↑</button>
             <button id="stop-btn" type="button" class="send-circle stop hidden">■</button>
           </div>
@@ -103,9 +140,28 @@
 
       <main id="tab-diff" class="tab-panel">
         <div class="panel-bar">
-          <button id="btn-back-chat-diff" class="btn btn-secondary">←</button>
-          <span id="diff-branch" class="muted">Nhánh: -</span>
-          <button id="btn-refresh-diff" class="btn btn-secondary">Làm mới</button>
+          <button id="btn-back-chat-diff" type="button" class="btn btn-secondary">←</button>
+          <select id="sel-branch" aria-label="Branch" style="max-width:170px;padding:6px 10px;font-size:12.5px;"></select>
+          <button id="btn-refresh-diff" type="button" class="btn btn-secondary">Làm mới</button>
+        </div>
+        <div class="git-bar">
+          <div class="row-gap-xs">
+            <button id="btn-git-stage" type="button" class="btn btn-secondary">Stage All</button>
+            <button id="btn-git-suggest" type="button" class="btn btn-secondary">AI Commit Msg</button>
+            <button id="btn-git-pull" type="button" class="btn btn-secondary">Pull</button>
+            <button id="btn-git-push" type="button" class="btn btn-secondary">Push</button>
+          </div>
+          <div class="row-gap-xs">
+            <input id="git-commit-msg" type="text" class="drawer-search" placeholder="Commit message..." style="flex:1;padding:8px 10px;font-size:13px;" />
+            <button id="btn-git-commit" type="button" class="btn btn-primary">Commit</button>
+          </div>
+          <div id="worktree-bar" class="row-gap-xs hidden" style="flex-wrap:wrap;">
+            <span id="wt-bar-branch" class="wt-chip"></span>
+            <button id="btn-wt-carry" type="button" class="btn btn-secondary">⎇ Move to Worktree</button>
+            <button id="btn-wt-merge" type="button" class="btn btn-secondary">Merge (Dry-Run)</button>
+            <button id="btn-wt-delete" type="button" class="btn btn-deny">Delete WT</button>
+          </div>
+          <div id="git-status-msg" class="muted hidden"></div>
         </div>
         <div id="diff-files" class="diff-files"></div>
         <pre id="diff-view" class="diff-view">Không có thay đổi.</pre>
@@ -113,13 +169,69 @@
 
       <main id="tab-usage" class="tab-panel">
         <div class="panel-bar">
-          <button id="btn-back-chat-usage" class="btn btn-secondary">←</button>
+          <button id="btn-back-chat-usage" type="button" class="btn btn-secondary">←</button>
           <span id="lbl-usage-title">Hạn mức sử dụng</span>
-          <button id="btn-refresh-usage" class="btn btn-secondary">Cập nhật</button>
+          <button id="btn-refresh-usage" type="button" class="btn btn-secondary">Cập nhật</button>
         </div>
         <div id="usage-cards" class="usage-cards"></div>
       </main>
+
+      <main id="tab-terminal" class="tab-panel">
+        <div class="panel-bar">
+          <button id="btn-back-chat-term" type="button" class="btn btn-secondary">←</button>
+          <span id="lbl-term-title">Task Terminal</span>
+          <button id="btn-term-clear" type="button" class="btn btn-secondary">Clear</button>
+        </div>
+        <div class="git-bar">
+          <div class="row-gap-xs">
+            <select id="sel-task" aria-label="Task" style="flex:1;padding:8px 10px;font-size:13px;"></select>
+            <button id="btn-run-task" type="button" class="btn btn-primary">Run</button>
+            <button id="btn-stop-task" type="button" class="btn btn-deny hidden" style="flex:0;">Stop</button>
+          </div>
+        </div>
+        <pre id="term-output" class="term-output"></pre>
+      </main>
     </section>
+
+    <div id="lightbox-modal" class="modal hidden">
+      <div class="modal-bar">
+        <button id="btn-lightbox-zoom" type="button" class="btn btn-secondary">Zoom</button>
+        <button id="btn-lightbox-close" type="button" class="btn btn-secondary">✕</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" alt="Preview" />
+      </div>
+    </div>
+
+    <div id="file-viewer-modal" class="modal hidden">
+      <div class="modal-bar">
+        <span id="file-viewer-title" class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+        <button id="btn-file-close" type="button" class="btn btn-secondary">✕</button>
+      </div>
+      <div id="file-viewer-body" class="file-viewer-body"></div>
+    </div>
+
+    <div id="lock-overlay" class="modal hidden">
+      <div class="pair-card">
+        <div class="brand-badge">WEBAUTHN LOCK</div>
+        <h2 id="lock-title" style="margin:0;">Mở khóa Gravity Remote</h2>
+        <p id="lock-sub" class="muted">Xác thực Face ID / Touch ID để tiếp tục truy cập.</p>
+        <div id="lock-error" class="error-box hidden"></div>
+        <button id="btn-unlock-biometric" type="button" class="btn btn-primary full">Mở khóa Face ID / Touch ID</button>
+      </div>
+    </div>
+
+    <div id="worktree-modal" class="modal hidden">
+      <div class="pair-card">
+        <div class="brand-badge">GIT WORKTREE</div>
+        <h2 id="wt-modal-title" style="margin:0;">Worktree</h2>
+        <div id="wt-modal-body" class="muted" style="font-size:13px;line-height:1.5;max-height:220px;overflow:auto;"></div>
+        <div class="row-gap-xs" style="justify-content:flex-end;">
+          <button id="btn-wt-modal-cancel" type="button" class="btn btn-secondary">Hủy</button>
+          <button id="btn-wt-modal-confirm" type="button" class="btn btn-primary">Xác nhận</button>
+        </div>
+      </div>
+    </div>
   </div>
   <script src="/app.js"></script>
 </body>

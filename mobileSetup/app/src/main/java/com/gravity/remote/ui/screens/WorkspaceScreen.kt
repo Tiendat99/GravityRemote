@@ -144,6 +144,8 @@ import com.gravity.remote.data.model.FileTreeEntryDto
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
+import com.gravity.remote.data.model.WorktreeFactsResponse
+import com.gravity.remote.data.model.WorktreeMergeResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PairV2UiState
 import com.gravity.remote.data.remote.PcRuntimeState
@@ -204,6 +206,18 @@ fun WorkspaceScreen(
     val activeSessionValue by coordinator.activeSessionFlow.collectAsState()
     val pcState = pcStateValue
     val activeSession = activeSessionValue
+    val useWorktreeForNew by coordinator.useWorktreeForNewSession.collectAsState()
+    val carryChangesForNew by coordinator.carryChangesForNewSession.collectAsState()
+
+    var showWorktreeMergeDialog by remember { mutableStateOf(false) }
+    var mergeDryRunResp by remember { mutableStateOf<WorktreeMergeResponse?>(null) }
+    var mergeBusy by remember { mutableStateOf(false) }
+    var mergeError by remember { mutableStateOf<String?>(null) }
+
+    var showWorktreeDeleteDialog by remember { mutableStateOf(false) }
+    var deleteFactsResp by remember { mutableStateOf<WorktreeFactsResponse?>(null) }
+    var deleteFactsLoading by remember { mutableStateOf(false) }
+    var deleteWorktreeBusy by remember { mutableStateOf(false) }
     val settings by coordinator.settings.collectAsState()
     val busyActions by coordinator.busyActions.collectAsState()
     val pendingVoiceLaunchNonce by coordinator.pendingVoiceLaunchNonce.collectAsState()
@@ -486,6 +500,16 @@ fun WorkspaceScreen(
                             rttMs = pcState.rttMs,
                         )
                     }
+                }
+                activeSession?.worktreeBranch?.let { wtBranch ->
+                    Text(
+                        text = "⎇ $wtBranch",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -1192,6 +1216,202 @@ fun WorkspaceScreen(
                         .onFailure { err ->
                             coordinator.showToast(err.message ?: strings.genericError)
                         }
+                }
+            },
+            useWorktreeForNew = useWorktreeForNew,
+            carryChangesForNew = carryChangesForNew,
+            onToggleUseWorktree = { enabled ->
+                coordinator.setNewSessionWorktreeOptions(enabled, if (enabled) carryChangesForNew else false)
+            },
+            onToggleCarryChanges = { carry ->
+                coordinator.setNewSessionWorktreeOptions(useWorktreeForNew || carry, carry)
+            },
+            activeWorktreeBranch = activeSession?.worktreeBranch,
+            isCarryingWorktree = activeSessionKey != null && busyActions.contains("carry_wt:${activeSessionKey!!.sessionId}"),
+            onCarryActiveSessionToWorktree = {
+                scope.launch {
+                    coordinator.carryActiveSessionToWorktree()
+                        .onSuccess { res ->
+                            coordinator.showToast(
+                                if (strings.isVietnamese) "Đã chuyển sang worktree ${res.worktree_branch ?: ""}"
+                                else "Moved to worktree ${res.worktree_branch ?: ""}"
+                            )
+                        }
+                        .onFailure { err -> coordinator.showToast(err.message ?: strings.genericError) }
+                }
+            },
+            onOpenWorktreeMerge = {
+                val key = activeSessionKey ?: return@SessionControlSheet
+                showWorktreeMergeDialog = true
+                mergeDryRunResp = null
+                mergeError = null
+                mergeBusy = true
+                scope.launch {
+                    coordinator.mergeWorktree(key.pcId, key.sessionId, dryRun = true, confirm = false)
+                        .onSuccess { mergeDryRunResp = it }
+                        .onFailure { mergeError = it.message }
+                    mergeBusy = false
+                }
+            },
+            onOpenWorktreeDelete = {
+                val key = activeSessionKey ?: return@SessionControlSheet
+                showWorktreeDeleteDialog = true
+                deleteFactsResp = null
+                deleteFactsLoading = true
+                scope.launch {
+                    coordinator.fetchWorktreeFacts(key.pcId, key.sessionId)
+                        .onSuccess { deleteFactsResp = it }
+                        .onFailure { err -> coordinator.showToast(err.message ?: strings.genericError) }
+                    deleteFactsLoading = false
+                }
+            },
+        )
+    }
+
+    if (showWorktreeMergeDialog && activeSessionKey != null) {
+        val key = activeSessionKey!!
+        val dry = mergeDryRunResp
+        AlertDialog(
+            onDismissRequest = { if (!mergeBusy) showWorktreeMergeDialog = false },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    text = if (strings.isVietnamese) "Hợp nhất Worktree về nhánh chính" else "Merge Worktree into Main",
+                    fontSize = 16.sp,
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (mergeBusy && dry == null) {
+                        InlineLoadingBanner(if (strings.isVietnamese) "Đang chạy git merge-tree dry-run..." else "Running git merge-tree dry-run...")
+                    } else if (mergeError != null) {
+                        Text(mergeError!!, color = palette.danger, fontSize = 13.sp)
+                    } else if (dry != null) {
+                        Text(
+                            text = if (dry.has_conflicts) {
+                                if (strings.isVietnamese) "Phát hiện xung đột (conflict) ở ${dry.conflict_files.size} tệp:"
+                                else "Conflicts detected in ${dry.conflict_files.size} file(s):"
+                            } else {
+                                if (strings.isVietnamese) "An toàn: ${dry.commits_to_merge} commit sẵn sàng merge (0 conflict)."
+                                else "Clean dry-run: ${dry.commits_to_merge} commit(s) ready to merge."
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (dry.has_conflicts) palette.danger else palette.ok,
+                        )
+                        if (dry.conflict_files.isNotEmpty()) {
+                            dry.conflict_files.take(8).forEach { cf ->
+                                Text("• $cf", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.danger)
+                            }
+                        } else if (dry.commit_subjects.isNotEmpty()) {
+                            dry.commit_subjects.take(5).forEach { subj ->
+                                Text("• $subj", fontSize = 12.sp, color = palette.textSecondary)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                GravityPrimaryButton(
+                    enabled = !mergeBusy && dry != null && !dry.has_conflicts,
+                    loading = mergeBusy && dry != null,
+                    onClick = {
+                        mergeBusy = true
+                        scope.launch {
+                            coordinator.mergeWorktree(key.pcId, key.sessionId, dryRun = false, confirm = true)
+                                .onSuccess { res ->
+                                    if (res.merged) {
+                                        showWorktreeMergeDialog = false
+                                        coordinator.showToast(res.message)
+                                    } else {
+                                        mergeDryRunResp = res
+                                    }
+                                }
+                                .onFailure { mergeError = it.message }
+                            mergeBusy = false
+                        }
+                    },
+                ) {
+                    Text(if (strings.isVietnamese) "Xác nhận Merge" else "Confirm Merge", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { showWorktreeMergeDialog = false }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
+    if (showWorktreeDeleteDialog && activeSessionKey != null) {
+        val key = activeSessionKey!!
+        val facts = deleteFactsResp
+        AlertDialog(
+            onDismissRequest = { if (!deleteWorktreeBusy) showWorktreeDeleteDialog = false },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    text = if (strings.isVietnamese) "Xác nhận xóa Git Worktree" else "Delete Git Worktree",
+                    fontSize = 16.sp,
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (deleteFactsLoading) {
+                        InlineLoadingBanner(if (strings.isVietnamese) "Đang kiểm tra trạng thái worktree..." else "Inspecting worktree facts...")
+                    } else if (facts != null) {
+                        Text(
+                            text = "⎇ ${facts.branch}",
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = if (strings.isVietnamese) {
+                                "File sửa chưa commit: ${facts.uncommitted_files} · File mới untracked: ${facts.untracked_files}\nCommit riêng nhánh: ${facts.branch_only_commits} · Phiên đang dùng: ${facts.active_sessions}"
+                            } else {
+                                "Uncommitted: ${facts.uncommitted_files} · Untracked: ${facts.untracked_files}\nBranch-only commits: ${facts.branch_only_commits} · Active sessions: ${facts.active_sessions}"
+                            },
+                            fontSize = 12.5.sp,
+                            color = palette.textSecondary,
+                        )
+                        if (facts.stale_warning_gt_7d) {
+                            Text(
+                                text = if (strings.isVietnamese) "⚠ Worktree này đã tồn tại ${facts.age_days} ngày (> 7 ngày)."
+                                else "⚠ This worktree is ${facts.age_days} days old (> 7 days).",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.warn,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                GravityPrimaryButton(
+                    enabled = !deleteFactsLoading && !deleteWorktreeBusy,
+                    loading = deleteWorktreeBusy,
+                    onClick = {
+                        deleteWorktreeBusy = true
+                        scope.launch {
+                            coordinator.deleteWorktree(key.pcId, key.sessionId)
+                                .onSuccess { res ->
+                                    showWorktreeDeleteDialog = false
+                                    coordinator.showToast(res.message)
+                                }
+                                .onFailure { err -> coordinator.showToast(err.message ?: strings.genericError) }
+                            deleteWorktreeBusy = false
+                        }
+                    },
+                ) {
+                    Text(if (strings.isVietnamese) "Xóa Worktree" else "Delete", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { showWorktreeDeleteDialog = false }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
                 }
             },
         )

@@ -167,8 +167,17 @@ fn push_full_state(
         .cloned()
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
     let ts_url = readiness.tailscale_urls.first().map(String::as_str);
+    let ts_serve = network::inspect_tailscale_serve_status(cfg.port);
     let qr_svg = network::generate_pairing_qr_svg_with_ts(&primary_url, &cfg.pairing_pin, ts_url).ok();
     let qr_ts_svg = ts_url.and_then(|u| network::generate_pairing_qr_svg(u, &cfg.pairing_pin).ok());
+    let qr_pwa_svg = if ts_serve.serve_active {
+        ts_serve
+            .https_url
+            .as_deref()
+            .and_then(|u| network::generate_qr_svg_raw(u).ok())
+    } else {
+        None
+    };
     let tests = session_state.tests.lock().unwrap().clone();
     let checks = session_state.checks.lock().unwrap().clone();
     let auto_upgrade_notice = session_state.auto_upgrade_notice.lock().unwrap().clone();
@@ -197,6 +206,8 @@ fn push_full_state(
             "tests": tests,
             "qr_svg": qr_svg,
             "qr_ts_svg": qr_ts_svg,
+            "qr_pwa_svg": qr_pwa_svg,
+            "tailscale_serve": ts_serve,
             "lan_urls": readiness.lan_urls,
             "tailscale_urls": readiness.tailscale_urls,
             "agent_running": readiness.agent_running,
@@ -532,6 +543,59 @@ fn handle_ipc_message(
                     "Revoked all paired devices.",
                 ),
             );
+        }
+        "enable_tailscale_serve" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let res = network::enable_tailscale_serve_https(cfg.port);
+            match &res {
+                Ok(st) => {
+                    let url_str = st.https_url.as_deref().unwrap_or("https://<tailnet>");
+                    push_log(
+                        proxy,
+                        &format!(
+                            "{} {}",
+                            lang.tr("Đã bật Tailscale Serve HTTPS:", "Enabled Tailscale Serve HTTPS:"),
+                            url_str
+                        ),
+                    );
+                }
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(st) => push_action_status(
+                    proxy,
+                    "enable_tailscale_serve",
+                    "done",
+                    st.https_url
+                        .as_deref()
+                        .unwrap_or(lang.tr("Đã bật Tailscale Serve HTTPS.", "Tailscale Serve HTTPS enabled.")),
+                ),
+                Err(e) => push_action_status(proxy, "enable_tailscale_serve", "error", &e),
+            }
+        }
+        "disable_tailscale_serve" => {
+            let cfg = load_or_default_config();
+            let lang = Lang::from_code(&cfg.language);
+            let res = network::disable_tailscale_serve_https(cfg.port);
+            match &res {
+                Ok(_) => push_log(
+                    proxy,
+                    lang.tr("Đã tắt Tailscale Serve HTTPS.", "Disabled Tailscale Serve HTTPS."),
+                ),
+                Err(e) => push_log(proxy, &format!("[ERROR] {}", e)),
+            }
+            push_full_state(proxy, &cfg, session_state, false);
+            match res {
+                Ok(_) => push_action_status(
+                    proxy,
+                    "disable_tailscale_serve",
+                    "done",
+                    lang.tr("Đã tắt Tailscale Serve HTTPS.", "Tailscale Serve HTTPS disabled."),
+                ),
+                Err(e) => push_action_status(proxy, "disable_tailscale_serve", "error", &e),
+            }
         }
         "restart_agent" => {
             let cfg = load_or_default_config();

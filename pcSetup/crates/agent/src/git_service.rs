@@ -426,9 +426,966 @@ pub fn suggest_commit_message(project_dir: &Path) -> String {
     }
 }
 
+pub const MIN_WORKTREE_FREE_BYTES: u64 = 500 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeCreateResult {
+    pub worktree_path: String,
+    pub branch: String,
+    pub repo_root: String,
+    pub carried_changes: bool,
+    #[serde(default)]
+    pub seeded_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeFacts {
+    pub worktree_path: String,
+    pub branch: String,
+    pub repo_root: String,
+    pub uncommitted_files: usize,
+    pub untracked_files: usize,
+    pub branch_only_commits: usize,
+    pub active_sessions: usize,
+    pub age_days: u64,
+    pub stale_warning_gt_7d: bool,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeMergeResult {
+    pub dry_run: bool,
+    pub has_conflicts: bool,
+    #[serde(default)]
+    pub conflict_files: Vec<String>,
+    pub commits_to_merge: usize,
+    #[serde(default)]
+    pub commit_subjects: Vec<String>,
+    pub merged: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeRemoveResult {
+    pub removed: bool,
+    pub worktree_path: String,
+    pub branch: String,
+    pub pruned: bool,
+    pub branch_deleted: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeRule {
+    pub negated: bool,
+    pub anchored: bool,
+    pub dir_only: bool,
+    pub pattern: String,
+}
+
+pub fn available_disk_space_bytes(path: &Path) -> Result<u64, String> {
+    let mut probe = path.to_path_buf();
+    while !probe.exists() {
+        if let Some(parent) = probe.parent() {
+            probe = parent.to_path_buf();
+        } else {
+            break;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let wide: Vec<u16> = probe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                &mut total_bytes,
+                &mut total_free,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "Cannot inspect disk free space for '{}'",
+                probe.display()
+            ));
+        }
+        Ok(free_avail)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = probe;
+        Ok(u64::MAX)
+    }
+}
+
+pub fn ensure_min_disk_space(path: &Path, min_bytes: u64) -> Result<u64, String> {
+    let avail = available_disk_space_bytes(path)?;
+    if avail < min_bytes {
+        let avail_mb = avail / (1024 * 1024);
+        let need_mb = min_bytes / (1024 * 1024);
+        return Err(format!(
+            "Insufficient disk space ({} MB free, requires at least {} MB)",
+            avail_mb, need_mb
+        ));
+    }
+    Ok(avail)
+}
+
+pub fn parse_worktree_include_rules(content: &str) -> Vec<IncludeRule> {
+    let mut rules = Vec::new();
+    for raw_line in content.lines() {
+        let mut line = raw_line.trim_end_matches('\r').trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("\\#") {
+            line = format!("#{}", rest);
+        }
+        let negated = if let Some(rest) = line.strip_prefix('!') {
+            line = rest.trim().to_string();
+            true
+        } else {
+            false
+        };
+        if let Some(rest) = line.strip_prefix("\\!") {
+            line = format!("!{}", rest);
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let dir_only = line.ends_with('/');
+        if dir_only {
+            line = line.trim_end_matches('/').to_string();
+        }
+        let anchored = line.starts_with('/');
+        if anchored {
+            line = line.trim_start_matches('/').to_string();
+        }
+        line = line.replace('\\', "/");
+        if line.is_empty() {
+            continue;
+        }
+        rules.push(IncludeRule {
+            negated,
+            anchored,
+            dir_only,
+            pattern: line,
+        });
+    }
+    rules
+}
+
+fn glob_match_segment(pat: &[char], txt: &[char]) -> bool {
+    let mut dp = vec![vec![false; txt.len() + 1]; pat.len() + 1];
+    dp[0][0] = true;
+    for i in 1..=pat.len() {
+        if pat[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=pat.len() {
+        for j in 1..=txt.len() {
+            if pat[i - 1] == '*' {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if pat[i - 1] == '?' || pat[i - 1].eq_ignore_ascii_case(&txt[j - 1]) {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[pat.len()][txt.len()]
+}
+
+fn match_path_segments(pat_segs: &[&str], path_segs: &[&str]) -> bool {
+    if pat_segs.is_empty() {
+        return path_segs.is_empty();
+    }
+    if pat_segs[0] == "**" {
+        if pat_segs.len() == 1 {
+            return true;
+        }
+        for skip in 0..=path_segs.len() {
+            if match_path_segments(&pat_segs[1..], &path_segs[skip..]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if path_segs.is_empty() {
+        return false;
+    }
+    let pc: Vec<char> = pat_segs[0].chars().collect();
+    let tc: Vec<char> = path_segs[0].chars().collect();
+    glob_match_segment(&pc, &tc) && match_path_segments(&pat_segs[1..], &path_segs[1..])
+}
+
+fn rule_matches(rule: &IncludeRule, rel_posix: &str) -> bool {
+    let clean_path = rel_posix.trim_start_matches('/');
+    if clean_path.is_empty() {
+        return false;
+    }
+    let path_segs: Vec<&str> = clean_path.split('/').filter(|s| !s.is_empty()).collect();
+    let pat_segs: Vec<&str> = rule.pattern.split('/').filter(|s| !s.is_empty()).collect();
+    if path_segs.is_empty() || pat_segs.is_empty() {
+        return false;
+    }
+
+    if rule.dir_only {
+        // Directory rule matches any file inside the matching directory prefix
+        if rule.anchored || pat_segs.len() > 1 {
+            if path_segs.len() > pat_segs.len()
+                && match_path_segments(&pat_segs, &path_segs[..pat_segs.len()])
+            {
+                return true;
+            }
+        } else {
+            for idx in 0..path_segs.len().saturating_sub(1) {
+                if match_path_segments(&pat_segs, &path_segs[idx..idx + 1]) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    if rule.anchored || pat_segs.len() > 1 {
+        if match_path_segments(&pat_segs, &path_segs) {
+            return true;
+        }
+        // If unanchored pattern has leading `**/` or multi-segment, also match any suffix when not anchored
+        if !rule.anchored && path_segs.len() >= pat_segs.len() {
+            for start in 1..path_segs.len() {
+                if match_path_segments(&pat_segs, &path_segs[start..]) {
+                    return true;
+                }
+            }
+        }
+        false
+    } else {
+        // Single unanchored filename glob: match basename or any containing parent segment
+        let file_name = path_segs[path_segs.len() - 1];
+        if match_path_segments(&pat_segs, &[file_name]) {
+            return true;
+        }
+        for idx in 0..path_segs.len().saturating_sub(1) {
+            if match_path_segments(&pat_segs, &path_segs[idx..idx + 1]) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub fn matches_worktree_include(rel_posix_path: &str, rules: &[IncludeRule]) -> bool {
+    let mut included = false;
+    for rule in rules {
+        if rule_matches(rule, rel_posix_path) {
+            included = !rule.negated;
+        }
+    }
+    included
+}
+
+pub fn seed_worktree_includes(repo_root: &Path, worktree_path: &Path) -> Result<Vec<String>, String> {
+    let include_file = repo_root.join(".worktreeinclude");
+    if !include_file.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw_rules = fs::read_to_string(&include_file)
+        .map_err(|e| format!("Failed reading .worktreeinclude: {}", e))?;
+    let rules = parse_worktree_include_rules(&raw_rules);
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let ls = run_hidden_cmd(
+        "git.exe",
+        &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )?;
+    if !ls.success() {
+        return Err(format!("git ls-files failed: {}", ls.first_line()));
+    }
+
+    let mut seeded = Vec::new();
+    for raw_entry in ls.stdout.split('\0') {
+        let rel = raw_entry.trim().replace('\\', "/");
+        if rel.is_empty()
+            || rel.starts_with('/')
+            || rel.contains("..")
+            || Path::new(&rel).is_absolute()
+        {
+            continue;
+        }
+        if !matches_worktree_include(&rel, &rules) {
+            continue;
+        }
+        let src = repo_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !src.is_file() {
+            continue;
+        }
+        let dst = worktree_path.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating parent dir '{}': {}", parent.display(), e))?;
+        }
+        fs::copy(&src, &dst).map_err(|e| {
+            format!(
+                "Failed seeding '{}' to worktree: {}",
+                rel, e
+            )
+        })?;
+        seeded.push(rel);
+    }
+    Ok(seeded)
+}
+
+fn sanitize_worktree_segment(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.trim_matches('_').is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn normalize_provider_slug(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude_code" | "claude" => "claude".to_string(),
+        "codex" | "openai" => "codex".to_string(),
+        "antigravity" | "agy" => "agy".to_string(),
+        other => sanitize_worktree_segment(other, "agy").to_ascii_lowercase(),
+    }
+}
+
+fn validate_branch_name(branch: &str) -> Result<String, String> {
+    let clean = branch.trim();
+    if clean.is_empty()
+        || clean.starts_with('-')
+        || clean.contains("..")
+        || clean.contains(' ')
+        || clean.contains('\0')
+    {
+        return Err("Invalid branch name".to_string());
+    }
+    Ok(clean.to_string())
+}
+
+fn find_stash_ref_by_tag(repo_root: &Path, tag: &str) -> Option<String> {
+    let list = run_hidden_cmd(
+        "git.exe",
+        &["stash", "list", "--format=%gd:%s"],
+        Some(repo_root),
+        Duration::from_secs(8),
+    )
+    .ok()?;
+    if !list.success() {
+        return None;
+    }
+    for line in list.stdout.lines() {
+        if let Some((gd, msg)) = line.split_once(':') {
+            if msg.trim().ends_with(tag) {
+                return Some(gd.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn give_back_stash(repo_root: &Path, stash_ref: &str) -> Result<(), String> {
+    let pop_idx = run_hidden_cmd(
+        "git.exe",
+        &["stash", "pop", "--index", stash_ref],
+        Some(repo_root),
+        Duration::from_secs(15),
+    )?;
+    if pop_idx.success() {
+        return Ok(());
+    }
+    let pop_plain = run_hidden_cmd(
+        "git.exe",
+        &["stash", "pop", stash_ref],
+        Some(repo_root),
+        Duration::from_secs(15),
+    )?;
+    if pop_plain.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed rolling back stash '{}': {}",
+            stash_ref,
+            pop_plain.first_line()
+        ))
+    }
+}
+
+pub fn create_worktree(
+    repo_root: &Path,
+    project_id: &str,
+    session_id: &str,
+    provider_slug: &str,
+    carry_changes: bool,
+) -> Result<WorktreeCreateResult, String> {
+    let base = gravity_remote_core::config::worktrees_dir();
+    create_worktree_in_base(
+        repo_root,
+        &base,
+        project_id,
+        session_id,
+        provider_slug,
+        carry_changes,
+    )
+}
+
+pub fn create_worktree_in_base(
+    repo_root: &Path,
+    worktrees_base: &Path,
+    project_id: &str,
+    session_id: &str,
+    provider_slug: &str,
+    carry_changes: bool,
+) -> Result<WorktreeCreateResult, String> {
+    let top = run_hidden_cmd(
+        "git.exe",
+        &["rev-parse", "--show-toplevel"],
+        Some(repo_root),
+        Duration::from_secs(8),
+    )?;
+    if !top.success() {
+        return Err("Project is not a valid Git repository".to_string());
+    }
+    let canon_repo = PathBuf::from(top.stdout.trim());
+
+    let has_head = run_hidden_cmd(
+        "git.exe",
+        &["rev-parse", "--verify", "HEAD"],
+        Some(&canon_repo),
+        Duration::from_secs(8),
+    )?;
+    if !has_head.success() {
+        return Err("Repository has no initial commit yet (create a first commit before using worktrees)".to_string());
+    }
+
+    fs::create_dir_all(worktrees_base)
+        .map_err(|e| format!("Failed creating worktrees root: {}", e))?;
+    ensure_min_disk_space(worktrees_base, MIN_WORKTREE_FREE_BYTES)?;
+
+    let safe_proj = sanitize_worktree_segment(project_id, "proj");
+    let safe_sess = sanitize_worktree_segment(session_id, "sess");
+    let prov = normalize_provider_slug(provider_slug);
+
+    let alnum: String = safe_sess
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let short_id = if alnum.len() >= 8 {
+        alnum[alnum.len() - 8..].to_ascii_lowercase()
+    } else {
+        let mut bytes = [0u8; 4];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+        hex::encode(bytes)
+    };
+    let branch = format!("gr/{}/{}", prov, short_id);
+
+    let wt_path = worktrees_base.join(&safe_proj).join(&safe_sess);
+    if wt_path.exists() {
+        let _ = fs::remove_dir_all(&wt_path);
+    }
+    if let Some(parent) = wt_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating project worktree folder: {}", e))?;
+    }
+
+    let mut stash_ref: Option<String> = None;
+    if carry_changes {
+        let st = run_hidden_cmd(
+            "git.exe",
+            &["status", "--porcelain"],
+            Some(&canon_repo),
+            Duration::from_secs(8),
+        )?;
+        if st.success() && !st.stdout.trim().is_empty() {
+            let mut uuid_bytes = [0u8; 16];
+            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut uuid_bytes);
+            let tag = format!("gravity-move-{}", hex::encode(uuid_bytes));
+            let pushed = run_hidden_cmd(
+                "git.exe",
+                &["stash", "push", "--include-untracked", "-m", &tag],
+                Some(&canon_repo),
+                Duration::from_secs(20),
+            )?;
+            if !pushed.success() {
+                return Err(format!("git stash push failed: {}", pushed.first_line()));
+            }
+            stash_ref = find_stash_ref_by_tag(&canon_repo, &tag);
+            if stash_ref.is_none() {
+                return Err("Created move stash but could not locate its stash reference".to_string());
+            }
+        }
+    }
+
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let add_res = run_hidden_cmd(
+        "git.exe",
+        &["worktree", "add", "-b", &branch, &wt_str],
+        Some(&canon_repo),
+        Duration::from_secs(25),
+    );
+    match add_res {
+        Ok(ref r) if r.success() => {}
+        Ok(r) => {
+            if let Some(ref sref) = stash_ref {
+                let _ = give_back_stash(&canon_repo, sref);
+            }
+            return Err(format!("git worktree add failed: {}", r.first_line()));
+        }
+        Err(e) => {
+            if let Some(ref sref) = stash_ref {
+                let _ = give_back_stash(&canon_repo, sref);
+            }
+            return Err(e);
+        }
+    }
+
+    let seeded_files = match seed_worktree_includes(&canon_repo, &wt_path) {
+        Ok(list) => list,
+        Err(e) => {
+            let _ = remove_worktree(&canon_repo, &wt_path, Some(&branch));
+            if let Some(ref sref) = stash_ref {
+                let _ = give_back_stash(&canon_repo, sref);
+            }
+            return Err(e);
+        }
+    };
+
+    let mut carried_changes = false;
+    if let Some(ref sref) = stash_ref {
+        match apply_carry_stash_into_worktree(&canon_repo, &wt_path, &branch, sref) {
+            Ok(()) => {
+                carried_changes = true;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    invalidate_git_status_cache(&canon_repo);
+    invalidate_git_status_cache(&wt_path);
+    Ok(WorktreeCreateResult {
+        worktree_path: wt_str,
+        branch,
+        repo_root: canon_repo.to_string_lossy().to_string(),
+        carried_changes,
+        seeded_files,
+    })
+}
+
+fn apply_carry_stash_into_worktree(
+    repo_root: &Path,
+    wt_path: &Path,
+    branch: &str,
+    stash_ref: &str,
+) -> Result<(), String> {
+    let apply_res = run_hidden_cmd(
+        "git.exe",
+        &["stash", "apply", "--index", stash_ref],
+        Some(wt_path),
+        Duration::from_secs(20),
+    );
+    let ok = matches!(apply_res, Ok(ref r) if r.success());
+    if !ok {
+        let err_detail = apply_res
+            .map(|r| r.first_line())
+            .unwrap_or_else(|e| e);
+        let _ = remove_worktree(repo_root, wt_path, Some(branch));
+        let rollback_res = give_back_stash(repo_root, stash_ref);
+        return match rollback_res {
+            Ok(()) => Err(format!(
+                "carryChanges rolled back cleanly because applying stash to new worktree failed: {}",
+                err_detail
+            )),
+            Err(rb_err) => Err(format!(
+                "carryChanges failed ({}) and rollback also failed ({})",
+                err_detail, rb_err
+            )),
+        };
+    }
+
+    let drop_res = run_hidden_cmd(
+        "git.exe",
+        &["stash", "drop", stash_ref],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )?;
+    if !drop_res.success() {
+        return Err(format!(
+            "Applied changes to worktree but failed dropping temporary stash {}: {}",
+            stash_ref,
+            drop_res.first_line()
+        ));
+    }
+    Ok(())
+}
+
+pub fn inspect_worktree_facts(
+    repo_root: &Path,
+    worktree_path: &Path,
+    branch: &str,
+    created_at_rfc3339: Option<&str>,
+    active_sessions: usize,
+) -> WorktreeFacts {
+    let exists = worktree_path.is_dir();
+    let mut uncommitted_files = 0usize;
+    let mut untracked_files = 0usize;
+    let mut branch_only_commits = 0usize;
+
+    if exists {
+        if let Ok(st) = run_hidden_cmd(
+            "git.exe",
+            &["status", "--porcelain"],
+            Some(worktree_path),
+            Duration::from_secs(8),
+        ) {
+            if st.success() {
+                for line in st.stdout.lines() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if line.starts_with("?? ") {
+                        untracked_files += 1;
+                    } else {
+                        uncommitted_files += 1;
+                    }
+                }
+            }
+        }
+
+        let excl_arg = format!("--exclude={}", branch.trim());
+        let rev = run_hidden_cmd(
+            "git.exe",
+            &["rev-list", "--count", "HEAD", "--not", "--branches", &excl_arg],
+            Some(worktree_path),
+            Duration::from_secs(8),
+        );
+        if let Ok(r) = rev {
+            if r.success() {
+                branch_only_commits = r.stdout.trim().parse::<usize>().unwrap_or(0);
+            }
+        }
+        if branch_only_commits == 0 {
+            if let Some(main_br) = read_git_branch_fast(repo_root) {
+                if main_br != branch.trim() {
+                    let range = format!("{}..HEAD", main_br);
+                    if let Ok(r) = run_hidden_cmd(
+                        "git.exe",
+                        &["rev-list", "--count", &range],
+                        Some(worktree_path),
+                        Duration::from_secs(8),
+                    ) {
+                        if r.success() {
+                            branch_only_commits = r.stdout.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let age_days = compute_age_days(created_at_rfc3339, worktree_path);
+    WorktreeFacts {
+        worktree_path: worktree_path.to_string_lossy().to_string(),
+        branch: branch.to_string(),
+        repo_root: repo_root.to_string_lossy().to_string(),
+        uncommitted_files,
+        untracked_files,
+        branch_only_commits,
+        active_sessions,
+        age_days,
+        stale_warning_gt_7d: age_days >= 7,
+        exists,
+    }
+}
+
+fn compute_age_days(created_at_rfc3339: Option<&str>, fallback_dir: &Path) -> u64 {
+    if let Some(raw) = created_at_rfc3339.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            let secs = chrono::Utc::now()
+                .signed_duration_since(dt.with_timezone(&chrono::Utc))
+                .num_seconds();
+            if secs > 0 {
+                return (secs as u64) / 86_400;
+            }
+            return 0;
+        }
+    }
+    if let Ok(meta) = fs::metadata(fallback_dir) {
+        if let Ok(created) = meta.created().or_else(|_| meta.modified()) {
+            if let Ok(el) = created.elapsed() {
+                return el.as_secs() / 86_400;
+            }
+        }
+    }
+    0
+}
+
+pub fn merge_worktree(
+    repo_root: &Path,
+    branch: &str,
+    dry_run: bool,
+) -> Result<WorktreeMergeResult, String> {
+    let clean_branch = validate_branch_name(branch)?;
+    let range = format!("HEAD..{}", clean_branch);
+    let commits_to_merge = run_hidden_cmd(
+        "git.exe",
+        &["rev-list", "--count", &range],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )
+    .ok()
+    .filter(|r| r.success())
+    .and_then(|r| r.stdout.trim().parse::<usize>().ok())
+    .unwrap_or(0);
+
+    let commit_subjects = run_hidden_cmd(
+        "git.exe",
+        &["log", "--format=%s", "-n", "20", &range],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )
+    .ok()
+    .filter(|r| r.success())
+    .map(|r| {
+        r.stdout
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<String>>()
+    })
+    .unwrap_or_default();
+
+    // Mandatory `git merge-tree --write-tree --name-only` dry-run first
+    let mt = run_hidden_cmd(
+        "git.exe",
+        &["merge-tree", "--write-tree", "--name-only", "HEAD", &clean_branch],
+        Some(repo_root),
+        Duration::from_secs(20),
+    )?;
+    let has_conflicts = !mt.success();
+    let mut conflict_files = Vec::new();
+    if has_conflicts {
+        for line in mt.stdout.lines().skip(1) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if !conflict_files.iter().any(|f| f == trimmed) {
+                conflict_files.push(trimmed.to_string());
+            }
+        }
+        if conflict_files.is_empty() {
+            for line in mt.stdout.lines().chain(mt.stderr.lines()) {
+                if let Some(idx) = line.rfind(" in ") {
+                    let path_part = line[idx + 4..].trim();
+                    if !path_part.is_empty() && !conflict_files.iter().any(|f| f == path_part) {
+                        conflict_files.push(path_part.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if dry_run {
+        let message = if has_conflicts {
+            format!(
+                "Merge dry-run detected conflicts in {} file(s)",
+                conflict_files.len()
+            )
+        } else {
+            format!(
+                "Merge dry-run clean: {} commit(s) ready to merge",
+                commits_to_merge
+            )
+        };
+        return Ok(WorktreeMergeResult {
+            dry_run: true,
+            has_conflicts,
+            conflict_files,
+            commits_to_merge,
+            commit_subjects,
+            merged: false,
+            message,
+        });
+    }
+
+    if has_conflicts {
+        return Ok(WorktreeMergeResult {
+            dry_run: false,
+            has_conflicts: true,
+            conflict_files,
+            commits_to_merge,
+            commit_subjects,
+            merged: false,
+            message: "Merge blocked: conflicts detected during git merge-tree dry-run".to_string(),
+        });
+    }
+
+    let merge_res = run_hidden_cmd(
+        "git.exe",
+        &["merge", "--no-ff", "--no-edit", &clean_branch],
+        Some(repo_root),
+        Duration::from_secs(25),
+    )?;
+    if !merge_res.success() {
+        let _ = run_hidden_cmd(
+            "git.exe",
+            &["merge", "--abort"],
+            Some(repo_root),
+            Duration::from_secs(10),
+        );
+        return Err(format!("git merge failed: {}", merge_res.first_line()));
+    }
+    invalidate_git_status_cache(repo_root);
+
+    Ok(WorktreeMergeResult {
+        dry_run: false,
+        has_conflicts: false,
+        conflict_files: Vec::new(),
+        commits_to_merge,
+        commit_subjects,
+        merged: true,
+        message: format!("Merged '{}' ({} commit(s))", clean_branch, commits_to_merge),
+    })
+}
+
+pub fn remove_worktree(
+    repo_root: &Path,
+    worktree_path: &Path,
+    branch: Option<&str>,
+) -> Result<WorktreeRemoveResult, String> {
+    let wt_str = worktree_path.to_string_lossy().to_string();
+    let rm_res = run_hidden_cmd(
+        "git.exe",
+        &["worktree", "remove", "--force", &wt_str],
+        Some(repo_root),
+        Duration::from_secs(15),
+    );
+    let mut removed = rm_res.as_ref().map(|r| r.success()).unwrap_or(false);
+    if worktree_path.exists() {
+        if fs::remove_dir_all(worktree_path).is_ok() {
+            removed = true;
+        }
+    } else {
+        removed = true;
+    }
+
+    let prune_res = run_hidden_cmd(
+        "git.exe",
+        &["worktree", "prune"],
+        Some(repo_root),
+        Duration::from_secs(10),
+    );
+    let pruned = prune_res.map(|r| r.success()).unwrap_or(false);
+
+    let mut branch_deleted = false;
+    let br_name = branch.unwrap_or("").trim().to_string();
+    if br_name.starts_with("gr/") {
+        if let Ok(del) = run_hidden_cmd(
+            "git.exe",
+            &["branch", "-D", &br_name],
+            Some(repo_root),
+            Duration::from_secs(10),
+        ) {
+            branch_deleted = del.success();
+        }
+    }
+
+    invalidate_git_status_cache(repo_root);
+    invalidate_git_status_cache(worktree_path);
+
+    Ok(WorktreeRemoveResult {
+        removed,
+        worktree_path: wt_str,
+        branch: br_name,
+        pruned,
+        branch_deleted,
+        message: if removed {
+            "Worktree removed and pruned".to_string()
+        } else {
+            "Worktree could not be fully removed".to_string()
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn init_temp_git_repo(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "gr_wt_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let repo = root.join("repo");
+        let wt_base = root.join("worktrees");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&repo).unwrap();
+
+        let cmds: &[&[&str]] = &[
+            &["init"],
+            &["config", "user.name", "Test User"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
+        ];
+        for args in cmds {
+            let r = run_hidden_cmd("git.exe", args, Some(&repo), Duration::from_secs(25)).unwrap();
+            assert!(
+                r.success(),
+                "git {:?} failed (code={}, timed_out={}): stdout='{}' stderr='{}'",
+                args,
+                r.code,
+                r.timed_out,
+                r.stdout.trim(),
+                r.stderr.trim()
+            );
+        }
+        fs::write(repo.join("README.md"), "base line 1\nbase line 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "-A"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+        assert!(run_hidden_cmd(
+            "git.exe",
+            &["commit", "-m", "chore: initial"],
+            Some(&repo),
+            Duration::from_secs(25)
+        )
+        .unwrap()
+        .success());
+        (root, wt_base)
+    }
 
     #[test]
     fn test_read_git_branch_fast_reads_head_without_git_process() {
@@ -447,5 +1404,173 @@ mod tests {
         .unwrap();
         assert_eq!(read_git_branch_fast(&tmp).as_deref(), Some("93a9fcb1"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec78_worktree_parallel_isolation_and_worktreeinclude_seeding() {
+        let (root, wt_base) = init_temp_git_repo("parallel_seed");
+        let repo = root.join("repo");
+
+        fs::write(repo.join(".gitignore"), ".env*\ncerts/\n").unwrap();
+        fs::write(
+            repo.join(".worktreeinclude"),
+            ".env.local\ncerts/**/*.pem\n!certs/ignored.pem\n",
+        )
+        .unwrap();
+        fs::write(repo.join(".env.local"), "API_KEY=secret_dev\n").unwrap();
+        fs::create_dir_all(repo.join("certs").join("dev")).unwrap();
+        fs::write(repo.join("certs").join("dev").join("local.pem"), "CERT").unwrap();
+        fs::write(repo.join("certs").join("ignored.pem"), "SKIP").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: add gitignore and worktreeinclude"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+
+        let wt1 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_aaaa1111", "antigravity", false).unwrap();
+        let wt2 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_bbbb2222", "claude_code", false).unwrap();
+
+        assert!(wt1.branch.starts_with("gr/agy/"));
+        assert!(wt2.branch.starts_with("gr/claude/"));
+        assert_ne!(wt1.worktree_path, wt2.worktree_path);
+
+        assert!(Path::new(&wt1.worktree_path).join(".env.local").is_file());
+        assert!(Path::new(&wt1.worktree_path).join("certs/dev/local.pem").is_file());
+        assert!(!Path::new(&wt1.worktree_path).join("certs/ignored.pem").exists());
+
+        // Parallel independent edits never collide
+        fs::write(Path::new(&wt1.worktree_path).join("a.txt"), "from agy").unwrap();
+        fs::write(Path::new(&wt2.worktree_path).join("b.txt"), "from claude").unwrap();
+        assert!(!Path::new(&wt1.worktree_path).join("b.txt").exists());
+        assert!(!Path::new(&wt2.worktree_path).join("a.txt").exists());
+
+        let _ = remove_worktree(&repo, Path::new(&wt1.worktree_path), Some(&wt1.branch));
+        let _ = remove_worktree(&repo, Path::new(&wt2.worktree_path), Some(&wt2.branch));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec78_carry_changes_success_and_rollback_on_apply_failure() {
+        let (root, wt_base) = init_temp_git_repo("carry");
+        let repo = root.join("repo");
+
+        // 1. Success path: dirty tracked + untracked file carried cleanly & stash dropped
+        fs::write(repo.join("README.md"), "dirty edit\n").unwrap();
+        fs::write(repo.join("scratch_untracked.txt"), "new file\n").unwrap();
+        let wt = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_carry001", "codex", true).unwrap();
+        assert!(wt.carried_changes);
+        assert_eq!(
+            fs::read_to_string(Path::new(&wt.worktree_path).join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "dirty edit\n"
+        );
+        assert!(Path::new(&wt.worktree_path).join("scratch_untracked.txt").is_file());
+        let main_st = run_hidden_cmd("git.exe", &["status", "--porcelain"], Some(&repo), Duration::from_secs(25)).unwrap();
+        assert!(main_st.stdout.trim().is_empty(), "main repo should be clean after carry: {}", main_st.stdout);
+        let stash_list = run_hidden_cmd("git.exe", &["stash", "list"], Some(&repo), Duration::from_secs(25)).unwrap();
+        assert!(stash_list.stdout.trim().is_empty(), "temp stash must be dropped on success");
+
+        // 2. Rollback path (`giveBack`): simulate apply failure when target worktree already creates colliding untracked file via `.worktreeinclude`
+        fs::write(repo.join(".gitignore"), "shared_secret.txt\n").unwrap();
+        fs::write(repo.join(".worktreeinclude"), "shared_secret.txt\n").unwrap();
+        fs::write(repo.join("shared_secret.txt"), "from_include\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: include setup"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+
+        // Now modify tracked README AND stage/write an untracked file colliding with seeded `.worktreeinclude` path
+        fs::write(repo.join("README.md"), "rollback_me\n").unwrap();
+        let _ = remove_worktree(&repo, Path::new(&wt.worktree_path), Some(&wt.branch));
+
+        // Manually verify rollback helper directly: create worktree, create colliding untracked file in wt, stash main change, apply -> must rollback cleanly
+        let wt_rb = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_rb000001", "agy", false).unwrap();
+        fs::write(Path::new(&wt_rb.worktree_path).join("collide.txt"), "existing in wt\n").unwrap();
+        fs::write(repo.join("collide.txt"), "untracked in main\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["stash", "push", "--include-untracked", "-m", "gravity-move-testrb"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        let sref = find_stash_ref_by_tag(&repo, "gravity-move-testrb").unwrap();
+        let res = apply_carry_stash_into_worktree(&repo, Path::new(&wt_rb.worktree_path), &wt_rb.branch, &sref);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("rolled back cleanly"));
+        assert!(!Path::new(&wt_rb.worktree_path).exists(), "failed worktree must be cleaned up on rollback");
+        assert!(repo.join("collide.txt").is_file(), "main repo untracked file must be restored on rollback");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "rollback_me\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec78_merge_tree_dry_run_conflict_and_clean_merge_and_remove() {
+        let (root, wt_base) = init_temp_git_repo("merge");
+        let repo = root.join("repo");
+
+        // Conflict branch
+        let wt_conf = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_conf0001", "agy", false).unwrap();
+        fs::write(Path::new(&wt_conf.worktree_path).join("README.md"), "branch version\nline 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: branch edit"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
+
+        // Main diverges on same file
+        fs::write(repo.join("README.md"), "main version\nline 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: main edit"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+
+        let dry = merge_worktree(&repo, &wt_conf.branch, true).unwrap();
+        assert!(dry.dry_run);
+        assert!(dry.has_conflicts);
+        assert!(dry.conflict_files.iter().any(|f| f == "README.md"), "conflicts: {:?}", dry.conflict_files);
+        assert!(!dry.merged);
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "main version\nline 2\n"
+        );
+
+        // Force-less merge attempt must be blocked
+        let blocked = merge_worktree(&repo, &wt_conf.branch, false).unwrap();
+        assert!(blocked.has_conflicts);
+        assert!(!blocked.merged);
+
+        // Clean branch merge + facts + removal
+        let wt_clean = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_clean001", "claude", false).unwrap();
+        fs::write(Path::new(&wt_clean.worktree_path).join("feature.rs"), "pub fn ok() {}\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: add feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        fs::write(Path::new(&wt_clean.worktree_path).join("wip.txt"), "wip").unwrap();
+
+        let ten_days_ago = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+        let facts = inspect_worktree_facts(
+            &repo,
+            Path::new(&wt_clean.worktree_path),
+            &wt_clean.branch,
+            Some(&ten_days_ago),
+            1,
+        );
+        assert_eq!(facts.untracked_files, 1);
+        assert_eq!(facts.branch_only_commits, 1);
+        assert_eq!(facts.active_sessions, 1);
+        assert!(facts.stale_warning_gt_7d);
+
+        let dry_ok = merge_worktree(&repo, &wt_clean.branch, true).unwrap();
+        assert!(!dry_ok.has_conflicts);
+        assert_eq!(dry_ok.commits_to_merge, 1);
+
+        let merged = merge_worktree(&repo, &wt_clean.branch, false).unwrap();
+        assert!(merged.merged);
+        assert!(repo.join("feature.rs").is_file());
+
+        let rm = remove_worktree(&repo, Path::new(&wt_clean.worktree_path), Some(&wt_clean.branch)).unwrap();
+        assert!(rm.removed);
+        assert!(rm.branch_deleted);
+        assert!(!Path::new(&wt_clean.worktree_path).exists());
+
+        let _ = remove_worktree(&repo, Path::new(&wt_conf.worktree_path), Some(&wt_conf.branch));
+        let _ = fs::remove_dir_all(&root);
     }
 }

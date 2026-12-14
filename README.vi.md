@@ -4,13 +4,13 @@
 
 # Gravity Remote
 
-**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ điện thoại Android qua Wi-Fi LAN, 4G/5G độc lập (Embedded Iroh E2EE) hoặc Tailscale.**
+**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ Android hoặc iOS/Web PWA qua Wi-Fi LAN, 4G/5G độc lập (Embedded Iroh E2EE) hoặc Tailscale Serve HTTPS.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
 [![Release](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Tiendat99/GravityRemote?label=Release&color=0ea5e9)](https://github.com/Tiendat99/GravityRemote/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208.0%2B-38bdf8)](#tải-trực-tiếp)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208.0%2B%20%7C%20iOS%2FWeb%20PWA-38bdf8)](#tải-trực-tiếp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 [**English**](./README.md) | **Tiếng Việt**
@@ -44,8 +44,10 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **Đa CLI trên 1 Agent duy nhất (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Chạy song song cả 3 AI CLI trên cùng 1 `GravityRemoteAgent.exe`, tự động nhận diện qua Win32 Registry PATH, bảng điều khiển 3 thẻ Guided Install/Login, hot-plug không cần restart, đọc lịch sử 0-subprocess (SQLite `conversation_summaries.db` + JSONL) và **Bàn giao phiên (Session Handoff)** chéo CLI (`POST /api/sessions/{id}/handoff`).
 - **Focus Mode & Chế độ Chơi game Không Lag**: Bật **Focus Mode** từ Android hoặc System Tray để tắt màn hình PC ngay lập tức (tự sáng lại khi đụng phím/chuột), giữ PC thức hoàn toàn không ngủ (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), nâng độ ưu tiên xử lý prompt AI (`NORMAL_PRIORITY_CLASS`) và tạm dừng quét nền thừa. Hỗ trợ **Chế độ Chơi game** tự động (`SHQueryUserNotificationState`), Win32 native IP/MAC, `ProcessJobObject` và tự ngủ phiên nhàn rỗi.
 - **Đồng bộ Tức thì & Stream Realtime**: Win32 FileSystem Watcher (`config.json`, 3 kho lịch sử CLI, `.git/HEAD`), đồng bộ delta `/ws/events` (`sync_hello`), stream terminal tác vụ ANSI + dừng `Ctrl+C`, nút **Desktop Handoff** trên Tray và phục vụ ảnh `/api/media` an toàn.
-- **Web UI dự phòng**: Giao diện web song ngữ (`VI` / `EN`) Sáng/Tối tại `assets/web_ui/` hỗ trợ Markdown/bảng, Drawer thu gọn/mở rộng, nút duyệt lệnh động và ghép đôi nhanh qua `?pin=`.
-- **Đường hầm 4G/5G Độc lập & Bảo mật Chuyên sâu**: Tích hợp sẵn **Embedded Iroh** (`QUIC/TLS 1.3` Ed25519 mTLS) không cần mở port, ghép đôi QR `gravity://pair/v2` (OTPT 120s + đối chiếu mã SAS 6 ký tự), mã hóa khóa/token bằng **Windows DPAPI**, **Server-Side Danger Clamp** (chặn nâng quyền `allow-always` trên 14 nhóm lệnh nguy hiểm + khóa `.mcp.json` chưa duyệt), `ws-ticket` 30s dùng 1 lần, nhật ký `audit.jsonl`, nút Kill-Switch (**Tạm dừng Remote** / **Thu hồi tất cả**) trên Tray và Web UI dự phòng 100% DOM-safe kèm Strict CSP.
+- **Full Commercial PWA (iOS/iPad/Web) & Tailscale Serve HTTPS**: Nút 1 chạm bật `tailscale serve --bg https / http://127.0.0.1:8765` trong PC Setup kèm cách ly loopback chặt chẽ; ứng dụng PWA 100% DOM-safe (`assets/web_ui/`) hỗ trợ offline app-shell, Web Push (VAPID P-256), Multi-CLI Switcher/Handoff, Math/Mermaid SVG/Lightbox/`file:///` Code Viewer, Diff + Git Checkout/Commit/Pull/Push, ANSI Task Terminal, nhập giọng nói Web Speech và khóa **WebAuthn (Face ID / Touch ID)**.
+- **Zero-Payload Push & Local Whisper (`push_service.rs`, `transcribe.rs`)**: Tích hợp sẵn RFC 8291/8188 E2EE Web Push & UnifiedPush/`ntfy` (0 byte mã nguồn/prompt/đường dẫn gửi qua bên thứ 3), dedup chuỗi lỗi & chu kỳ quota, lưu subscription bằng DPAPI gắn theo `token_id`, cùng tùy chọn Local Whisper (`POST /api/transcribe`, `<= 5 MiB`).
+- **Git Worktree Isolation Pro (`git_service.rs`, `session_manager/`, `server/worktree.rs`)**: Chạy song song nhiều AI agent trên worktree cô lập tại `%LOCALAPPDATA%\GravityRemote\worktrees` (kiểm tra trống đĩa `>= 500 MiB`, seed `.worktreeinclude`, `carryChanges` bằng UUID stash có tự rollback `giveBack`, `git merge-tree` dry-run trước khi merge, bàn giao quyền sở hữu phiên con & tự dọn `git worktree prune`).
+- **Đường hầm 4G/5G Độc lập & Bảo mật Chuyên sâu**: Tích hợp sẵn **Embedded Iroh** (`QUIC/TLS 1.3` Ed25519 mTLS) không cần mở port, ghép đôi QR `gravity://pair/v2` (OTPT 120s + đối chiếu mã SAS 6 ký tự), mã hóa khóa/token bằng **Windows DPAPI**, **Server-Side Danger Clamp** (chặn nâng quyền `allow-always` trên 14 nhóm lệnh nguy hiểm + khóa `.mcp.json` chưa duyệt), `ws-ticket` 30s dùng 1 lần, nhật ký `audit.jsonl`, nút Kill-Switch (**Tạm dừng Remote** / **Thu hồi tất cả**) trên Tray và Strict CSP.
 - **Tự cập nhật từ xa & tại chỗ an toàn**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc chạy `Gravity Remote Setup.exe` — tải HTTPS từ GitHub Releases, xác thực **SHA-256 + chữ ký Ed25519**, dừng gọn listener cũ, giữ nguyên cấu hình & token DPAPI, thay binary ngầm và tự khởi chạy lại agent.
 
 </td>
@@ -56,7 +58,8 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **Điều khiển Focus Mode & Cập nhật Host từ xa**: Bật/tắt **Focus Mode** cho PC, nút 1 chạm **Tắt màn hình PC**, và kiểm tra / kích hoạt **Cập nhật PC Host từ GitHub Releases** kèm tiến trình realtime & cảnh báo phiên AI đang chạy ngay trên `PcFleetScreen` và `WorkspaceScreen`.
 - **Nav Bar Thông minh & Quản lý Đa PC**: Quản lý nhiều máy tính, CRUD dự án qua `ProjectManagerSheet` (nhập hợp nhất 3 CLI từ Desktop, `git init`), và `HistoryDrawer` hỗ trợ chuyển Sub-Account, công tắc *"Tất cả CLI"*, **Thu gọn/Mở rộng theo Dự án** và 3 chế độ lọc.
 - **Bộ Render Chat Thế hệ mới (AST + LaTeX + Mermaid) & Điều khiển Turn**: Parser CommonMark/GFM AST (`org.jetbrains:markdown`) kèm Incremental Block Cache & Streaming Closure Buffer, bảng GFM 2-pass, danh sách lồng nhau, **LaTeX Native Compose**, **sơ đồ Mermaid Native**, HTML `<details>`, Callout GitHub, liên kết `file:///` mở Code Viewer highlight cú pháp, ảnh Coil 3 + Lightbox Pro, Camera full-res EXIF & chọn nhiều ảnh, Long-Press Action Sheet + Chọn văn bản, Tìm trong chat (`1/N`), xếp hàng prompt, thẻ lựa chọn & duyệt lệnh retry-safe, Quick Reply chips và Xuất `.md`.
-- **Git, Terminal Stream, Bảo mật & Hệ sinh thái**: Xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa & Xác thực Bước 2 Sinh trắc học (Step-Up Biometric)** cho lệnh nguy hiểm & chế độ `auto`, và **Widget Màn hình chính Android**.
+- **Zero-Payload Push, Tiết kiệm pin & Voice Inline**: Thông báo đánh thức 0-byte qua UnifiedPush/`ntfy` + sắp xếp ưu tiên *"Cần bạn duyệt"* + tự ngủ WebSocket nền sau 5 phút tắt màn hình khi rảnh (`PUSH_SLEEP`), kèm **Android `SpeechRecognizer` inline** hiển thị sóng âm trực tiếp và stream text Việt–Anh vào `composerDraftByScope`.
+- **Git Worktree Pro, Terminal Stream, Bảo mật & Hệ sinh thái**: Tạo/chuyển sửa dở (`carryChanges`)/Diff/Merge 2 bước Dry-Run/xóa **Git Worktree** ngay trên `SessionControlSheet`/`WorkspaceScreen`/`DiffScreen`, xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa & Xác thực Bước 2 Sinh trắc học (Step-Up Biometric)** cho lệnh nguy hiểm & chế độ `auto`, và **Widget Màn hình chính Android**.
 
 </td>
 </tr>
@@ -104,8 +107,10 @@ flowchart LR
 2. **Trên điện thoại Android**:
    - Tải và cài đặt [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (bật *Cài đặt ứng dụng không xác định* nếu hệ thống hỏi).
    - Mở **Gravity Remote** — ứng dụng sẽ tự động quét mạng Wi-Fi LAN / mDNS để tìm PC, hoặc bấm **Quét QR** để ghép đôi ngay lập tức.
-3. **Truy cập từ xa qua Tailscale (Tùy chọn)**:
-   - Cài đặt Tailscale trên cả PC và Android, sau đó thêm IP/hostname Tailscale của PC vào ứng dụng để điều khiển mượt mà khi ra ngoài mạng Wi-Fi nội bộ.
+3. **Trên iPhone / iPad / Trình duyệt Web PWA (Tùy chọn)**:
+   - Trong ứng dụng PC Setup (`Gravity Remote Setup.exe`), bấm **Bật Tailscale Serve HTTPS** (hoặc dùng trong LAN) rồi mở `https://<pc>.<tailnet>.ts.net` bằng Safari/Chrome → **Thêm vào Màn hình chính (Add to Home Screen)** để dùng PWA, nhận Web Push và khóa Face ID / Touch ID.
+4. **Truy cập từ xa ngoài Wi-Fi**:
+   - Dùng **Embedded Iroh 4G/5G** có sẵn (Android) hoặc **Tailscale Serve HTTPS** (iOS PWA / Web) mà không cần mở port router.
 
 ---
 

@@ -325,6 +325,13 @@
                 <span class="muted">Tailscale</span>
                 <span id="pair-ts-url" class="mono" style="font-size:12px;">-</span>
               </div>
+              <div class="info-row" id="row-pwa-url" style="display:none;">
+                <span class="muted">iOS PWA (HTTPS)</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span id="pair-pwa-url" class="mono" style="font-size:12px;color:var(--accent);">-</span>
+                  <button class="btn btn-tonal" id="btn-copy-pwa" type="button" style="padding:3px 9px;font-size:11px;">Sao chép</button>
+                </div>
+              </div>
               <div class="btn-row" style="margin-top:6px;">
                 <button class="btn btn-primary" id="btn-min-tray" type="button">Thu nhỏ xuống khay hệ thống</button>
                 <button class="btn btn-tonal" id="btn-start-agent" type="button">Khởi động lại dịch vụ</button>
@@ -406,6 +413,25 @@
           <div class="btn-row">
             <button class="btn btn-primary" id="btn-save-install" type="button">Lưu &amp; Áp dụng</button>
             <button class="btn btn-tonal" id="btn-rerun-setup" type="button">Chạy lại thiết lập tự động</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <h2 id="set-pwa-title">iPhone / Web PWA (Tailscale Serve HTTPS)</h2>
+              <div class="muted" id="set-pwa-desc">Cấp HTTPS nội bộ Tailnet cho Safari Add-to-Home-Screen, Web Push &amp; Face ID (WebAuthn) mà không mở cổng ra Internet.</div>
+            </div>
+            <span id="ts-serve-pill" class="pill idle">-</span>
+          </div>
+          <div class="info-row">
+            <span class="muted" id="lbl-pwa-url">Địa chỉ HTTPS PWA</span>
+            <span id="ts-serve-url" class="mono" style="font-size:12px;">-</span>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="btn-ts-serve-enable" type="button">Bật Tailscale Serve HTTPS</button>
+            <button class="btn btn-tonal" id="btn-ts-serve-disable" type="button" style="display:none;">Tắt Tailscale Serve</button>
+            <button class="btn btn-tonal" id="btn-copy-pwa-set" type="button" style="display:none;">Sao chép HTTPS</button>
           </div>
         </div>
 
@@ -1215,6 +1241,33 @@
       const tsUrl = (ev.tailscale_urls && ev.tailscale_urls[0]) || "";
       $("pair-ts-url").textContent = tsUrl || "-";
       $("row-ts-url").style.display = tsUrl ? "flex" : "none";
+      const tsServe = ev.tailscale_serve || {};
+      const pwaUrl = tsServe.https_url || "";
+      if ($("row-pwa-url")) {
+        $("row-pwa-url").style.display = (tsServe.serve_active && pwaUrl) ? "flex" : "none";
+        if ($("pair-pwa-url")) $("pair-pwa-url").textContent = pwaUrl || "-";
+      }
+      if ($("ts-serve-pill")) {
+        const vi = curLang !== "en";
+        const pill = $("ts-serve-pill");
+        if (!tsServe.installed) {
+          pill.className = "pill idle";
+          pill.textContent = vi ? "Chưa cài Tailscale" : "Tailscale not installed";
+        } else if (tsServe.serve_active) {
+          pill.className = "pill pass";
+          pill.textContent = vi ? "Đang bật HTTPS" : "HTTPS Active";
+        } else {
+          pill.className = "pill warn";
+          pill.textContent = vi ? "Chưa bật Serve" : "Inactive";
+        }
+        $("ts-serve-url").textContent = pwaUrl || (vi ? "Chưa phát hiện MagicDNS" : "MagicDNS unavailable");
+        $("btn-ts-serve-enable").disabled = !tsServe.installed;
+        $("btn-ts-serve-enable").textContent = tsServe.serve_active
+          ? (vi ? "Cập nhật Tailscale Serve" : "Refresh Tailscale Serve")
+          : (vi ? "Bật Tailscale Serve HTTPS" : "Enable Tailscale Serve HTTPS");
+        $("btn-ts-serve-disable").style.display = tsServe.serve_active ? "inline-flex" : "none";
+        $("btn-copy-pwa-set").style.display = pwaUrl ? "inline-flex" : "none";
+      }
       $("pair-pin-val").textContent = (ev.config && ev.config.pairing_pin) || "-";
       $("install-path-text").textContent = ev.install_dir || "";
 
@@ -1321,6 +1374,23 @@
   if ($("btn-revoke-all")) {
     $("btn-revoke-all").onclick = () => send("revoke_all_devices", {}, $("btn-revoke-all"));
   }
+  if ($("btn-ts-serve-enable")) {
+    $("btn-ts-serve-enable").onclick = () => sendWithSpinner("enable_tailscale_serve", {}, $("btn-ts-serve-enable"));
+  }
+  if ($("btn-ts-serve-disable")) {
+    $("btn-ts-serve-disable").onclick = () => sendWithSpinner("disable_tailscale_serve", {}, $("btn-ts-serve-disable"));
+  }
+  const copyPwaFn = (btn) => {
+    const u = ($("ts-serve-url") && $("ts-serve-url").textContent.trim()) || "";
+    if (u.startsWith("https://")) {
+      navigator.clipboard?.writeText(u);
+      const orig = btn.textContent;
+      btn.textContent = t().copied;
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    }
+  };
+  if ($("btn-copy-pwa")) $("btn-copy-pwa").onclick = () => copyPwaFn($("btn-copy-pwa"));
+  if ($("btn-copy-pwa-set")) $("btn-copy-pwa-set").onclick = () => copyPwaFn($("btn-copy-pwa-set"));
   $("btn-uninstall").onclick = () => send("uninstall", {}, $("btn-uninstall"));
   $("btn-run-tests").onclick = () => send("run_tests", readConfigForm(), $("btn-run-tests"));
   $("btn-export-report").onclick = () => send("export_report", {}, $("btn-export-report"));

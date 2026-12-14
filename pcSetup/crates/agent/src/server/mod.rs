@@ -29,8 +29,11 @@ mod host_control;
 mod media;
 mod projects;
 mod providers;
+mod push;
 pub mod security;
 mod tasks;
+mod transcribe;
+mod worktree;
 mod ws;
 
 use host_control::{
@@ -45,6 +48,10 @@ use projects::{
     api_project_file, api_project_tree, api_projects,
 };
 use providers::{api_list_providers, api_refresh_provider};
+use push::{
+    api_push_delete_subscription, api_push_list_subscriptions, api_push_register_subscription,
+    api_push_test, api_push_vapid_public_key,
+};
 use security::{
     api_approve_project_mcp, api_auth_ws_ticket, api_pair_v2_confirm, api_pair_v2_hello,
     api_pair_v2_poll, api_pair_v2_reject, api_pair_v2_start, api_pair_v2_status,
@@ -57,6 +64,12 @@ use ws::{ws_events, ws_session};
 const WEB_INDEX_HTML: &str = include_str!("../../../../assets/web_ui/index.html");
 const WEB_STYLE_CSS: &str = include_str!("../../../../assets/web_ui/style.css");
 const WEB_APP_JS: &str = include_str!("../../../../assets/web_ui/app.js");
+const WEB_MANIFEST_JSON: &str = include_str!("../../../../assets/web_ui/manifest.json");
+const WEB_SW_JS: &str = include_str!("../../../../assets/web_ui/sw.js");
+const WEB_ICON_192_SVG: &str = include_str!("../../../../assets/web_ui/icons/icon-192.svg");
+const WEB_ICON_512_SVG: &str = include_str!("../../../../assets/web_ui/icons/icon-512.svg");
+const WEB_ICON_MASKABLE_SVG: &str =
+    include_str!("../../../../assets/web_ui/icons/icon-maskable.svg");
 
 struct HealthSnapshotCache {
     refreshed_at: Instant,
@@ -75,6 +88,7 @@ pub struct AppState {
     pub remote_tunnel: Arc<Mutex<Option<crate::remote_tunnel::RemoteTunnelHandle>>>,
     pub sessions: Arc<SessionManager>,
     pub providers: Arc<ProviderRegistry>,
+    pub push: Arc<crate::push_service::PushService>,
     pub host_update: Arc<Mutex<HostUpdateRuntimeState>>,
     config_mtime: Arc<Mutex<Option<SystemTime>>>,
     health_cache: Arc<RwLock<HealthSnapshotCache>>,
@@ -132,6 +146,11 @@ impl AppState {
             persist_state,
         ));
         let providers = Arc::new(ProviderRegistry::new(Arc::clone(&cfg)));
+        let push = Arc::new(crate::push_service::PushService::new(
+            auth.pc_fingerprint_12(),
+            persist_state,
+            false,
+        ));
         let state = Self {
             config: cfg,
             persist_state,
@@ -141,6 +160,7 @@ impl AppState {
             remote_tunnel,
             sessions,
             providers,
+            push,
             host_update: Arc::new(Mutex::new(HostUpdateRuntimeState::default())),
             config_mtime: Arc::new(Mutex::new(initial_mtime)),
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
@@ -155,6 +175,7 @@ impl AppState {
         if tokio::runtime::Handle::try_current().is_ok() {
             state.sessions.start_background_reaper();
             state.trigger_background_health_refresh();
+            Arc::clone(&state.push).start_event_listener(Arc::clone(&state.sessions));
         }
         state
     }
@@ -220,6 +241,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(serve_index))
         .route("/style.css", get(serve_css))
         .route("/app.js", get(serve_js))
+        .route("/manifest.json", get(serve_manifest))
+        .route("/sw.js", get(serve_sw))
+        .route("/icons/icon-192.svg", get(serve_icon_192))
+        .route("/icons/icon-512.svg", get(serve_icon_512))
+        .route("/icons/icon-maskable.svg", get(serve_icon_maskable))
         .route("/api/health", get(api_health))
         .route("/api/providers", get(api_list_providers))
         .route("/api/providers/{id}/refresh", post(api_refresh_provider))
@@ -242,6 +268,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/security/revoke-all", post(api_security_revoke_all))
         .route("/api/devices", get(api_list_devices))
         .route("/api/devices/{token_id}", delete(api_revoke_device))
+        .route("/api/push/vapid-public-key", get(api_push_vapid_public_key))
+        .route(
+            "/api/push/subscriptions",
+            get(api_push_list_subscriptions).post(api_push_register_subscription),
+        )
+        .route(
+            "/api/push/subscriptions/{id}",
+            delete(api_push_delete_subscription),
+        )
+        .route("/api/push/test", post(api_push_test))
         .route("/api/projects", get(api_projects).post(api_create_project))
         .route(
             "/api/projects/{id}",
@@ -277,6 +313,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/{id}/handoff", post(api_handoff_session))
         .route("/api/sessions/{id}/media/{media_id}", get(api_serve_session_media))
         .route("/api/sessions/{id}/approvals/{request_id}", post(api_resolve_approval))
+        .route("/api/sessions/{id}/diff", get(worktree::api_session_diff))
+        .route("/api/sessions/{id}/worktree/facts", get(worktree::api_worktree_facts))
+        .route("/api/sessions/{id}/worktree/carry", post(worktree::api_worktree_carry))
+        .route("/api/sessions/{id}/worktree/merge", post(worktree::api_worktree_merge))
+        .route("/api/sessions/{id}/worktree", delete(worktree::api_worktree_delete))
+        .route(
+            "/api/transcribe",
+            post(transcribe::api_transcribe).layer(axum::extract::DefaultBodyLimit::max(
+                transcribe::MAX_TRANSCRIBE_BYTES + 2 * 1024 * 1024,
+            )),
+        )
         .route("/ws/sessions/{id}", get(ws_session))
         .route("/ws/events", get(ws_events))
         .layer(middleware::from_fn_with_state(state.clone(), security_middleware))
@@ -312,6 +359,56 @@ async fn serve_js() -> Response {
         .into_response()
 }
 
+async fn serve_manifest() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        WEB_MANIFEST_JSON,
+    )
+        .into_response()
+}
+
+async fn serve_sw() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (
+                header::HeaderName::from_static("service-worker-allowed"),
+                "/",
+            ),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        WEB_SW_JS,
+    )
+        .into_response()
+}
+
+async fn serve_icon_192() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        WEB_ICON_192_SVG,
+    )
+        .into_response()
+}
+
+async fn serve_icon_512() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        WEB_ICON_512_SVG,
+    )
+        .into_response()
+}
+
+async fn serve_icon_maskable() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        WEB_ICON_MASKABLE_SVG,
+    )
+        .into_response()
+}
+
 fn extract_bearer_token(headers: &HeaderMap) -> &str {
     let auth_val = headers
         .get(header::AUTHORIZATION)
@@ -334,6 +431,20 @@ fn verify_bearer_header(
             Json(json!({ "error": "Unauthorized: missing or invalid bearer token" })),
         ))
     }
+}
+
+pub(super) fn verify_bearer_token_id(
+    headers: &HeaderMap,
+    client_ip: Option<&str>,
+    state: &AppState,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let token = extract_bearer_token(headers);
+    state.auth.verify_token_info(token, client_ip).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: missing or invalid bearer token" })),
+        )
+    })
 }
 
 #[derive(Deserialize, Default)]
@@ -411,6 +522,38 @@ async fn api_health(
     let host_update_status = state.host_update.lock().unwrap().status.clone();
     let focus_started_at = state.sessions.focus_started_at();
 
+    let mut capabilities = vec![
+        "mdns",
+        "patch_session",
+        "multiplex_ws",
+        "conversations_sync",
+        "desktop_sync",
+        "project_management",
+        "file_explorer",
+        "image_prompt",
+        "wol",
+        "git_actions",
+        "gaming_mode",
+        "auto_sync",
+        "rich_chat",
+        "rest_approval",
+        "multi_provider",
+        "focus_mode",
+        "remote_host_update",
+        "security_v2",
+        "ws_ticket",
+        "danger_clamp",
+        "pair_v2",
+        "embedded_iroh",
+        "zero_payload_push",
+        "pwa_v2",
+        "git_worktree",
+        "transcribe_endpoint",
+    ];
+    if transcribe::find_local_whisper().is_some() {
+        capabilities.push("local_whisper");
+    }
+
     Json(json!({
         "status": "ok",
         "protocol_version": 2,
@@ -431,31 +574,9 @@ async fn api_health(
         "remote_paused": state.remote_paused.load(Ordering::Relaxed),
         "circuit_breaker_active": state.auth.is_circuit_breaker_active().is_some(),
         "pc_node_id": state.auth.pc_node_id(),
+        "pc_fingerprint": state.auth.pc_fingerprint_12(),
         "mac_addresses": mac_addresses,
-        "capabilities": [
-            "mdns",
-            "patch_session",
-            "multiplex_ws",
-            "conversations_sync",
-            "desktop_sync",
-            "project_management",
-            "file_explorer",
-            "image_prompt",
-            "wol",
-            "git_actions",
-            "gaming_mode",
-            "auto_sync",
-            "rich_chat",
-            "rest_approval",
-            "multi_provider",
-            "focus_mode",
-            "remote_host_update",
-            "security_v2",
-            "ws_ticket",
-            "danger_clamp",
-            "pair_v2",
-            "embedded_iroh"
-        ],
+        "capabilities": capabilities,
     }))
 }
 
@@ -653,6 +774,7 @@ async fn api_revoke_device(
     let peer_nid = state.auth.node_id_for_token_id(&token_id);
     let revoked = state.auth.revoke_device(&token_id);
     if revoked {
+        state.push.remove_by_token_id(&token_id);
         if let Some(ref nid) = peer_nid {
             state.revoke_remote_peer(nid);
         }
@@ -860,6 +982,12 @@ struct CreateSessionReq {
     provider: Option<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    use_worktree: bool,
+    #[serde(default)]
+    carry_changes: bool,
+    #[serde(default)]
+    worktree_from_session_id: Option<String>,
 }
 
 async fn api_create_session(
@@ -890,16 +1018,33 @@ async fn api_create_session(
         None => None,
     };
 
-    let summary = state
+    let (summary, seeded_files, carried_changes) = state
         .sessions
-        .create_session_with_provider(
+        .create_session_with_options(
             proj,
-            requested_provider,
-            body.model,
-            body.mode,
-            body.reasoning_effort,
+            crate::session_manager::CreateSessionOptions {
+                provider: requested_provider,
+                model: body.model,
+                mode: body.mode,
+                reasoning_effort: body.reasoning_effort,
+                use_worktree: body.use_worktree,
+                carry_changes: body.carry_changes,
+                worktree_from_session_id: body.worktree_from_session_id,
+            },
         )
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+        .await
+        .map_err(|e| {
+            let code = if e.contains("Git")
+                || e.contains("disk space")
+                || e.contains("carryChanges")
+                || e.contains("initial commit")
+            {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
 
     Ok(Json(json!({
         "session_id": summary.id,
@@ -910,6 +1055,12 @@ async fn api_create_session(
         "status": summary.status,
         "provider": summary.provider.as_str(),
         "reasoning_effort": summary.reasoning_effort,
+        "cwd": summary.cwd,
+        "worktree_path": summary.worktree_path,
+        "worktree_branch": summary.worktree_branch,
+        "worktree_owner_session_id": summary.worktree_owner_session_id,
+        "seeded_files": seeded_files,
+        "carried_changes": carried_changes,
     })))
 }
 

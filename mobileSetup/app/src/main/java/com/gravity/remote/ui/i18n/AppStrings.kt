@@ -348,6 +348,7 @@ interface AppStrings {
     val notifEventsTitle: String
     val notifEventsDesc: String
     val notifWaitingPc: String
+    val notifPowerSaveSleep: String
     fun notifMonitoringSessions(n: Int): String
     fun notifPendingAndOnline(pending: Int, online: Int): String
     fun notifTurnCompleteTitle(pc: String): String
@@ -806,6 +807,7 @@ object ViStrings : AppStrings {
     override val notifEventsTitle = "Hoàn tất tác vụ"
     override val notifEventsDesc = "Thông báo khi Antigravity trả lời xong"
     override val notifWaitingPc = "Đang chạy nền chờ kết nối máy tính"
+    override val notifPowerSaveSleep = "Chế độ tiết kiệm pin (đang chờ Push đánh thức)"
     override fun notifMonitoringSessions(n: Int) = "Đang giám sát $n phiên Antigravity"
     override fun notifPendingAndOnline(pending: Int, online: Int) = "$pending yêu cầu chờ duyệt · $online phiên trực tuyến"
     override fun notifTurnCompleteTitle(pc: String) = "[$pc] Đã hoàn tất"
@@ -1146,6 +1148,7 @@ object EnStrings : AppStrings {
     override val notifEventsTitle = "Task completed"
     override val notifEventsDesc = "Notifies when Antigravity finishes replying"
     override val notifWaitingPc = "Running in background waiting for a computer"
+    override val notifPowerSaveSleep = "Battery saver active (waiting for push wakeup)"
     override fun notifMonitoringSessions(n: Int) = "Monitoring $n Antigravity sessions"
     override fun notifPendingAndOnline(pending: Int, online: Int) = "$pending pending approvals · $online online"
     override fun notifTurnCompleteTitle(pc: String) = "[$pc] Completed"

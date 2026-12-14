@@ -48,6 +48,11 @@ import com.gravity.remote.data.model.ProjectTasksResponse
 import com.gravity.remote.data.model.ProjectTreeResponse
 import com.gravity.remote.data.model.ProjectsResponse
 import com.gravity.remote.data.model.ProvidersListResponse
+import com.gravity.remote.data.model.PushRegisterResponse
+import com.gravity.remote.data.model.PushSubscriptionRequest
+import com.gravity.remote.data.model.PushSubscriptionsListResponse
+import com.gravity.remote.data.model.PushTestResponse
+import com.gravity.remote.data.model.PushVapidKeyResponse
 import com.gravity.remote.data.model.RefreshProviderResponse
 import com.gravity.remote.data.model.RevokeDeviceResponse
 import com.gravity.remote.data.model.RunTaskRequest
@@ -56,7 +61,14 @@ import com.gravity.remote.data.model.SecurityStatusResponse
 import com.gravity.remote.data.model.SessionHistoryResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.SessionsResponse
+import com.gravity.remote.data.model.TranscribeRequest
+import com.gravity.remote.data.model.TranscribeResponse
 import com.gravity.remote.data.model.UsageResponse
+import com.gravity.remote.data.model.WorktreeCarryResponse
+import com.gravity.remote.data.model.WorktreeDeleteResponse
+import com.gravity.remote.data.model.WorktreeFactsResponse
+import com.gravity.remote.data.model.WorktreeMergeRequest
+import com.gravity.remote.data.model.WorktreeMergeResponse
 import com.gravity.remote.data.model.WsTicketResponse
 import com.gravity.remote.tunnel.LocalProxySecretInterceptor
 import kotlinx.coroutines.Dispatchers
@@ -215,6 +227,41 @@ class GravityApiClient(
             json.decodeFromString<RevokeDeviceResponse>(it)
         }
     }
+
+    suspend fun getPushVapidPublicKey(baseUrl: String, token: String): PushVapidKeyResponse =
+        executeJson(baseUrl, "/api/push/vapid-public-key", "GET", token) {
+            json.decodeFromString<PushVapidKeyResponse>(it)
+        }
+
+    suspend fun listPushSubscriptions(baseUrl: String, token: String): PushSubscriptionsListResponse =
+        executeJson(baseUrl, "/api/push/subscriptions", "GET", token) {
+            json.decodeFromString<PushSubscriptionsListResponse>(it)
+        }
+
+    suspend fun registerPushSubscription(
+        baseUrl: String,
+        token: String,
+        request: PushSubscriptionRequest,
+    ): PushRegisterResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/push/subscriptions",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(request),
+        ) { json.decodeFromString<PushRegisterResponse>(it) }
+
+    suspend fun deletePushSubscription(baseUrl: String, token: String, subId: String): Boolean {
+        val enc = encSeg(subId)
+        return executeJson(baseUrl, "/api/push/subscriptions/$enc", "DELETE", token) { raw ->
+            raw.contains("\"deleted\":true") || raw.contains("\"deleted\": true")
+        }
+    }
+
+    suspend fun sendTestPush(baseUrl: String, token: String): PushTestResponse =
+        executeJson(baseUrl, "/api/push/test", "POST", token, "{}") {
+            json.decodeFromString<PushTestResponse>(it)
+        }
 
     suspend fun getProjects(baseUrl: String, token: String): ProjectsResponse =
         executeJson(baseUrl, "/api/projects", "GET", token) {
@@ -506,6 +553,8 @@ class GravityApiClient(
         mode: String? = null,
         provider: String? = null,
         reasoningEffort: String? = null,
+        useWorktree: Boolean = false,
+        carryChanges: Boolean = false,
     ): CreateSessionResponse =
         executeJson(
             baseUrl = baseUrl,
@@ -513,9 +562,116 @@ class GravityApiClient(
             method = "POST",
             token = token,
             bodyJson = json.encodeToString(
-                CreateSessionRequest(projectId, model, mode, provider, reasoningEffort)
+                CreateSessionRequest(
+                    project_id = projectId,
+                    model = model,
+                    mode = mode,
+                    provider = provider,
+                    reasoning_effort = reasoningEffort,
+                    use_worktree = useWorktree,
+                    carry_changes = carryChanges,
+                )
             ),
         ) { json.decodeFromString<CreateSessionResponse>(it) }
+
+    suspend fun getSessionDiff(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        file: String? = null,
+    ): ProjectDiffResponse {
+        val enc = encSeg(sessionId)
+        val q = if (!file.isNullOrBlank()) "?file=${encSeg(file)}" else ""
+        return executeJson(baseUrl, "/api/sessions/$enc/diff$q", "GET", token) {
+            json.decodeFromString<ProjectDiffResponse>(it)
+        }
+    }
+
+    suspend fun getWorktreeFacts(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): WorktreeFactsResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/worktree/facts", "GET", token) {
+            json.decodeFromString<WorktreeFactsResponse>(it)
+        }
+    }
+
+    suspend fun carrySessionToWorktree(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): WorktreeCarryResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/worktree/carry", "POST", token, "{}") {
+            json.decodeFromString<WorktreeCarryResponse>(it)
+        }
+    }
+
+    suspend fun mergeWorktree(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        dryRun: Boolean = true,
+        confirm: Boolean = false,
+    ): WorktreeMergeResponse = withContext(Dispatchers.IO) {
+        val enc = encSeg(sessionId)
+        val bodyJson = json.encodeToString(WorktreeMergeRequest(dry_run = dryRun, confirm = confirm))
+        val req = Request.Builder()
+            .url("${cleanBase(baseUrl)}/api/sessions/$enc/worktree/merge")
+            .header("Authorization", "Bearer $token")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+        try {
+            baseClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 401) throw ApiException.Unauthorized(parseError(raw, 401))
+                if (resp.code == 429) throw ApiException.LockedOut(parseError(raw, 429))
+                if (resp.code == 409) {
+                    return@withContext runCatching {
+                        json.decodeFromString<WorktreeMergeResponse>(raw)
+                    }.getOrElse {
+                        throw ApiException.HttpFailure(409, parseError(raw, 409))
+                    }
+                }
+                if (!resp.isSuccessful) {
+                    throw ApiException.HttpFailure(resp.code, parseError(raw, resp.code))
+                }
+                json.decodeFromString<WorktreeMergeResponse>(raw)
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiException.NetworkFailure(e.message ?: "Không thể kết nối tới PC")
+        }
+    }
+
+    suspend fun deleteWorktree(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): WorktreeDeleteResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/worktree", "DELETE", token) {
+            json.decodeFromString<WorktreeDeleteResponse>(it)
+        }
+    }
+
+    suspend fun transcribeAudio(
+        baseUrl: String,
+        token: String,
+        audioBase64: String,
+        mimeType: String? = "audio/wav",
+        language: String? = "auto",
+    ): TranscribeResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/transcribe",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(TranscribeRequest(audioBase64, mimeType, language)),
+        ) { json.decodeFromString<TranscribeResponse>(it) }
 
     suspend fun patchSession(
         baseUrl: String,

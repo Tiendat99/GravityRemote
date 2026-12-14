@@ -4,13 +4,13 @@
 
 # Gravity Remote
 
-**Control and monitor your Windows AI coding sessions (Antigravity, Claude Code & OpenAI Codex) from Android over Direct LAN Wi-Fi, Standalone 4G/5G (Embedded Iroh E2EE), or Tailscale.**
+**Control and monitor your Windows AI coding sessions (Antigravity, Claude Code & OpenAI Codex) from Android or iOS/Web PWA over Direct LAN Wi-Fi, Standalone 4G/5G (Embedded Iroh E2EE), or Tailscale Serve HTTPS.**
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
 [![Release](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Tiendat99/GravityRemote?label=Release&color=0ea5e9)](https://github.com/Tiendat99/GravityRemote/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208.0%2B-38bdf8)](#direct-download)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208.0%2B%20%7C%20iOS%2FWeb%20PWA-38bdf8)](#direct-download)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **English** | [**Tiếng Việt**](./README.vi.md)
@@ -44,8 +44,10 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 - **Multi-CLI Single Agent (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Run all 3 AI CLIs concurrently through a single `GravityRemoteAgent.exe` with native Win32 Registry PATH auto-detection, Guided Install/Login 3-card dashboard, hot-plug refresh, zero-subprocess local history readers (SQLite `conversation_summaries.db` + JSONL), and cross-provider **Session Handoff** (`POST /api/sessions/{id}/handoff`).
 - **Focus Mode & Zero-Lag Gaming Mode**: Toggle **Focus Mode** from Mobile or System Tray to turn off the host display immediately (wakes natively on keyboard/mouse), keep the PC awake (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), boost AI prompt priority (`NORMAL_PRIORITY_CLASS`), and pause passive background scans. Includes automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`), Win32 native IP/MAC discovery, `ProcessJobObject` tree cleanup, and idle session reaping.
 - **Real-Time Auto-Sync & Streaming**: Event-driven Win32 FileSystem Watcher (`config.json`, 3 CLI history stores, `.git/HEAD`), versioned `/ws/events` delta sync (`sync_hello`), streaming ANSI project task terminal (`/ws/projects/{id}/tasks/stream` with `Ctrl+C` stop), Tray **Desktop Handoff**, and secure `/api/media` serving.
-- **Fallback Web UI**: Lightweight bilingual (`VI` / `EN`) Light/Dark browser interface (`assets/web_ui/`) with Markdown/table rendering, expandable project drawer filters, dynamic approval buttons, and `?pin=` quick pairing.
-- **Standalone 4G/5G Remote Tunnel & Security Hardening**: Built-in **Embedded Iroh** (`QUIC/TLS 1.3` Ed25519 mTLS) with zero port-forwarding, 120s OTPT + 6-char SAS QR pairing (`gravity://pair/v2`), Windows **DPAPI** key/token storage, **Server-Side Danger Clamp** (14 dangerous command categories + `.mcp.json` fail-closed approval), 30s 1-use `ws-ticket`, rotating `audit.jsonl`, Tray Kill-Switches (**Pause Remote** / **Revoke All**), and 100% DOM-safe Fallback Web UI with Strict CSP.
+- **Full Commercial-Grade PWA (iOS/iPad/Web) & Tailscale Serve HTTPS**: 1-tap `tailscale serve --bg https / http://127.0.0.1:8765` in PC Setup UI + strict loopback isolation; installable DOM-safe PWA (`assets/web_ui/`) with offline app-shell SW, Web Push (VAPID P-256), Multi-CLI Switcher/Handoff, Math/Mermaid SVG/Lightbox/`file:///` viewer, Diff + Git Checkout/Commit/Pull/Push, ANSI Task Terminal, Web Speech voice input, and **WebAuthn (Face ID / Touch ID)** lock.
+- **Zero-Payload Push & Local Whisper (`push_service.rs`, `transcribe.rs`)**: Built-in RFC 8291/8188 E2EE Web Push & UnifiedPush/`ntfy` wakeups (0 bytes of code/prompts/paths relayed), streak/quota dedup, DPAPI subscription storage bound to device `token_id`, and optional offline Whisper transcription (`POST /api/transcribe`, `<= 5 MiB`).
+- **Git Worktree Isolation Pro (`git_service.rs`, `session_manager/`, `server/worktree.rs`)**: Run parallel AI agents in isolated worktrees under `%LOCALAPPDATA%\GravityRemote\worktrees` (`>= 500 MiB` free space check, `.worktreeinclude` seeding, UUID-stash `carryChanges` with automatic `giveBack` rollback, `git merge-tree` mandatory dry-run, ownership handover across borrowed sessions, and automatic pruning).
+- **Standalone 4G/5G Remote Tunnel & Security Hardening**: Built-in **Embedded Iroh** (`QUIC/TLS 1.3` Ed25519 mTLS) with zero port-forwarding, 120s OTPT + 6-char SAS QR pairing (`gravity://pair/v2`), Windows **DPAPI** key/token storage, **Server-Side Danger Clamp** (14 dangerous command categories + `.mcp.json` fail-closed approval), 30s 1-use `ws-ticket`, rotating `audit.jsonl`, Tray Kill-Switches (**Pause Remote** / **Revoke All**), and Strict CSP.
 - **Remote & Local Safe Auto-Upgrade**: Trigger PC Host updates directly from Android (**PC Fleet → Update Host**) or locally via `Gravity Remote Setup.exe` — downloads HTTPS GitHub Releases, verifies **SHA-256 + Ed25519 signatures**, stops running listeners, preserves config & DPAPI tokens, swaps binaries headless, and automatically restarts the agent.
 
 </td>
@@ -56,7 +58,8 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 - **Host Focus Mode & Remote Host Updater**: Toggle PC **Focus Mode** (turn off host monitor & keep PC awake for prompts), trigger 1-tap **Display Off**, and remotely check/apply **GitHub Releases Host Updates** with live progress & active-session safety confirmation directly from `PcFleetScreen` and `WorkspaceScreen`.
 - **Smart Unified Drawer & Multi-PC Fleet**: Manage multiple PCs, CRUD projects via `ProjectManagerSheet` (merged 3-CLI Desktop import, `git init`), and navigate via `HistoryDrawer` with Sub-Account switching, *"All CLIs"* filter, animated **Project Expand/Collapse**, and 3 filter modes (**By Project**, **Running Only**, **Recent**).
 - **Rich Chat Engine (AST + LaTeX + Mermaid) & Turn Controls**: CommonMark/GFM AST parser (`org.jetbrains:markdown`) with Incremental Block Cache & Streaming Closure Buffer, 2-pass column-synced GFM tables (horizontal scroll + fullscreen rendered table + CSV/MD copy), multi-level nested lists, Native Compose **LaTeX math**, Native **Mermaid diagram cards**, collapsible HTML `<details>`, GitHub callouts, clickable `file:///` Code Viewer, Coil 3 cached images + Lightbox Pro, full-res EXIF Camera & multi-photo picker, Long-Press Action Sheet + Select Text, `1/N` In-Chat Search, Queue/Steer prompts, interactive choice & retry-safe dynamic approval cards, Quick Reply chips, and Export `.md`.
-- **Git, Task Terminal, Security & Ecosystem**: Colorized Git diffs + **Stage / Commit (AI suggestion) / Pull / Push / Switch Branch**, streaming ANSI Task Terminal + `Ctrl+C`, fail-closed Android Keystore (`AES-256-GCM`) token vault, **Step-Up Biometric / Device Lock** for sensitive approvals & `auto` mode, and **Android Home Screen Widget**.
+- **Zero-Payload Push, Adaptive Battery & Inline Voice**: UnifiedPush/`ntfy` Zero-Payload notifications + **"Needs You"** drawer/notification priority hoisting + automatic 5-minute screen-off idle WebSocket sleep (`PUSH_SLEEP`), plus inline **Android `SpeechRecognizer`** with live RMS waveform bars streaming bilingual VI-EN prompts directly into `composerDraftByScope`.
+- **Git Worktree Pro, Task Terminal, Security & Ecosystem**: Create/carry/diff/2-step dry-run merge/delete isolated **Git Worktrees** directly from `SessionControlSheet`/`WorkspaceScreen`/`DiffScreen`, colorized Git diffs + **Stage / Commit (AI suggestion) / Pull / Push / Switch Branch**, streaming ANSI Task Terminal + `Ctrl+C`, fail-closed Android Keystore (`AES-256-GCM`) token vault, **Step-Up Biometric / Device Lock** for sensitive approvals & `auto` mode, and **Android Home Screen Widget**.
 
 </td>
 </tr>
@@ -104,8 +107,10 @@ flowchart LR
 2. **On Android**:
    - Download and install [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (enable *Install unknown apps* if prompted).
    - Open **Gravity Remote** — it will automatically scan your Wi-Fi LAN / mDNS for your PC, or tap **Scan QR** to pair instantly.
-3. **Remote Access via Tailscale (Optional)**:
-   - Install Tailscale on both your PC and Android phone, then add your PC's Tailscale IP/hostname in the app for seamless access outside your home/office Wi-Fi.
+3. **On iPhone / iPad / Web PWA (Optional)**:
+   - In PC Setup (`Gravity Remote Setup.exe`), click **Enable Tailscale Serve HTTPS** (or access directly on LAN) and open `https://<pc>.<tailnet>.ts.net` in Safari/Chrome → **Add to Home Screen** for native-like PWA, Web Push notifications, and Face ID / Touch ID lock.
+4. **Remote Access Outside Wi-Fi**:
+   - Use built-in **Embedded Iroh 4G/5G** (Android), or **Tailscale Serve HTTPS** (iOS PWA / Web Browser), with zero router port-forwarding required.
 
 ---
 

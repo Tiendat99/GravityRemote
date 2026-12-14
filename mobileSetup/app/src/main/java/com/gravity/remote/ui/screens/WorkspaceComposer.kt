@@ -1,13 +1,18 @@
 package com.gravity.remote.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -15,9 +20,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -94,15 +101,18 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -161,6 +171,7 @@ import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.RemoteAuthImage
 import com.gravity.remote.ui.components.ResourceCardView
 import com.gravity.remote.ui.components.SessionControlSheet
+import com.gravity.remote.ui.components.VoiceDraftMerger
 import com.gravity.remote.ui.components.extractQuickReplySuggestions
 import com.gravity.remote.ui.components.formatTurnStats
 import com.gravity.remote.ui.components.parseFileLinkUri
@@ -210,6 +221,29 @@ internal fun WorkspaceComposer(
     var pendingCameraUri by remember(draftScopeKey) { mutableStateOf<Uri?>(null) }
     var isEncodingImage by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceLocaleTag by remember(strings.isVietnamese) {
+        mutableStateOf(VoiceDraftMerger.defaultLocaleTag(strings.isVietnamese))
+    }
+    var voiceRmsDb by remember { mutableFloatStateOf(0f) }
+    var voiceWavePhase by remember { mutableIntStateOf(0) }
+    var voiceBaseDraft by remember { mutableStateOf("") }
+    val latestPromptText by rememberUpdatedState(promptText)
+    val latestBaseDraft by rememberUpdatedState(voiceBaseDraft)
+    val speechRecognizer = remember {
+        if (runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
+            runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        } else null
+    }
+    DisposableEffect(speechRecognizer) {
+        onDispose {
+            runCatching {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            }
+        }
+    }
 
     LaunchedEffect(promptText, draftScopeKey) {
         if (draftScopeKey.isNotBlank()) {
@@ -269,20 +303,104 @@ internal fun WorkspaceComposer(
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                promptText = if (promptText.isBlank()) spoken else "$promptText $spoken"
+                promptText = VoiceDraftMerger.commitFinal(promptText, spoken)
             }
+        }
+    }
+
+    val launchInlineRecognizer: () -> Unit = {
+        val sr = speechRecognizer
+        if (sr != null) {
+            voiceBaseDraft = latestPromptText
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isVoiceListening = true
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    voiceRmsDb = rmsdB
+                    voiceWavePhase += 1
+                }
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onError(error: Int) {
+                    isVoiceListening = false
+                    voiceRmsDb = 0f
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH &&
+                        error != SpeechRecognizer.ERROR_CLIENT &&
+                        error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    ) {
+                        onToast(if (strings.isVietnamese) "Nhận diện giọng nói tạm dừng (mã $error)" else "Speech recognition stopped ($error)")
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (spoken.isNotBlank()) {
+                        val merged = VoiceDraftMerger.commitFinal(latestBaseDraft, spoken)
+                        promptText = merged
+                        voiceBaseDraft = merged
+                    }
+                    isVoiceListening = false
+                    voiceRmsDb = 0f
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (partial.isNotBlank()) {
+                        promptText = VoiceDraftMerger.mergePartial(latestBaseDraft, partial)
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLocaleTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            }
+            runCatching {
+                isVoiceListening = true
+                sr.startListening(intent)
+            }.onFailure {
+                isVoiceListening = false
+                onToast(strings.voiceNotSupported)
+            }
+        } else {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLocaleTag)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, strings.voicePromptTitle)
+            }
+            runCatching { voiceLauncher.launch(intent) }
+                .onFailure { onToast(strings.voiceNotSupported) }
+        }
+    }
+
+    val recordAudioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchInlineRecognizer()
+        } else {
+            onToast(if (strings.isVietnamese) "Cần quyền Micro để nhập giọng nói trực tiếp" else "Microphone permission is required for inline voice")
+        }
+    }
+
+    val startOrStopVoiceInput: () -> Unit = {
+        if (isVoiceListening) {
+            runCatching { speechRecognizer?.stopListening() }
+            isVoiceListening = false
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            launchInlineRecognizer()
+        } else {
+            recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
     LaunchedEffect(pendingVoiceLaunchNonce) {
         if (pendingVoiceLaunchNonce != null) {
             onConsumeVoiceLaunch()
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, strings.voicePromptTitle)
-            }
-            runCatching { voiceLauncher.launch(intent) }
-                .onFailure { onToast(strings.voiceNotSupported) }
+            startOrStopVoiceInput()
         }
     }
 
@@ -428,6 +546,67 @@ internal fun WorkspaceComposer(
                 }
             }
 
+            if (isVoiceListening) {
+                val waveBars = remember(voiceRmsDb, voiceWavePhase) {
+                    VoiceDraftMerger.normalizeRmsToBars(voiceRmsDb, barCount = 12, phase = voiceWavePhase)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.panelElevated)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.danger),
+                    )
+                    Text(
+                        text = if (strings.isVietnamese) "Đang nghe..." else "Listening...",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.danger,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                    ) {
+                        waveBars.forEach { barFrac ->
+                            val animFrac by animateFloatAsState(
+                                targetValue = barFrac,
+                                animationSpec = tween(durationMillis = 90),
+                                label = "voiceBar",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height((4f + 16f * animFrac).dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(palette.accent),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (voiceLocaleTag.startsWith("vi", true)) "VI" else "EN",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onAccentContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentContainer)
+                            .clickable { voiceLocaleTag = VoiceDraftMerger.toggleLocaleTag(voiceLocaleTag) }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -511,19 +690,20 @@ internal fun WorkspaceComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (promptText.isBlank() && attachedImages.isEmpty() && !isRunning) {
+                    if (!isRunning) {
                         IconButton(
-                            onClick = {
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, strings.voicePromptTitle)
-                                }
-                                runCatching { voiceLauncher.launch(intent) }
-                                    .onFailure { onToast(strings.voiceNotSupported) }
-                            },
-                            modifier = Modifier.size(36.dp),
+                            onClick = startOrStopVoiceInput,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (isVoiceListening) palette.dangerContainer else Color.Transparent),
                         ) {
-                            Icon(Icons.Outlined.Mic, contentDescription = strings.voiceInputCd, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                            Icon(
+                                if (isVoiceListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                contentDescription = strings.voiceInputCd,
+                                tint = if (isVoiceListening) palette.onDangerContainer else palette.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
 

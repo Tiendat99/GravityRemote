@@ -31,11 +31,17 @@ import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.ProjectFileResponse
 import com.gravity.remote.data.model.ProjectTaskDto
 import com.gravity.remote.data.model.PromptImageAttachment
+import com.gravity.remote.data.model.PushSubscriptionRequest
+import com.gravity.remote.data.model.PushTestResponse
 import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
+import com.gravity.remote.data.model.WorktreeCarryResponse
+import com.gravity.remote.data.model.WorktreeDeleteResponse
+import com.gravity.remote.data.model.WorktreeFactsResponse
+import com.gravity.remote.data.model.WorktreeMergeResponse
 import com.gravity.remote.data.model.WorkspaceSessionState
 import com.gravity.remote.data.model.WsEvent
 import com.gravity.remote.data.model.WsProtocol
@@ -50,6 +56,8 @@ import com.gravity.remote.discovery.TransportFailoverPolicy
 import com.gravity.remote.discovery.WolSender
 import com.gravity.remote.service.AgentMonitorService
 import com.gravity.remote.service.ApprovalNotifier
+import com.gravity.remote.service.PushWakeupManager
+import com.gravity.remote.service.ZeroPayloadEnvelope
 import com.gravity.remote.tunnel.NativeTunnelBridge
 import com.gravity.remote.tunnel.TunnelBridgeBackend
 import com.gravity.remote.ui.components.PcIdentityCatalog
@@ -69,6 +77,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -173,6 +182,20 @@ class MultiPcCoordinator(
 
     private val _pendingVoiceLaunchNonce = MutableStateFlow<String?>(null)
     val pendingVoiceLaunchNonce: StateFlow<String?> = _pendingVoiceLaunchNonce.asStateFlow()
+
+    private val _powerSaveSleeping = MutableStateFlow(false)
+    val powerSaveSleeping: StateFlow<Boolean> = _powerSaveSleeping.asStateFlow()
+
+    private val _useWorktreeForNewSession = MutableStateFlow(false)
+    val useWorktreeForNewSession: StateFlow<Boolean> = _useWorktreeForNewSession.asStateFlow()
+
+    private val _carryChangesForNewSession = MutableStateFlow(false)
+    val carryChangesForNewSession: StateFlow<Boolean> = _carryChangesForNewSession.asStateFlow()
+
+    fun setNewSessionWorktreeOptions(useWorktree: Boolean, carryChanges: Boolean) {
+        _useWorktreeForNewSession.value = useWorktree || carryChanges
+        _carryChangesForNewSession.value = carryChanges
+    }
 
     fun requestVoiceLaunch(nonce: String = UUID.randomUUID().toString()) {
         _pendingVoiceLaunchNonce.value = nonce
@@ -699,6 +722,7 @@ class MultiPcCoordinator(
 
     /** Called on Activity.onResume to catch up immediately after Android Doze / backgrounding (EC-16). */
     fun onAppForegrounded() {
+        _powerSaveSleeping.value = false
         scope.launch {
             tunnelBridge.notifyNetworkChanged()
             val pcs = _pcStates.value
@@ -861,10 +885,12 @@ class MultiPcCoordinator(
                     } else null
                     val updatedAllowLan = secStatus?.allow_lan ?: p.allowLan
                     val updatedRelay = secStatus?.custom_relay_url ?: p.customRelayUrl
+                    val updatedFp = healthResp.pc_fingerprint?.takeIf { it.isNotBlank() } ?: p.pcFingerprint
                     val updatedProf = if (
                         (mac != null && mac != p.macAddress) ||
                         updatedAllowLan != p.allowLan ||
-                        updatedRelay != p.customRelayUrl
+                        updatedRelay != p.customRelayUrl ||
+                        updatedFp != p.pcFingerprint
                     ) {
                         p.copy(
                             macAddress = mac,
@@ -872,6 +898,7 @@ class MultiPcCoordinator(
                             lastSeenAtMs = System.currentTimeMillis(),
                             allowLan = updatedAllowLan,
                             customRelayUrl = updatedRelay,
+                            pcFingerprint = updatedFp,
                         ).also { prefs.upsertProfile(it) }
                     } else {
                         p
@@ -1177,6 +1204,7 @@ class MultiPcCoordinator(
                 preferredMode = existing?.preferredMode ?: _settings.value.defaultMode,
                 macAddress = health.mac_addresses.firstOrNull() ?: existing?.macAddress,
                 iconKey = chosenIconKey,
+                pcFingerprint = health.pc_fingerprint?.takeIf { it.isNotBlank() } ?: existing?.pcFingerprint,
             )
             prefs.upsertProfile(profile)
             prefs.setActivePcId(profile.id)
@@ -2111,6 +2139,109 @@ class MultiPcCoordinator(
             .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
     }
 
+    suspend fun fetchSessionDiff(pcId: String, sessionId: String, file: String? = null): Result<ProjectDiffResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getSessionDiff(base, profile.accessToken, sessionId, file) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun fetchWorktreeFacts(pcId: String, sessionId: String): Result<WorktreeFactsResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getWorktreeFacts(base, profile.accessToken, sessionId) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun mergeWorktree(
+        pcId: String,
+        sessionId: String,
+        dryRun: Boolean = true,
+        confirm: Boolean = false,
+    ): Result<WorktreeMergeResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.mergeWorktree(base, profile.accessToken, sessionId, dryRun, confirm)
+        }.onSuccess { res ->
+            if (res.merged) {
+                refreshPcWorkspace(pcId, autoConnectSessions = false)
+            }
+        }.onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun deleteWorktree(pcId: String, sessionId: String): Result<WorktreeDeleteResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.deleteWorktree(base, profile.accessToken, sessionId)
+        }.onSuccess { res ->
+            val key = SessionKey(pcId, sessionId)
+            if (res.removed || res.handed_over_to != null) {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(worktreePath = null, worktreeBranch = null, worktreeOwnerSessionId = null))
+                }
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(sessions = cur.sessions.map { s ->
+                        if (s.id == sessionId) s.copy(worktree_path = null, worktree_branch = null, worktree_owner_session_id = null)
+                        else s
+                    }))
+                }
+            }
+        }.onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun carryActiveSessionToWorktree(): Result<WorktreeCarryResponse> {
+        val key = _activeSessionKey.value
+            ?: return Result.failure(IllegalStateException(strings().errCreateSession("no active session")))
+        val profile = _pcStates.value[key.pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errPcNotFound))
+        val base = resolveReachableBaseUrl(profile)
+        val busyKey = "carry_wt:${key.sessionId}"
+        setBusyAction(busyKey, true)
+        return try {
+            runCatching {
+                apiClient.carrySessionToWorktree(base, profile.accessToken, key.sessionId)
+            }.onSuccess { created ->
+                val pcState = _pcStates.value[key.pcId]
+                val projName = pcState?.projects?.firstOrNull { it.id == created.project_id }?.name ?: created.project_id
+                val summary = SessionSummaryDto(
+                    id = created.session_id,
+                    project_id = created.project_id,
+                    project_name = projName,
+                    model = created.model,
+                    mode = created.mode,
+                    status = created.status.ifBlank { "idle" },
+                    title = created.title.ifBlank { strings().defaultConvTitle },
+                    cwd = created.cwd,
+                    provider = created.provider,
+                    worktree_path = created.worktree_path,
+                    worktree_branch = created.worktree_branch,
+                    worktree_owner_session_id = created.worktree_owner_session_id,
+                )
+                val newKey = SessionKey(key.pcId, created.session_id)
+                _pcStates.update { map ->
+                    val cur = map[key.pcId] ?: return@update map
+                    map + (key.pcId to cur.copy(sessions = listOf(summary) + cur.sessions.filterNot { it.id == summary.id }))
+                }
+                _activeSessionKey.value = newKey
+                _activeConversationId.value = created.session_id
+                lastSessionByScope["${key.pcId}:${created.project_id}"] = newKey
+                ensureSessionSocketConnected(key.pcId, summary)
+            }.onFailure {
+                if (it is ApiException.Unauthorized) markTokenExpired(key.pcId, it.message)
+            }
+        } finally {
+            setBusyAction(busyKey, false)
+        }
+    }
+
     suspend fun gitStage(pcId: String, projectId: String, paths: List<String> = emptyList()): Result<String> {
         val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
@@ -2269,6 +2400,8 @@ class MultiPcCoordinator(
         mode: String?,
         provider: String? = _activeProviderId.value,
         reasoningEffort: String? = null,
+        useWorktree: Boolean = false,
+        carryChanges: Boolean = false,
     ): Result<SessionKey> {
         val pcState = _pcStates.value[pcId]
             ?: return Result.failure(IllegalStateException(strings().errPcNotFound))
@@ -2284,6 +2417,8 @@ class MultiPcCoordinator(
                 mode = mode,
                 provider = chosenProvider,
                 reasoningEffort = reasoningEffort,
+                useWorktree = useWorktree,
+                carryChanges = carryChanges,
             )
             val projName = pcState.projects.firstOrNull { it.id == projectId }?.name ?: projectId
             val summary = SessionSummaryDto(
@@ -2294,8 +2429,12 @@ class MultiPcCoordinator(
                 mode = created.mode,
                 status = created.status.ifBlank { "idle" },
                 title = created.title.ifBlank { strings().defaultConvTitle },
+                cwd = created.cwd,
                 provider = created.provider,
                 reasoning_effort = created.reasoning_effort,
+                worktree_path = created.worktree_path,
+                worktree_branch = created.worktree_branch,
+                worktree_owner_session_id = created.worktree_owner_session_id,
             )
             prefs.upsertProfile(
                 profile.copy(
@@ -2380,11 +2519,19 @@ class MultiPcCoordinator(
             var key = _activeSessionKey.value?.takeIf { it.pcId == pcId }
             val currentSession = key?.let { _sessionStates.value[it] }
             if (key == null || currentSession == null || currentSession.projectId != projectId) {
-                val created = createSession(pcId, projectId, selectedModel, selectedMode.cliValue)
+                val created = createSession(
+                    pcId = pcId,
+                    projectId = projectId,
+                    model = selectedModel,
+                    mode = selectedMode.cliValue,
+                    useWorktree = _useWorktreeForNewSession.value,
+                    carryChanges = _carryChangesForNewSession.value,
+                )
                 if (created.isFailure) {
                     _toastMessage.value = strings().errCreateSession(created.exceptionOrNull()?.message ?: strings().genericError)
                     return@launch
                 }
+                _carryChangesForNewSession.value = false
                 key = created.getOrThrow()
             }
 
@@ -2718,6 +2865,9 @@ class MultiPcCoordinator(
                 pendingApproval = initialPending,
                 contextUsed = summary.context_used,
                 contextSize = summary.context_size,
+                worktreePath = summary.worktree_path,
+                worktreeBranch = summary.worktree_branch,
+                worktreeOwnerSessionId = summary.worktree_owner_session_id,
             ))
         }
         if (initialPending != null) {
@@ -3370,12 +3520,270 @@ class MultiPcCoordinator(
     private fun syncForegroundServiceState() {
         val enabled = _settings.value.backgroundServiceEnabled
         val hasOnlineWs = wsClients.isNotEmpty() || pcEventClients.isNotEmpty()
-        val shouldRun = enabled && hasOnlineWs
+        val shouldRun = enabled && (hasOnlineWs || _powerSaveSleeping.value)
         if (shouldRun) {
             monitorServiceRequested.set(true)
             AgentMonitorService.syncRunningState(appContext, true)
         } else if (monitorServiceRequested.getAndSet(false)) {
             AgentMonitorService.syncRunningState(appContext, false)
+        }
+    }
+
+    fun pauseBackgroundSocketsForPowerSave() {
+        val hasRunning = _sessionStates.value.values.any { it.isRunning } ||
+            _pcStates.value.values.any { it.runningSessionsCount > 0 }
+        if (hasRunning || _pendingApprovals.value.isNotEmpty()) return
+        _powerSaveSleeping.value = true
+        pcEventJobs.values.forEach { it.cancel() }
+        pcEventJobs.clear()
+        pcEventClients.values.forEach { it.close() }
+        pcEventClients.clear()
+        wsJobs.values.forEach { it.cancel() }
+        wsJobs.clear()
+        wsClients.values.forEach { it.close() }
+        wsClients.clear()
+        syncForegroundServiceState()
+    }
+
+    fun resumeBackgroundSocketsAfterPowerSave() {
+        if (_powerSaveSleeping.getAndUpdate { false }) {
+            onAppForegrounded()
+            syncForegroundServiceState()
+        }
+    }
+
+    suspend fun updatePushSettings(
+        enabled: Boolean,
+        endpoint: String,
+        authToken: String,
+        distributorPackage: String = _settings.value.pushDistributorPackage,
+        adaptiveBatteryEnabled: Boolean = _settings.value.adaptiveBatteryEnabled,
+    ) {
+        val cleanEndpoint = endpoint.trim()
+        val cleanToken = authToken.trim()
+        withContext(Dispatchers.IO) {
+            prefs.updateSettings {
+                it.copy(
+                    pushEnabled = enabled,
+                    pushEndpoint = cleanEndpoint,
+                    pushAuthToken = cleanToken,
+                    pushDistributorPackage = distributorPackage.trim(),
+                    adaptiveBatteryEnabled = adaptiveBatteryEnabled,
+                )
+            }
+        }
+        _settings.update {
+            it.copy(
+                pushEnabled = enabled,
+                pushEndpoint = cleanEndpoint,
+                pushAuthToken = cleanToken,
+                pushDistributorPackage = distributorPackage.trim(),
+                adaptiveBatteryEnabled = adaptiveBatteryEnabled,
+            )
+        }
+    }
+
+    suspend fun onUnifiedPushEndpointReceived(endpoint: String) {
+        val cur = _settings.value
+        updatePushSettings(
+            enabled = true,
+            endpoint = endpoint,
+            authToken = cur.pushAuthToken,
+            distributorPackage = cur.pushDistributorPackage,
+            adaptiveBatteryEnabled = cur.adaptiveBatteryEnabled,
+        )
+        syncPushSubscriptionToAllPcs()
+    }
+
+    suspend fun onUnifiedPushUnregistered() {
+        val cur = _settings.value
+        updatePushSettings(
+            enabled = false,
+            endpoint = "",
+            authToken = "",
+            distributorPackage = "",
+            adaptiveBatteryEnabled = cur.adaptiveBatteryEnabled,
+        )
+    }
+
+    suspend fun syncPushSubscriptionToPc(pcId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val st = _settings.value
+        if (!st.pushEnabled || !PushWakeupManager.isValidPushEndpoint(st.pushEndpoint)) {
+            return@withContext Result.failure(IllegalArgumentException(strings().errInvalidUrl))
+        }
+        val pc = _pcStates.value[pcId]?.profile
+            ?: prefs.getProfilesOnce().firstOrNull { it.id == pcId }
+            ?: return@withContext Result.failure(IllegalStateException(strings().errPcNotFound))
+        if (!pc.hasValidToken) {
+            return@withContext Result.failure(IllegalStateException(strings().errTokenExpired))
+        }
+        val base = resolveReachableBaseUrl(pc).ifBlank { pc.activeBaseUrl }
+        if (base.isBlank()) {
+            return@withContext Result.failure(IllegalStateException(strings().errCannotConnectPc))
+        }
+        runCatching {
+            val resp = apiClient.registerPushSubscription(
+                baseUrl = base,
+                token = pc.accessToken,
+                request = PushSubscriptionRequest(
+                    channel = "unified_push",
+                    endpoint = st.pushEndpoint,
+                    auth_token = st.pushAuthToken.takeIf { it.isNotBlank() },
+                    device_name = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                ),
+            )
+            if (resp.pc_fingerprint.isNotBlank() && resp.pc_fingerprint != pc.pcFingerprint) {
+                val updated = pc.copy(pcFingerprint = resp.pc_fingerprint)
+                prefs.upsertProfile(updated)
+                _pcStates.update { map ->
+                    val cur = map[pcId] ?: return@update map
+                    map + (pcId to cur.copy(profile = updated))
+                }
+            }
+        }
+    }
+
+    suspend fun syncPushSubscriptionToAllPcs(): Int {
+        val profiles = prefs.getProfilesOnce().filter { it.hasValidToken }
+        var okCount = 0
+        for (p in profiles) {
+            if (syncPushSubscriptionToPc(p.id).isSuccess) okCount++
+        }
+        return okCount
+    }
+
+    suspend fun sendTestPush(pcId: String): Result<PushTestResponse> = withContext(Dispatchers.IO) {
+        val pc = _pcStates.value[pcId]?.profile
+            ?: prefs.getProfilesOnce().firstOrNull { it.id == pcId }
+            ?: return@withContext Result.failure(IllegalStateException(strings().errPcNotFound))
+        val base = resolveReachableBaseUrl(pc).ifBlank { pc.activeBaseUrl }
+        if (base.isBlank() || !pc.hasValidToken) {
+            return@withContext Result.failure(IllegalStateException(strings().errCannotConnectPc))
+        }
+        runCatching { apiClient.sendTestPush(base, pc.accessToken) }
+    }
+
+    suspend fun handlePushWakeup(envelope: ZeroPayloadEnvelope) {
+        _powerSaveSleeping.value = false
+        tunnelBridge.notifyNetworkChanged()
+        val profiles = prefs.getProfilesOnce().filter { it.hasValidToken }
+        val targetProfile = profiles.firstOrNull { p ->
+            envelope.pc_fp.isNotBlank() && p.pcFingerprint.equals(envelope.pc_fp, ignoreCase = true)
+        } ?: profiles.singleOrNull()
+        if (targetProfile == null) return
+
+        if (resolveReachableBaseUrl(targetProfile).isBlank() || _pcStates.value[targetProfile.id]?.isOnline != true) {
+            probeSavedPcsFailover(_networkKind.value)
+        }
+        val base = resolveReachableBaseUrl(_pcStates.value[targetProfile.id]?.profile ?: targetProfile)
+            .ifBlank { targetProfile.activeBaseUrl }
+        val st = strings()
+        val sessions = if (base.isNotBlank()) {
+            runCatching { apiClient.getSessions(base, targetProfile.accessToken).sessions }.getOrNull()
+        } else null
+        val matchedSess = sessions?.firstOrNull {
+            envelope.session_id.isNotBlank() && it.id == envelope.session_id
+        } ?: sessions?.firstOrNull { it.pending_approval != null }
+
+        when (envelope.kind) {
+            "approval_required" -> {
+                val pendingObj = matchedSess?.pending_approval
+                val parsed = pendingObj?.let { WsProtocol.parseObject(it) as? WsEvent.ApprovalRequired }
+                if (matchedSess != null && parsed != null) {
+                    ApprovalNotifier.showApprovalNotification(
+                        context = appContext,
+                        alert = CrossPcAlert(
+                            pcId = targetProfile.id,
+                            pcName = targetProfile.displayName,
+                            sessionId = matchedSess.id,
+                            projectName = matchedSess.project_name.ifBlank { matchedSess.project_id },
+                            approval = parsed,
+                        ),
+                        withSound = _settings.value.soundOnApproval,
+                        withVibration = _settings.value.vibrateOnApproval,
+                        strings = st,
+                        providerId = envelope.provider,
+                    )
+                } else {
+                    ApprovalNotifier.notifyPushAttention(
+                        context = appContext,
+                        pcName = targetProfile.displayName,
+                        title = st.approvalDefaultTitle,
+                        body = if (st.isVietnamese) "Phiên đang chờ xác nhận trên PC." else "A session needs your approval on PC.",
+                        pcId = targetProfile.id,
+                        sessionId = envelope.session_id,
+                        providerId = envelope.provider,
+                        highPriority = true,
+                        vibrate = _settings.value.vibrateOnApproval,
+                        strings = st,
+                    )
+                }
+            }
+            "turn_complete" -> {
+                ApprovalNotifier.notifyTurnComplete(
+                    context = appContext,
+                    pcName = targetProfile.displayName,
+                    projectName = matchedSess?.project_name?.ifBlank { matchedSess.project_id } ?: "Workspace",
+                    vibrate = _settings.value.vibrateOnComplete,
+                    strings = st,
+                    pcId = targetProfile.id,
+                    sessionId = matchedSess?.id ?: envelope.session_id,
+                    conversationId = matchedSess?.id ?: envelope.session_id,
+                    projectId = matchedSess?.project_id.orEmpty(),
+                    title = matchedSess?.title.orEmpty(),
+                    providerId = matchedSess?.provider ?: envelope.provider,
+                )
+            }
+            "session_error" -> {
+                ApprovalNotifier.notifyPushAttention(
+                    context = appContext,
+                    pcName = targetProfile.displayName,
+                    title = if (st.isVietnamese) "Phiên gặp lỗi" else "Session error",
+                    body = matchedSess?.title?.takeIf { it.isNotBlank() }
+                        ?: if (st.isVietnamese) "Mở ứng dụng để kiểm tra chi tiết." else "Open app to inspect details.",
+                    pcId = targetProfile.id,
+                    sessionId = envelope.session_id,
+                    providerId = envelope.provider,
+                    highPriority = true,
+                    vibrate = _settings.value.vibrateOnApproval,
+                    strings = st,
+                )
+            }
+            "quota_near_limit" -> {
+                ApprovalNotifier.notifyPushAttention(
+                    context = appContext,
+                    pcName = targetProfile.displayName,
+                    title = if (st.isVietnamese) "Hạn mức CLI sắp chạm ngưỡng" else "CLI quota near limit",
+                    body = if (st.isVietnamese) "Mở mục Hạn mức để kiểm tra và tạm dừng phiên nếu cần." else "Open Quota to review active sessions.",
+                    pcId = targetProfile.id,
+                    providerId = envelope.provider,
+                    strings = st,
+                )
+            }
+            "schedule_attention" -> {
+                ApprovalNotifier.notifyPushAttention(
+                    context = appContext,
+                    pcName = targetProfile.displayName,
+                    title = if (st.isVietnamese) "Tác vụ định kỳ cần chú ý" else "Scheduled task needs attention",
+                    body = if (st.isVietnamese) "Mở ứng dụng để xem kết quả chạy lịch." else "Open app to review scheduled run.",
+                    pcId = targetProfile.id,
+                    sessionId = envelope.session_id,
+                    providerId = envelope.provider,
+                    highPriority = true,
+                    strings = st,
+                )
+            }
+            "test_wakeup" -> {
+                ApprovalNotifier.notifyPushAttention(
+                    context = appContext,
+                    pcName = targetProfile.displayName,
+                    title = if (st.isVietnamese) "Push Zero-Payload hoạt động" else "Zero-Payload Push OK",
+                    body = if (st.isVietnamese) "Đã đánh thức thiết bị thành công (0 byte mã nguồn)." else "Device wakeup verified (0 bytes of source code).",
+                    pcId = targetProfile.id,
+                    providerId = envelope.provider,
+                    strings = st,
+                )
+            }
         }
     }
 

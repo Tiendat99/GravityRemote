@@ -92,12 +92,17 @@ fun DiffScreen(
     val context = LocalContext.current
     val activePcId by coordinator.activePcId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
+    val activeSessionKey by coordinator.activeSessionKey.collectAsState()
+    val sessionStates by coordinator.sessionStates.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
     val settings by coordinator.settings.collectAsState()
     val projectFilesMap by coordinator.projectFiles.collectAsState()
 
     val pcState = activePcId?.let { pcStates[it] }
     val project = pcState?.projects?.firstOrNull { it.id == activeProjectId } ?: pcState?.projects?.firstOrNull()
+    val activeWorktreeSession = activeSessionKey?.let { sessionStates[it] }
+        ?.takeIf { it.projectId == project?.id && !it.worktreeBranch.isNullOrBlank() }
+    var useWorktreeDiff by remember(activeWorktreeSession?.key) { mutableStateOf(activeWorktreeSession != null) }
 
     var subTab by remember { mutableIntStateOf(0) }
     var diffResp by remember { mutableStateOf<ProjectDiffResponse?>(null) }
@@ -126,17 +131,22 @@ fun DiffScreen(
     fun reloadDiff(file: String? = selectedDiffFile) {
         val pid = activePcId ?: return
         val projId = project?.id ?: return
+        val wtSid = if (useWorktreeDiff) activeWorktreeSession?.key?.sessionId else null
         loading = true
         errorMsg = null
         scope.launch {
-            val res = coordinator.fetchDiff(pid, projId, file)
+            val res = if (wtSid != null) {
+                coordinator.fetchSessionDiff(pid, wtSid, file)
+            } else {
+                coordinator.fetchDiff(pid, projId, file)
+            }
             loading = false
             res.onSuccess { diffResp = it }
                 .onFailure { errorMsg = it.message }
         }
     }
 
-    LaunchedEffect(activePcId, project?.id) {
+    LaunchedEffect(activePcId, project?.id, useWorktreeDiff, activeWorktreeSession?.key?.sessionId) {
         if (activePcId != null && project != null) {
             selectedDiffFile = null
             reloadDiff(null)
@@ -229,6 +239,15 @@ fun DiffScreen(
             }
             SubTabPill(strings.tabFiles(filesList.size), selected = subTab == 1) {
                 subTab = 1
+            }
+            if (activeWorktreeSession != null) {
+                SubTabPill(
+                    label = if (useWorktreeDiff) "⎇ Worktree" else (if (strings.isVietnamese) "Repo chính" else "Main"),
+                    selected = useWorktreeDiff,
+                ) {
+                    useWorktreeDiff = !useWorktreeDiff
+                    subTab = 0
+                }
             }
             SubTabPill(if (strings.isVietnamese) "Tác vụ" else "Tasks", selected = subTab == 2) {
                 subTab = 2

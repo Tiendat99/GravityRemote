@@ -18,6 +18,8 @@ const DPAPI_ENVELOPE_MAGIC: &[u8; 6] = b"GRDP1\0";
 pub const ENTROPY_PC_IDENTITY: &[u8] = b"GravityRemote::PcIdentity::v1";
 /// Domain separation entropy for DPAPI-stored device tokens / allowlist.
 pub const ENTROPY_TOKEN_STORE: &[u8] = b"GravityRemote::TokenStore::v1";
+/// Domain separation entropy for DPAPI-stored Zero-Payload Push subscriptions.
+pub const ENTROPY_PUSH_STORE: &[u8] = b"GravityRemote::PushStore::v1";
 
 /// Protects `plaintext` with Windows DPAPI scoped to the current Windows user (`CurrentUser`).
 #[cfg(windows)]

@@ -547,6 +547,7 @@ private fun GravityMainShell(
                     onToggleDrawerScopeAllProviders = { all -> coordinator.setDrawerScopeAllProviders(all) },
                     themePreference = settings.themePreference,
                     dirtyFilesCount = if (activeProject?.dirty == true) 1 else 0,
+                    pendingApprovals = pendingAlerts,
                     drawerViewMode = workspaceState.drawerViewMode,
                     collapsedProjectIds = activePcId?.let { workspaceState.collapsedProjectIdsByPc[it] }.orEmpty(),
                     busyActions = busyActions,

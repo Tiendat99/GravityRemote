@@ -64,6 +64,15 @@ fun SessionControlSheet(
     hasActiveSession: Boolean = false,
     isHandingOff: Boolean = false,
     onHandoffToProvider: ((AiProvider) -> Unit)? = null,
+    useWorktreeForNew: Boolean = false,
+    carryChangesForNew: Boolean = false,
+    onToggleUseWorktree: ((Boolean) -> Unit)? = null,
+    onToggleCarryChanges: ((Boolean) -> Unit)? = null,
+    activeWorktreeBranch: String? = null,
+    isCarryingWorktree: Boolean = false,
+    onCarryActiveSessionToWorktree: (() -> Unit)? = null,
+    onOpenWorktreeMerge: (() -> Unit)? = null,
+    onOpenWorktreeDelete: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -311,6 +320,86 @@ fun SessionControlSheet(
                                         onDismiss()
                                     }
                                 },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onToggleUseWorktree != null || activeWorktreeBranch != null || (hasActiveSession && onCarryActiveSessionToWorktree != null)) {
+                SectionLabel("Git Worktree Isolation")
+                if (activeWorktreeBranch != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.panelElevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "⎇ $activeWorktreeBranch",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (onOpenWorktreeMerge != null) {
+                                ChoicePill(
+                                    label = if (strings.isVietnamese) "Merge (Dry-Run)" else "Merge (Dry-Run)",
+                                    selected = true,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenWorktreeMerge()
+                                    },
+                                )
+                            }
+                            if (onOpenWorktreeDelete != null) {
+                                ChoicePill(
+                                    label = if (strings.isVietnamese) "Xóa Worktree" else "Delete Worktree",
+                                    selected = false,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenWorktreeDelete()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (hasActiveSession && onCarryActiveSessionToWorktree != null) {
+                            ChoicePill(
+                                label = if (isCarryingWorktree) "..." else {
+                                    if (strings.isVietnamese) "⎇ Chuyển sang Worktree mới" else "⎇ Move to New Worktree"
+                                },
+                                selected = false,
+                                onClick = {
+                                    if (!isCarryingWorktree) {
+                                        onCarryActiveSessionToWorktree()
+                                        onDismiss()
+                                    }
+                                },
+                            )
+                        }
+                        if (onToggleUseWorktree != null) {
+                            ChoicePill(
+                                label = if (strings.isVietnamese) "Phiên mới dùng Worktree" else "Isolate New in Worktree",
+                                selected = useWorktreeForNew,
+                                onClick = { onToggleUseWorktree(!useWorktreeForNew) },
+                            )
+                        }
+                        if (onToggleCarryChanges != null) {
+                            ChoicePill(
+                                label = if (strings.isVietnamese) "Mang theo sửa dở (carry)" else "Carry Dirty Changes",
+                                selected = carryChangesForNew,
+                                onClick = { onToggleCarryChanges(!carryChangesForNew) },
                             )
                         }
                     }

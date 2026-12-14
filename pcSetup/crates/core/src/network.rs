@@ -1,11 +1,15 @@
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::time::Duration;
 
 use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 
-use crate::win::{run_hidden_powershell, run_privileged_powershell_script};
+use crate::win::{
+    read_fresh_windows_path_entries, run_hidden_cmd, run_hidden_powershell,
+    run_privileged_powershell_script,
+};
 
 pub const FIREWALL_RULE_PREFIX: &str = "AntigravityRemoteBridge-TCP-";
 
@@ -419,6 +423,146 @@ pub fn generate_pairing_qr_svg_with_ts(
     generate_qr_svg_raw(&payload)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct TailscaleServeStatus {
+    pub installed: bool,
+    pub exe_path: Option<String>,
+    pub dns_name: Option<String>,
+    pub https_url: Option<String>,
+    pub serve_active: bool,
+    pub error: Option<String>,
+}
+
+pub fn find_tailscale_executable() -> Option<String> {
+    let candidates = [
+        r"C:\Program Files\Tailscale\tailscale.exe",
+        r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+    ];
+    for c in candidates {
+        if Path::new(c).is_file() {
+            return Some(c.to_string());
+        }
+    }
+    for dir in read_fresh_windows_path_entries() {
+        let p = Path::new(&dir).join("tailscale.exe");
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub fn parse_tailscale_dns_name(status_json: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(status_json).ok()?;
+    let raw = val
+        .get("Self")
+        .and_then(|s| s.get("DNSName"))
+        .and_then(|v| v.as_str())?
+        .trim()
+        .trim_end_matches('.');
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
+
+pub fn parse_tailscale_serve_active(serve_json: &str, target_port: u16) -> bool {
+    let trimmed = serve_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" || trimmed == "null" {
+        return false;
+    }
+    let needle_ip = format!("127.0.0.1:{}", target_port);
+    let needle_host = format!("localhost:{}", target_port);
+    let needle_ip_bare = format!("://127.0.0.1:{}", target_port);
+    trimmed.contains(&needle_ip)
+        || trimmed.contains(&needle_host)
+        || trimmed.contains(&needle_ip_bare)
+}
+
+pub fn inspect_tailscale_serve_status(port: u16) -> TailscaleServeStatus {
+    let Some(exe) = find_tailscale_executable() else {
+        return TailscaleServeStatus::default();
+    };
+    let mut out = TailscaleServeStatus {
+        installed: true,
+        exe_path: Some(exe.clone()),
+        ..Default::default()
+    };
+    match run_hidden_cmd(&exe, &["status", "--json"], None, Duration::from_secs(4)) {
+        Ok(res) if res.success() => {
+            if let Some(dns) = parse_tailscale_dns_name(&res.stdout) {
+                out.https_url = Some(format!("https://{}", dns));
+                out.dns_name = Some(dns);
+            }
+        }
+        Ok(res) => {
+            let msg = res.stderr.trim();
+            if !msg.is_empty() {
+                out.error = Some(msg.to_string());
+            }
+        }
+        Err(e) => {
+            out.error = Some(e);
+        }
+    }
+    if let Ok(res) = run_hidden_cmd(
+        &exe,
+        &["serve", "status", "--json"],
+        None,
+        Duration::from_secs(4),
+    ) {
+        if res.success() {
+            out.serve_active = parse_tailscale_serve_active(&res.stdout, port);
+        }
+    }
+    out
+}
+
+pub fn enable_tailscale_serve_https(port: u16) -> Result<TailscaleServeStatus, String> {
+    let exe = find_tailscale_executable()
+        .ok_or_else(|| "Tailscale is not installed on this PC.".to_string())?;
+    let target = format!("http://127.0.0.1:{}", port);
+    let res = run_hidden_cmd(
+        &exe,
+        &["serve", "--bg", "https", "/", &target],
+        None,
+        Duration::from_secs(8),
+    )?;
+    if !res.success() {
+        let msg = res.stderr.trim();
+        let fallback = res.stdout.trim();
+        return Err(if !msg.is_empty() {
+            msg.to_string()
+        } else if !fallback.is_empty() {
+            fallback.to_string()
+        } else {
+            format!("tailscale serve failed (exit {})", res.code)
+        });
+    }
+    Ok(inspect_tailscale_serve_status(port))
+}
+
+pub fn disable_tailscale_serve_https(port: u16) -> Result<TailscaleServeStatus, String> {
+    let exe = find_tailscale_executable()
+        .ok_or_else(|| "Tailscale is not installed on this PC.".to_string())?;
+    let res = run_hidden_cmd(
+        &exe,
+        &["serve", "--https=443", "off"],
+        None,
+        Duration::from_secs(8),
+    )?;
+    if !res.success() {
+        let msg = res.stderr.trim();
+        return Err(if msg.is_empty() {
+            format!("tailscale serve off failed (exit {})", res.code)
+        } else {
+            msg.to_string()
+        });
+    }
+    Ok(inspect_tailscale_serve_status(port))
+}
+
 pub fn encode_uri_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() * 2);
     for b in raw.as_bytes() {
@@ -459,5 +603,20 @@ mod tests {
         for mac in &native.mac_addresses {
             assert_eq!(mac.len(), 17);
         }
+    }
+
+    #[test]
+    fn test_parse_tailscale_dns_name_and_serve_status_json() {
+        let status_json = r#"{"Self":{"DNSName":"workstation-pc.tail1234.ts.net."}}"#;
+        assert_eq!(
+            parse_tailscale_dns_name(status_json).as_deref(),
+            Some("workstation-pc.tail1234.ts.net")
+        );
+        assert_eq!(parse_tailscale_dns_name(r#"{"Self":{"DNSName":""}}"#), None);
+
+        let serve_on = r#"{"Web":{"workstation-pc.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}"#;
+        assert!(parse_tailscale_serve_active(serve_on, 8765));
+        assert!(!parse_tailscale_serve_active(serve_on, 9999));
+        assert!(!parse_tailscale_serve_active("{}", 8765));
     }
 }

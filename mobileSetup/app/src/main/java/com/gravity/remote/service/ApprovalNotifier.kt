@@ -77,6 +77,7 @@ object ApprovalNotifier {
         pendingApprovals: Int,
         strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
         singleAlert: CrossPcAlert? = null,
+        isPowerSaveSleeping: Boolean = false,
     ): Notification {
         ensureChannels(context, strings)
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -96,6 +97,7 @@ object ApprovalNotifier {
         )
         val text = when {
             pendingApprovals > 0 -> strings.notifPendingAndOnline(pendingApprovals, connectedCount)
+            isPowerSaveSleeping -> strings.notifPowerSaveSleep
             connectedCount > 0 -> strings.notifMonitoringSessions(connectedCount)
             else -> strings.notifWaitingPc
         }
@@ -115,6 +117,7 @@ object ApprovalNotifier {
         withSound: Boolean,
         withVibration: Boolean,
         strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+        providerId: String = "",
     ) {
         ensureChannels(context, strings)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -123,6 +126,7 @@ object ApprovalNotifier {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_PC_ID, alert.pcId)
+            if (providerId.isNotBlank()) putExtra(EXTRA_PROVIDER_ID, providerId)
             putExtra(EXTRA_SESSION_ID, alert.sessionId)
             putExtra(EXTRA_CONVERSATION_ID, alert.sessionId)
             putExtra(EXTRA_NAV_NONCE, UUID.randomUUID().toString())
@@ -237,6 +241,54 @@ object ApprovalNotifier {
         nm.notify(notifId, notif)
         if (vibrate) {
             vibratePattern(context, longArrayOf(0, 70))
+        }
+    }
+
+    fun notifyPushAttention(
+        context: Context,
+        pcName: String,
+        title: String,
+        body: String,
+        pcId: String = "",
+        sessionId: String = "",
+        providerId: String = "antigravity",
+        highPriority: Boolean = false,
+        vibrate: Boolean = false,
+        strings: AppStrings = AppStrings.resolve(AppLanguage.SYSTEM),
+    ) {
+        ensureChannels(context, strings)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val key = "${pcId}:${sessionId}:${title}"
+        val notifId = 50000 + (key.hashCode() and 0x0FFFFFFF)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (pcId.isNotBlank()) putExtra(EXTRA_PC_ID, pcId)
+            if (providerId.isNotBlank()) putExtra(EXTRA_PROVIDER_ID, providerId)
+            if (sessionId.isNotBlank()) {
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_CONVERSATION_ID, sessionId)
+            }
+            putExtra(EXTRA_NAV_NONCE, UUID.randomUUID().toString())
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val channel = if (highPriority) CHANNEL_APPROVAL else CHANNEL_EVENTS
+        val notif = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_gravity)
+            .setContentTitle("[$pcName] $title")
+            .setContentText(body)
+            .setGroup(GROUP_EVENTS)
+            .setAutoCancel(true)
+            .setSilent(!highPriority)
+            .setContentIntent(openPi)
+            .build()
+        nm.notify(notifId, notif)
+        if (vibrate) {
+            vibratePattern(context, longArrayOf(0, 90))
         }
     }
 

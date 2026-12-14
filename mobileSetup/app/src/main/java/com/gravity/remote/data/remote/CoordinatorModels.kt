@@ -113,6 +113,9 @@ data class SessionLiveState(
     val activeToolCallId: String? = null,
     val contextUsed: Long? = null,
     val contextSize: Long? = null,
+    val worktreePath: String? = null,
+    val worktreeBranch: String? = null,
+    val worktreeOwnerSessionId: String? = null,
 )
 
 internal data class PendingOutgoingPrompt(

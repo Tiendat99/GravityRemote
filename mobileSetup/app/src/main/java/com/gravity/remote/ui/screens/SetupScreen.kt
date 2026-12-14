@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gravity.remote.BuildConfig
 import com.gravity.remote.security.BiometricLockHelper
+import com.gravity.remote.service.PushWakeupManager
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.RulePreset
@@ -86,6 +87,9 @@ fun SetupScreen(
     }
 
     var portsDraft by remember(settings.extraPortsCsv) { mutableStateOf(settings.extraPortsCsv) }
+    var pushEndpointDraft by remember(settings.pushEndpoint) { mutableStateOf(settings.pushEndpoint) }
+    var pushAuthDraft by remember(settings.pushAuthToken) { mutableStateOf(settings.pushAuthToken) }
+    val detectedDistributors = remember(context) { PushWakeupManager.detectUnifiedPushDistributors(context) }
     var codeFontDraft by remember(settings.codeFontSizeSp) { mutableIntStateOf(settings.codeFontSizeSp) }
     var showAddRule by remember { mutableStateOf(false) }
 
@@ -477,6 +481,163 @@ fun SetupScreen(
                         } else {
                             scope.launch { coordinator.prefs.updateSettings { it.copy(biometricLockEnabled = v) } }
                         }
+                    }
+                }
+            }
+        }
+
+        // Zero-Payload Push & Adaptive Battery (EC-76)
+        item {
+            SettingsCard(
+                if (strings.isVietnamese) "Zero-Payload Push & Tiết kiệm pin" else "Zero-Payload Push & Battery",
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (strings.isVietnamese) {
+                            "Chỉ gửi tín hiệu đánh thức tối giản (0 byte mã nguồn/prompt) qua UnifiedPush hoặc ntfy để đánh thức app khi màn hình tắt (MIUI/Doze)."
+                        } else {
+                            "Sends minimal wakeup signals only (0 bytes of source code or prompts) via UnifiedPush or ntfy to wake the app during Doze."
+                        },
+                        fontSize = 12.sp,
+                        color = palette.textMuted,
+                    )
+                    ToggleRow(
+                        label = if (strings.isVietnamese) "Bật đánh thức Push Zero-Payload" else "Enable Zero-Payload Push wakeup",
+                        checked = settings.pushEnabled,
+                    ) { v ->
+                        scope.launch {
+                            coordinator.updatePushSettings(
+                                enabled = v,
+                                endpoint = pushEndpointDraft,
+                                authToken = pushAuthDraft,
+                                adaptiveBatteryEnabled = settings.adaptiveBatteryEnabled,
+                            )
+                            if (v && PushWakeupManager.isValidPushEndpoint(pushEndpointDraft)) {
+                                coordinator.syncPushSubscriptionToAllPcs()
+                            }
+                        }
+                    }
+                    ToggleRow(
+                        label = if (strings.isVietnamese) "Ngủ socket nền sau 5 phút tắt màn hình khi rảnh" else "Sleep background WS after 5m idle screen-off",
+                        checked = settings.adaptiveBatteryEnabled,
+                    ) { v ->
+                        scope.launch {
+                            coordinator.updatePushSettings(
+                                enabled = settings.pushEnabled,
+                                endpoint = pushEndpointDraft,
+                                authToken = pushAuthDraft,
+                                adaptiveBatteryEnabled = v,
+                            )
+                        }
+                    }
+                    val distLabel = if (detectedDistributors.isEmpty()) {
+                        if (strings.isVietnamese) "UnifiedPush: Chưa phát hiện app phân phối (dùng ntfy HTTPS bên dưới)" else "UnifiedPush: No distributor installed (use ntfy HTTPS below)"
+                    } else {
+                        val pkg = detectedDistributors.first()
+                        if (strings.isVietnamese) "UnifiedPush sẵn sàng: $pkg" else "UnifiedPush detected: $pkg"
+                    }
+                    Text(distLabel, fontSize = 11.5.sp, color = if (detectedDistributors.isEmpty()) palette.textMuted else palette.ok)
+
+                    OutlinedTextField(
+                        value = pushEndpointDraft,
+                        onValueChange = { pushEndpointDraft = it },
+                        label = { Text(if (strings.isVietnamese) "Endpoint Push (HTTPS / ntfy)" else "Push Endpoint (HTTPS / ntfy)") },
+                        singleLine = true,
+                        colors = GravityTheme.textFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = pushAuthDraft,
+                        onValueChange = { pushAuthDraft = it },
+                        label = { Text(if (strings.isVietnamese) "Bearer Token (tuỳ chọn)" else "Bearer Token (optional)") },
+                        singleLine = true,
+                        colors = GravityTheme.textFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GravityTonalButton(
+                            onClick = {
+                                val generated = PushWakeupManager.generateRandomNtfyTopicUrl()
+                                pushEndpointDraft = generated
+                                scope.launch {
+                                    coordinator.updatePushSettings(
+                                        enabled = true,
+                                        endpoint = generated,
+                                        authToken = pushAuthDraft,
+                                        adaptiveBatteryEnabled = settings.adaptiveBatteryEnabled,
+                                    )
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = if (strings.isVietnamese) "Tạo topic ntfy 256-bit" else "New 256-bit ntfy",
+                                fontSize = 12.sp,
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                        if (detectedDistributors.isNotEmpty()) {
+                            GravityTonalButton(
+                                onClick = {
+                                    PushWakeupManager.requestUnifiedPushRegistration(context, detectedDistributors.first())
+                                    coordinator.showToast(
+                                        if (strings.isVietnamese) "Đã gửi yêu cầu đăng ký UnifiedPush..." else "Requested UnifiedPush registration...",
+                                    )
+                                },
+                            ) {
+                                Text(
+                                    text = if (strings.isVietnamese) "Đăng ký UnifiedPush" else "Register UP",
+                                    fontSize = 12.sp,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            GravityTonalButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ntfy.sh")))
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    text = if (strings.isVietnamese) "Hướng dẫn ntfy" else "ntfy Guide",
+                                    fontSize = 12.sp,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    GravityPrimaryButton(
+                        enabled = PushWakeupManager.isValidPushEndpoint(pushEndpointDraft),
+                        onClick = {
+                            scope.launch {
+                                coordinator.updatePushSettings(
+                                    enabled = true,
+                                    endpoint = pushEndpointDraft,
+                                    authToken = pushAuthDraft,
+                                    adaptiveBatteryEnabled = settings.adaptiveBatteryEnabled,
+                                )
+                                val synced = coordinator.syncPushSubscriptionToAllPcs()
+                                val pcId = activePc?.profile?.id
+                                val testRes = pcId?.let { coordinator.sendTestPush(it) }
+                                val msg = when {
+                                    synced == 0 -> if (strings.isVietnamese) "Đã lưu cục bộ (chưa đồng bộ được PC)" else "Saved locally (PC offline)"
+                                    testRes?.isSuccess == true && testRes.getOrNull()?.delivered ?: 0 > 0 ->
+                                        if (strings.isVietnamese) "Đã đồng bộ $synced PC & gửi Push thử thành công!" else "Synced $synced PC(s) & test push delivered!"
+                                    else ->
+                                        if (strings.isVietnamese) "Đã đồng bộ $synced PC" else "Synced $synced PC(s)"
+                                }
+                                coordinator.showToast(msg)
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = if (strings.isVietnamese) "Lưu, Đồng bộ & Gửi thử Push" else "Save, Sync & Test Push",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

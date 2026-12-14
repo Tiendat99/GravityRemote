@@ -166,6 +166,7 @@ data class PcProfile(
     val macAddress: String? = null,
     val iconKey: String = "",
     val pcNodeId: String? = null,
+    val pcFingerprint: String? = null,
     val customRelayUrl: String? = null,
     val allowLan: Boolean = true,
 ) {
@@ -227,6 +228,11 @@ data class AppSettings(
     val codeFontSizeSp: Int = 12,
     val quickReplySuggestionsEnabled: Boolean = true,
     val biometricLockEnabled: Boolean = false,
+    val pushEnabled: Boolean = false,
+    val pushEndpoint: String = "",
+    val pushAuthToken: String = "",
+    val pushDistributorPackage: String = "",
+    val adaptiveBatteryEnabled: Boolean = true,
     val rulePresets: List<RulePreset> = defaultRulePresets(),
     val slashTemplates: List<SlashTemplate> = defaultSlashTemplates(),
 )
@@ -381,4 +387,5 @@ data class CrossPcAlert(
     val sessionId: String,
     val projectName: String,
     val approval: WsEvent.ApprovalRequired,
+    val receivedAtMs: Long = System.currentTimeMillis(),
 )

@@ -10,8 +10,9 @@
       newChat: "+ Cuộc trò chuyện mới",
       newChatTitle: "Cuộc trò chuyện mới",
       searchPh: "Tìm cuộc trò chuyện...",
-      diffBtn: "Thay đổi",
-      usageBtn: "Hạn mức",
+      diffBtn: "Diff/Git",
+      usageBtn: "Quota",
+      termBtn: "Task",
       unpairBtn: "Ngắt",
       connecting: "Đang kết nối",
       connected: "Đã kết nối",
@@ -21,9 +22,9 @@
       allowOnce: "Cho phép",
       allowAlways: "Luôn cho",
       deny: "Từ chối",
-      composerPh: "Hỏi Antigravity...",
+      composerPh: "Hỏi AI CLI...",
       welcomeTitle: "Tôi có thể giúp gì cho bạn?",
-      welcomeSub: "Nhắn trực tiếp bên dưới hoặc mở danh sách bên trái để xem lại lịch sử.",
+      welcomeSub: "Chọn engine (AGY/Claude/Codex) và nhắn trực tiếp bên dưới.",
       sessionExpired: "Phiên kết nối hết hạn. Vui lòng ghép đôi lại.",
       invalidPair: "Vui lòng nhập URL và mã PIN đúng 6 số.",
       thinkingNow: "Đang suy luận...",
@@ -33,11 +34,11 @@
       noChanges: "Không có thay đổi.",
       noUsage: "Không có dữ liệu hạn mức",
       refresh: "Làm mới",
-      usageTitle: "Hạn mức sử dụng",
+      usageTitle: "Hạn mức sử dụng (Đa CLI)",
+      termTitle: "Task Terminal",
       srcDesktop: "Máy tính",
       srcCli: "Dòng lệnh",
       srcMobile: "Điện thoại",
-      branch: "Nhánh:",
       modes: ["An toàn", "Lập kế hoạch", "Tự sửa tệp", "Tự động"],
       tabProject: "Theo dự án",
       tabRunning: "Đang chạy",
@@ -45,6 +46,32 @@
       noRunning: "Không có phiên nào đang chạy.",
       copy: "Chép",
       copied: "Đã chép ✓",
+      allClis: "Tất cả",
+      handoffBtn: "⇄ Handoff",
+      handoffPrompt: "Chuyển sang CLI nào? (antigravity / claude_code / codex)",
+      pushOn: "🔔 Push: Bật",
+      pushOff: "🔔 Push",
+      lockOn: "🔒 Face ID: Bật",
+      lockOff: "🔒 Face ID",
+      lockTitle: "Mở khóa Gravity Remote",
+      lockSub: "Xác thực Face ID / Touch ID để tiếp tục truy cập.",
+      unlockBtn: "Mở khóa Face ID / Touch ID",
+      mermaidDiagram: "Sơ đồ",
+      mermaidSource: "Mã nguồn",
+      stageAll: "Stage All",
+      suggestMsg: "AI Commit Msg",
+      commitBtn: "Commit",
+      pullBtn: "Pull",
+      pushBtn: "Push",
+      commitPh: "Thông điệp commit...",
+      noTasks: "Không có task khả dụng",
+      wtIsolate: "Worktree cô lập",
+      wtCarry: "Mang sửa dở",
+      wtMoveBtn: "⎇ Chuyển Worktree",
+      wtMergeBtn: "Merge (Dry-Run)",
+      wtDelBtn: "Xóa WT",
+      voiceListening: "Đang nghe...",
+      voiceUnsupported: "Trình duyệt chưa hỗ trợ Web Speech API."
     },
     en: {
       pairTitle: "Connect to Computer",
@@ -55,8 +82,9 @@
       newChat: "+ New chat",
       newChatTitle: "New conversation",
       searchPh: "Search conversations...",
-      diffBtn: "Changes",
+      diffBtn: "Diff/Git",
       usageBtn: "Quota",
+      termBtn: "Task",
       unpairBtn: "Disconnect",
       connecting: "Connecting",
       connected: "Connected",
@@ -66,9 +94,9 @@
       allowOnce: "Allow once",
       allowAlways: "Always",
       deny: "Deny",
-      composerPh: "Ask Antigravity...",
+      composerPh: "Ask AI CLI...",
       welcomeTitle: "How can I help you?",
-      welcomeSub: "Message below or open the menu on the left for past conversations.",
+      welcomeSub: "Pick an engine (AGY/Claude/Codex) and start chatting below.",
       sessionExpired: "Session expired. Please pair again.",
       invalidPair: "Enter a valid URL and 6-digit PIN.",
       thinkingNow: "Thinking...",
@@ -78,11 +106,11 @@
       noChanges: "No uncommitted changes.",
       noUsage: "No quota data",
       refresh: "Refresh",
-      usageTitle: "Model Quota",
+      usageTitle: "Multi-CLI Quota",
+      termTitle: "Task Terminal",
       srcDesktop: "Desktop",
       srcCli: "CLI",
       srcMobile: "Mobile",
-      branch: "Branch:",
       modes: ["Safe", "Plan", "Accept edits", "Auto"],
       tabProject: "By project",
       tabRunning: "Running",
@@ -90,7 +118,39 @@
       noRunning: "No active running sessions.",
       copy: "Copy",
       copied: "Copied ✓",
+      allClis: "All",
+      handoffBtn: "⇄ Handoff",
+      handoffPrompt: "Handoff to which CLI? (antigravity / claude_code / codex)",
+      pushOn: "🔔 Push: On",
+      pushOff: "🔔 Push",
+      lockOn: "🔒 Face ID: On",
+      lockOff: "🔒 Face ID",
+      lockTitle: "Unlock Gravity Remote",
+      lockSub: "Authenticate with Face ID / Touch ID to continue.",
+      unlockBtn: "Unlock Face ID / Touch ID",
+      mermaidDiagram: "Diagram",
+      mermaidSource: "Source",
+      stageAll: "Stage All",
+      suggestMsg: "AI Commit Msg",
+      commitBtn: "Commit",
+      pullBtn: "Pull",
+      pushBtn: "Push",
+      commitPh: "Commit message...",
+      noTasks: "No runnable tasks",
+      wtIsolate: "Isolate Worktree",
+      wtCarry: "Carry changes",
+      wtMoveBtn: "⎇ Move to Worktree",
+      wtMergeBtn: "Merge (Dry-Run)",
+      wtDelBtn: "Delete WT",
+      voiceListening: "Listening...",
+      voiceUnsupported: "Web Speech API is not supported in this browser."
     }
+  };
+
+  const PROVIDER_META = {
+    antigravity: { badge: "AGY", cls: "agy", label: "Antigravity" },
+    claude_code: { badge: "CLD", cls: "cld", label: "Claude Code" },
+    codex: { badge: "CDX", cls: "cdx", label: "Codex" }
   };
 
   const state = {
@@ -98,14 +158,20 @@
     token: localStorage.getItem("gr_token") || "",
     theme: localStorage.getItem("gr_theme") || "dark",
     lang: localStorage.getItem("gr_lang") || "vi",
+    provider: localStorage.getItem("gr_provider") || "antigravity",
+    allProvidersFilter: localStorage.getItem("gr_all_providers") === "1",
+    providers: [],
     projects: [],
     models: [],
+    modelsByProvider: {},
+    defaultModelByProvider: {},
     conversations: [],
     sessionId: localStorage.getItem("gr_session") || "",
     drawerViewMode: localStorage.getItem("gr_drawer_mode") || "by_project",
     collapsedProjects: new Set(JSON.parse(localStorage.getItem("gr_collapsed_projs") || "[]")),
     ws: null,
     eventsWs: null,
+    taskWs: null,
     lastEventId: 0,
     reconnectDelay: 1000,
     running: false,
@@ -114,6 +180,16 @@
     activityRow: null,
     pendingApproval: null,
     approvalTimerId: null,
+    pushSubId: localStorage.getItem("gr_push_sub_id") || "",
+    webAuthnCredId: localStorage.getItem("gr_webauthn_cred") || "",
+    locked: false,
+    lastHiddenAt: 0,
+    worktreeBranch: "",
+    worktreePath: "",
+    voiceRec: null,
+    voiceListening: false,
+    voiceLocale: "",
+    voiceBaseDraft: ""
   };
 
   const t = () => I18N[state.lang] || I18N.vi;
@@ -140,6 +216,18 @@
     return s.startsWith("/") && !s.startsWith("//");
   }
 
+  function providerMeta(id) {
+    return PROVIDER_META[id] || PROVIDER_META.antigravity;
+  }
+
+  function updateTopbarProviderBadge() {
+    const meta = providerMeta(state.provider);
+    const badge = $("active-provider-badge");
+    if (!badge) return;
+    badge.textContent = meta.badge;
+    badge.className = "prov-chip " + meta.cls;
+  }
+
   function applyLang() {
     const tr = t();
     $("pair-title").textContent = tr.pairTitle;
@@ -151,6 +239,7 @@
     $("history-search").placeholder = tr.searchPh;
     $("btn-open-diff").textContent = tr.diffBtn;
     $("btn-open-usage").textContent = tr.usageBtn;
+    if ($("btn-open-terminal")) $("btn-open-terminal").textContent = tr.termBtn;
     $("btn-unpair").textContent = tr.unpairBtn;
     $("lbl-approval-badge").textContent = tr.approvalBadge;
     $("btn-allow-once").textContent = tr.allowOnce;
@@ -160,12 +249,45 @@
     $("btn-refresh-diff").textContent = tr.refresh;
     $("lbl-usage-title").textContent = tr.usageTitle;
     $("btn-refresh-usage").textContent = tr.refresh;
+    if ($("lbl-term-title")) $("lbl-term-title").textContent = tr.termTitle;
+    if ($("btn-handoff")) $("btn-handoff").textContent = tr.handoffBtn;
+    if ($("btn-git-stage")) $("btn-git-stage").textContent = tr.stageAll;
+    if ($("btn-git-suggest")) $("btn-git-suggest").textContent = tr.suggestMsg;
+    if ($("btn-git-commit")) $("btn-git-commit").textContent = tr.commitBtn;
+    if ($("btn-git-pull")) $("btn-git-pull").textContent = tr.pullBtn;
+    if ($("btn-git-push")) $("btn-git-push").textContent = tr.pushBtn;
+    if ($("git-commit-msg")) $("git-commit-msg").placeholder = tr.commitPh;
+    if ($("lbl-wt-isolate")) $("lbl-wt-isolate").textContent = tr.wtIsolate;
+    if ($("lbl-wt-carry")) $("lbl-wt-carry").textContent = tr.wtCarry;
+    if ($("btn-wt-carry")) $("btn-wt-carry").textContent = tr.wtMoveBtn;
+    if ($("btn-wt-merge")) $("btn-wt-merge").textContent = tr.wtMergeBtn;
+    if ($("btn-wt-delete")) $("btn-wt-delete").textContent = tr.wtDelBtn;
+    if ($("voice-status-lbl")) $("voice-status-lbl").textContent = tr.voiceListening;
+    if ($("lock-title")) $("lock-title").textContent = tr.lockTitle;
+    if ($("lock-sub")) $("lock-sub").textContent = tr.lockSub;
+    if ($("btn-unlock-biometric")) $("btn-unlock-biometric").textContent = tr.unlockBtn;
     $("btn-lang").textContent = state.lang.toUpperCase();
     const opts = $("sel-mode").options;
     for (let i = 0; i < tr.modes.length && i < opts.length; i++) opts[i].textContent = tr.modes[i];
     if ($("tab-mode-project")) $("tab-mode-project").textContent = tr.tabProject;
     if ($("tab-mode-running")) $("tab-mode-running").textContent = tr.tabRunning;
     if ($("tab-mode-recent")) $("tab-mode-recent").textContent = tr.tabRecent;
+    updatePwaControlButtons();
+    updateTopbarProviderBadge();
+  }
+
+  function updatePwaControlButtons() {
+    const tr = t();
+    const pushBtn = $("btn-web-push");
+    if (pushBtn) {
+      pushBtn.textContent = state.pushSubId ? tr.pushOn : tr.pushOff;
+      pushBtn.classList.toggle("active", Boolean(state.pushSubId));
+    }
+    const lockBtn = $("btn-webauthn-lock");
+    if (lockBtn) {
+      lockBtn.textContent = state.webAuthnCredId ? tr.lockOn : tr.lockOff;
+      lockBtn.classList.toggle("active", Boolean(state.webAuthnCredId));
+    }
   }
 
   function setBtnSpin(btn, spinning, label) {
@@ -210,10 +332,14 @@
   }
 
   function showPanel(name) {
-    ["chat", "diff", "usage"].forEach((tab) => $("tab-" + tab).classList.toggle("active", tab === name));
+    ["chat", "diff", "usage", "terminal"].forEach((tab) => {
+      const panel = $("tab-" + tab);
+      if (panel) panel.classList.toggle("active", tab === name);
+    });
     setDrawerOpen(false);
     if (name === "diff") loadDiff();
     if (name === "usage") loadUsage();
+    if (name === "terminal") loadTasks();
   }
 
   function saveAuth(url, token) {
@@ -262,10 +388,25 @@
   async function showMainScreen() {
     pairScreen.classList.remove("active");
     mainScreen.classList.add("active");
+    if (state.webAuthnCredId) {
+      showLockOverlay();
+    }
     connectEventsWs();
-    await Promise.all([loadProjects(), loadModels(), loadConversations()]);
-    if (state.sessionId) connectWs(state.sessionId);
-    else renderWelcome();
+    await Promise.all([loadProviders(), loadProjects(), loadModels(), loadConversations()]);
+    const deepSession = qs.get("session");
+    const deepProv = qs.get("provider");
+    if (deepProv && PROVIDER_META[deepProv]) {
+      setActiveProvider(deepProv);
+    }
+    if (deepSession) {
+      state.sessionId = deepSession;
+      localStorage.setItem("gr_session", deepSession);
+      connectWs(deepSession);
+    } else if (state.sessionId) {
+      connectWs(state.sessionId);
+    } else {
+      renderWelcome();
+    }
   }
 
   async function connectEventsWs() {
@@ -286,7 +427,13 @@
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === "projects_updated") loadProjects().catch(() => {});
+        if (msg.type === "projects_updated" || msg.type === "project_git_updated") {
+          loadProjects().catch(() => {});
+        }
+        if (msg.type === "providers_updated") {
+          loadProviders().catch(() => {});
+          loadModels().catch(() => {});
+        }
         if (msg.type === "conversations_updated" || msg.type === "session_created" || msg.type === "session_closed") {
           loadConversations().catch(() => {});
         }
@@ -324,6 +471,7 @@
     state.lang = state.lang === "vi" ? "en" : "vi";
     localStorage.setItem("gr_lang", state.lang);
     applyLang();
+    renderProviderPills();
     renderConversations();
   };
   $("btn-drawer").onclick = () => { loadConversations(); setDrawerOpen(true); };
@@ -332,17 +480,71 @@
   $("btn-top-new").onclick = () => startFreshChat();
   $("btn-open-diff").onclick = () => showPanel("diff");
   $("btn-open-usage").onclick = () => showPanel("usage");
+  if ($("btn-open-terminal")) $("btn-open-terminal").onclick = () => showPanel("terminal");
   $("btn-back-chat-diff").onclick = () => showPanel("chat");
   $("btn-back-chat-usage").onclick = () => showPanel("chat");
+  if ($("btn-back-chat-term")) $("btn-back-chat-term").onclick = () => showPanel("chat");
+
+  function draftStorageKey() {
+    const pid = ($("sel-project") && $("sel-project").value) || "default";
+    return `gr_draft_${pid}_${state.sessionId || "new"}`;
+  }
+
+  function saveComposerDraft() {
+    if (!$("prompt-input")) return;
+    localStorage.setItem(draftStorageKey(), $("prompt-input").value || "");
+  }
+
+  function restoreComposerDraft() {
+    if (!$("prompt-input")) return;
+    $("prompt-input").value = localStorage.getItem(draftStorageKey()) || "";
+  }
+
+  function updateWorktreeUi() {
+    const badge = $("worktree-badge");
+    const wtBar = $("worktree-bar");
+    const hasWt = Boolean(state.worktreeBranch);
+    if (badge) {
+      badge.textContent = hasWt ? ("⎇ " + state.worktreeBranch) : "";
+      badge.classList.toggle("hidden", !hasWt);
+    }
+    if (wtBar) {
+      wtBar.classList.toggle("hidden", !state.sessionId);
+    }
+    if ($("wt-bar-branch")) {
+      $("wt-bar-branch").textContent = hasWt ? ("⎇ " + state.worktreeBranch) : "";
+      $("wt-bar-branch").classList.toggle("hidden", !hasWt);
+    }
+    if ($("btn-wt-carry")) $("btn-wt-carry").classList.toggle("hidden", hasWt || !state.sessionId);
+    if ($("btn-wt-merge")) $("btn-wt-merge").classList.toggle("hidden", !hasWt);
+    if ($("btn-wt-delete")) $("btn-wt-delete").classList.toggle("hidden", !hasWt);
+  }
+
+  function syncActiveSessionMetaFromList() {
+    if (!state.sessionId) {
+      state.worktreeBranch = "";
+      state.worktreePath = "";
+      updateWorktreeUi();
+      return;
+    }
+    const found = (state.sessionsCache || []).find((s) => s.id === state.sessionId);
+    state.worktreeBranch = (found && found.worktree_branch) || "";
+    state.worktreePath = (found && found.worktree_path) || "";
+    updateWorktreeUi();
+  }
 
   function startFreshChat() {
     if (state.ws) { try { state.ws.close(); } catch {} state.ws = null; }
     state.sessionId = "";
+    state.worktreeBranch = "";
+    state.worktreePath = "";
     state.lastEventId = 0;
     state.activityRow = null;
     state.assistantBubble = null;
     localStorage.removeItem("gr_session");
     renderWelcome();
+    updateWorktreeUi();
+    restoreComposerDraft();
     setDrawerOpen(false);
     showPanel("chat");
   }
@@ -362,7 +564,7 @@
       state.baseUrl = url;
       const data = await api("/api/pair", {
         method: "POST",
-        body: JSON.stringify({ pin, device_name: "Web Browser" }),
+        body: JSON.stringify({ pin, device_name: "PWA Browser" }),
       });
       saveAuth(url, data.access_token);
       await showMainScreen();
@@ -381,10 +583,66 @@
     showPairScreen("");
   });
 
+  function setActiveProvider(provId) {
+    state.provider = provId;
+    localStorage.setItem("gr_provider", provId);
+    updateTopbarProviderBadge();
+    renderProviderPills();
+    populateModelsForCurrentProvider();
+    renderConversations();
+  }
+
+  function renderProviderPills() {
+    const wrap = $("provider-pills");
+    if (!wrap) return;
+    clearEl(wrap);
+    const list = state.providers.length > 0
+      ? state.providers
+      : [{ id: "antigravity", enabled: true, installed: true }];
+    for (const p of list) {
+      const meta = providerMeta(p.id);
+      const btn = el("button", "provider-pill" + (!state.allProvidersFilter && state.provider === p.id ? " active" : ""), meta.badge + " · " + meta.label);
+      btn.type = "button";
+      btn.disabled = p.enabled === false || p.installed === false;
+      btn.onclick = () => {
+        state.allProvidersFilter = false;
+        localStorage.setItem("gr_all_providers", "0");
+        setActiveProvider(p.id);
+      };
+      wrap.appendChild(btn);
+    }
+    if (list.length > 1) {
+      const allBtn = el("button", "provider-pill" + (state.allProvidersFilter ? " active" : ""), t().allClis);
+      allBtn.type = "button";
+      allBtn.onclick = () => {
+        state.allProvidersFilter = !state.allProvidersFilter;
+        localStorage.setItem("gr_all_providers", state.allProvidersFilter ? "1" : "0");
+        renderProviderPills();
+        renderConversations();
+      };
+      wrap.appendChild(allBtn);
+    }
+  }
+
+  async function loadProviders() {
+    try {
+      const data = await api("/api/providers");
+      state.providers = data.providers || [];
+      if (data.default_provider && !localStorage.getItem("gr_provider")) {
+        state.provider = data.default_provider;
+      }
+    } catch {
+      state.providers = [];
+    }
+    updateTopbarProviderBadge();
+    renderProviderPills();
+  }
+
   async function loadProjects() {
     const data = await api("/api/projects");
     state.projects = data.projects || [];
     const sel = $("sel-project");
+    const prev = sel.value;
     clearEl(sel);
     for (const p of state.projects) {
       const opt = document.createElement("option");
@@ -392,20 +650,29 @@
       opt.textContent = p.name + (p.git_branch ? " (" + p.git_branch + ")" : "");
       sel.appendChild(opt);
     }
+    if (prev && state.projects.some((p) => p.id === prev)) sel.value = prev;
   }
 
-  async function loadModels() {
-    const data = await api("/api/models");
-    state.models = data.models || [];
+  function populateModelsForCurrentProvider() {
     const sel = $("sel-model");
     clearEl(sel);
-    for (const m of state.models) {
+    const list = (state.modelsByProvider && state.modelsByProvider[state.provider]) || state.models || [];
+    const defId = (state.defaultModelByProvider && state.defaultModelByProvider[state.provider]) || "";
+    for (const m of list) {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent = m.name || m.id;
-      if (m.id === data.default_model) opt.selected = true;
+      if (m.id === defId) opt.selected = true;
       sel.appendChild(opt);
     }
+  }
+
+  async function loadModels() {
+    const data = await api("/api/models?provider=all");
+    state.models = data.models || [];
+    state.modelsByProvider = data.models_by_provider || {};
+    state.defaultModelByProvider = data.default_model_by_provider || {};
+    populateModelsForCurrentProvider();
   }
 
   async function patchConfig() {
@@ -415,7 +682,11 @@
     try {
       await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ model: $("sel-model").value, mode: $("sel-mode").value }),
+        body: JSON.stringify({
+          model: $("sel-model").value,
+          mode: $("sel-mode").value,
+          reasoning_effort: $("sel-effort") ? ($("sel-effort").value || null) : null
+        }),
       });
     } finally {
       $("sel-model").disabled = false;
@@ -424,10 +695,43 @@
   }
   $("sel-model").addEventListener("change", patchConfig);
   $("sel-mode").addEventListener("change", patchConfig);
+  if ($("sel-effort")) $("sel-effort").addEventListener("change", patchConfig);
+
+  if ($("btn-handoff")) {
+    $("btn-handoff").addEventListener("click", async () => {
+      if (!state.sessionId) return;
+      const target = window.prompt(t().handoffPrompt, state.provider === "claude_code" ? "antigravity" : "claude_code");
+      if (!target || !target.trim()) return;
+      const btn = $("btn-handoff");
+      setBtnSpin(btn, true);
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/handoff`, {
+          method: "POST",
+          body: JSON.stringify({ target_provider: target.trim() })
+        });
+        state.sessionId = res.session_id;
+        localStorage.setItem("gr_session", state.sessionId);
+        if (res.provider) setActiveProvider(res.provider);
+        clearEl($("chat-feed"));
+        connectWs(state.sessionId);
+        loadConversations().catch(() => {});
+        setDrawerOpen(false);
+      } catch (e) {
+        handleEvent({ type: "error", message: e.message });
+      } finally {
+        setBtnSpin(btn, false);
+      }
+    });
+  }
 
   async function loadConversations() {
-    const data = await api("/api/conversations");
-    state.conversations = data.conversations || [];
+    const [convData, sessData] = await Promise.all([
+      api("/api/conversations?provider=all"),
+      api("/api/sessions").catch(() => ({ sessions: [] }))
+    ]);
+    state.conversations = convData.conversations || [];
+    state.sessionsCache = sessData.sessions || [];
+    syncActiveSessionMetaFromList();
     renderConversations();
   }
 
@@ -448,39 +752,44 @@
     const srcLabel = c.source === "desktop" ? tr.srcDesktop : (c.source === "cli" ? tr.srcCli : tr.srcMobile);
     const metaText = showProjectPill ? `${c.project_name || ""} · ${srcLabel}` : srcLabel;
 
-    const titleEl = el("div", "conv-title");
-    if (isRunning) {
-      const dot = el("span", "live-dot");
-      dot.style.marginRight = "6px";
-      titleEl.appendChild(dot);
-    }
-    titleEl.appendChild(document.createTextNode(c.title || c.project_name || ""));
-    const metaEl = el("div", "conv-meta", metaText);
-    item.appendChild(titleEl);
-    item.appendChild(metaEl);
+    const rowTop = el("div");
+    rowTop.style.display = "flex";
+    rowTop.style.alignItems = "center";
+    rowTop.style.justifyContent = "space-between";
+    rowTop.style.gap = "6px";
 
+    const titleEl = el("div", "conv-title", c.title || c.project_name || "Session");
+    titleEl.style.flex = "1";
+    rowTop.appendChild(titleEl);
+    if (isRunning) rowTop.appendChild(el("span", "live-dot"));
+
+    const metaRow = el("div", "conv-meta");
+    const pm = providerMeta(c.provider || "antigravity");
+    metaRow.appendChild(el("span", "prov-chip " + pm.cls, pm.badge));
+    metaRow.appendChild(document.createTextNode(metaText));
+
+    item.appendChild(rowTop);
+    item.appendChild(metaRow);
     item.onclick = async () => {
-      item.style.opacity = "0.65";
-      const sp = el("span", "spinner");
-      sp.style.marginTop = "4px";
-      item.appendChild(sp);
       try {
-        const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, { method: "POST" });
-        state.sessionId = res.session_id;
+        if (c.provider) setActiveProvider(c.provider);
+        const opened = await api(`/api/conversations/${encodeURIComponent(c.id)}/open`, {
+          method: "POST",
+          body: JSON.stringify({ provider: c.provider || state.provider }),
+        });
+        state.sessionId = opened.session_id;
         state.lastEventId = 0;
         localStorage.setItem("gr_session", state.sessionId);
-        $("chat-title").textContent = res.title || c.title || "Antigravity";
+        if (opened.project_id) $("sel-project").value = opened.project_id;
+        $("chat-title").textContent = c.title || c.project_name || tr.newChatTitle;
         clearEl($("chat-feed"));
-        state.activityRow = null;
         state.assistantBubble = null;
-        state.assistantRawText = "";
+        state.activityRow = null;
+        setDrawerOpen(false);
+        showPanel("chat");
         connectWs(state.sessionId);
-        setDrawerOpen(false);
-        showPanel("chat");
-      } catch (err) {
-        setDrawerOpen(false);
-        showPanel("chat");
-        handleEvent({ type: "error", message: err.message || "Error" });
+      } catch (e) {
+        handleEvent({ type: "error", message: e.message });
       }
     };
     return item;
@@ -488,35 +797,44 @@
 
   function renderConversations() {
     const tr = t();
-    const q = ($("history-search").value || "").trim().toLowerCase();
-    const list = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
+    const q = $("history-search").value.trim().toLowerCase();
     const listEl = $("conversations-list");
     clearEl(listEl);
 
+    const filtered = state.conversations
+      .filter((c) => state.allProvidersFilter || !c.provider || c.provider === state.provider)
+      .filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q));
+
     if (state.drawerViewMode === "running") {
-      const activeList = list.filter((c) => c.status === "running" || c.status === "initializing" || c.status === "idle");
-      if (activeList.length === 0) {
+      const running = filtered
+        .filter((c) => c.status === "running" || c.status === "initializing" || c.status === "cancelling")
+        .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+      if (running.length === 0) {
         const empty = el("div", "muted", tr.noRunning);
-        empty.style.padding = "12px";
+        empty.style.padding = "14px 8px";
         listEl.appendChild(empty);
         return;
       }
-      for (const c of activeList) listEl.appendChild(makeConvRow(c, true));
+      for (const c of running) listEl.appendChild(makeConvRow(c, true));
       return;
     }
 
     if (state.drawerViewMode === "recent") {
-      const sorted = [...list].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      const sorted = [...filtered].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
       for (const c of sorted) listEl.appendChild(makeConvRow(c, true));
       return;
     }
 
     const groups = new Map();
-    for (const c of list) {
-      const pid = c.project_id || c.project_name || "other";
-      if (!groups.has(pid)) groups.set(pid, { id: pid, name: c.project_name || "Other", items: [] });
-      groups.get(pid).items.push(c);
+    const sorted = [...filtered].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    for (const c of sorted) {
+      const gid = c.project_id || c.project_name || "general";
+      if (!groups.has(gid)) {
+        groups.set(gid, { id: gid, name: c.project_name || "General", items: [] });
+      }
+      groups.get(gid).items.push(c);
     }
+
     for (const g of groups.values()) {
       const hasRunning = g.items.some((i) => i.status === "running" || i.status === "initializing");
       const collapsed = !q && !hasRunning && state.collapsedProjects.has(g.id);
@@ -545,13 +863,162 @@
   }
   $("history-search").addEventListener("input", renderConversations);
 
+  // --- DOM-Safe Math & Pure-SVG Mermaid ---
+  const MATH_SYMS = {
+    "\\alpha": "α", "\\beta": "β", "\\gamma": "γ", "\\delta": "δ", "\\theta": "θ",
+    "\\lambda": "λ", "\\mu": "μ", "\\pi": "π", "\\sigma": "σ", "\\omega": "ω",
+    "\\sum": "∑", "\\prod": "∏", "\\int": "∫", "\\infty": "∞", "\\pm": "±",
+    "\\times": "×", "\\cdot": "·", "\\leq": "≤", "\\geq": "≥", "\\neq": "≠",
+    "\\approx": "≈", "\\to": "→", "\\rightarrow": "→", "\\leftarrow": "←",
+    "\\Rightarrow": "⇒", "\\sqrt": "√"
+  };
+
+  function renderMathDom(tex, isBlock) {
+    const container = el(isBlock ? "div" : "span", isBlock ? "md-math-block" : "md-math-inline");
+    let src = String(tex || "").trim();
+    for (const [k, v] of Object.entries(MATH_SYMS)) {
+      src = src.split(k).join(v);
+    }
+    const fracRe = /\\frac\{([^{}]+)\}\{([^{}]+)\}/g;
+    let last = 0;
+    let m;
+    while ((m = fracRe.exec(src)) !== null) {
+      if (m.index > last) container.appendChild(document.createTextNode(src.slice(last, m.index)));
+      const frac = el("span", "md-frac");
+      frac.appendChild(el("span", "md-frac-num", m[1]));
+      frac.appendChild(el("span", "md-frac-den", m[2]));
+      container.appendChild(frac);
+      last = fracRe.lastIndex;
+    }
+    if (last < src.length) container.appendChild(document.createTextNode(src.slice(last)));
+    return container;
+  }
+
+  function renderMermaidCardDom(source) {
+    const tr = t();
+    const card = el("div", "md-mermaid-card");
+    const hdr = el("div", "md-code-hdr");
+    hdr.appendChild(el("span", "", "mermaid"));
+    const toggleBtn = el("button", "", tr.mermaidSource);
+    toggleBtn.type = "button";
+    hdr.appendChild(toggleBtn);
+    card.appendChild(hdr);
+
+    const body = el("div", "md-mermaid-body");
+    const srcPre = el("pre", "hidden");
+    srcPre.style.margin = "0";
+    srcPre.appendChild(el("code", "", source));
+
+    const svgEl = buildMermaidSvgDom(source);
+    if (svgEl) {
+      body.appendChild(svgEl);
+      body.appendChild(srcPre);
+      let showSrc = false;
+      toggleBtn.onclick = () => {
+        showSrc = !showSrc;
+        svgEl.classList.toggle("hidden", showSrc);
+        srcPre.classList.toggle("hidden", !showSrc);
+        toggleBtn.textContent = showSrc ? tr.mermaidDiagram : tr.mermaidSource;
+      };
+    } else {
+      srcPre.classList.remove("hidden");
+      toggleBtn.classList.add("hidden");
+      body.appendChild(srcPre);
+    }
+    card.appendChild(body);
+    return card;
+  }
+
+  function buildMermaidSvgDom(source) {
+    const lines = String(source || "").split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0 || !/^(flowchart|graph)\s+/i.test(lines[0])) return null;
+    const nodes = new Map();
+    const edges = [];
+    const parseNode = (tok) => {
+      const m = tok.trim().match(/^([A-Za-z0-9_]+)(?:\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?$/);
+      if (!m) return null;
+      const id = m[1];
+      const label = (m[2] || m[3] || m[4] || id).replace(/^["']|["']$/g, "");
+      if (!nodes.has(id)) nodes.set(id, { id, label });
+      return id;
+    };
+    for (let i = 1; i < lines.length; i++) {
+      const m = lines[i].match(/^(.+?)\s*--+(?:\|([^|]+)\|)?-+>\s*(.+)$/);
+      if (!m) continue;
+      const from = parseNode(m[1]);
+      const to = parseNode(m[3]);
+      if (from && to) edges.push({ from, to, label: (m[2] || "").trim() });
+    }
+    if (nodes.size === 0 || nodes.size > 24) return null;
+    const ns = "http://www.w3.org/2000/svg";
+    const list = [...nodes.values()];
+    const nodeW = 148, nodeH = 38, gapY = 28, pad = 16;
+    const width = 280;
+    const height = pad * 2 + list.length * nodeH + Math.max(0, list.length - 1) * gapY;
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("class", "md-mermaid-svg");
+
+    const pos = new Map();
+    list.forEach((n, idx) => {
+      pos.set(n.id, { x: (width - nodeW) / 2, y: pad + idx * (nodeH + gapY) });
+    });
+
+    for (const e of edges) {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) continue;
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", String(a.x + nodeW / 2));
+      line.setAttribute("y1", String(a.y + nodeH));
+      line.setAttribute("x2", String(b.x + nodeW / 2));
+      line.setAttribute("y2", String(b.y));
+      line.setAttribute("stroke", "#7aa2ff");
+      line.setAttribute("stroke-width", "2");
+      svg.appendChild(line);
+      if (e.label) {
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", String(a.x + nodeW / 2 + 8));
+        lbl.setAttribute("y", String((a.y + nodeH + b.y) / 2 + 4));
+        lbl.setAttribute("fill", "#9aa0ad");
+        lbl.setAttribute("font-size", "11");
+        lbl.textContent = e.label;
+        svg.appendChild(lbl);
+      }
+    }
+
+    for (const n of list) {
+      const p = pos.get(n.id);
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", String(p.x));
+      rect.setAttribute("y", String(p.y));
+      rect.setAttribute("width", String(nodeW));
+      rect.setAttribute("height", String(nodeH));
+      rect.setAttribute("rx", "10");
+      rect.setAttribute("fill", "#26282f");
+      rect.setAttribute("stroke", "#7aa2ff");
+      rect.setAttribute("stroke-width", "1.5");
+      svg.appendChild(rect);
+
+      const txt = document.createElementNS(ns, "text");
+      txt.setAttribute("x", String(p.x + nodeW / 2));
+      txt.setAttribute("y", String(p.y + nodeH / 2 + 4));
+      txt.setAttribute("text-anchor", "middle");
+      txt.setAttribute("fill", "#eceef2");
+      txt.setAttribute("font-size", "12");
+      txt.textContent = n.label.slice(0, 20);
+      svg.appendChild(txt);
+    }
+    return svg;
+  }
+
   /**
-   * 100% DOM-safe inline Markdown renderer (zero HTML string concatenation / zero innerHTML).
-   * Strictly blocks javascript:, data:, vbscript:, and raw HTML tags (rendered as inert text).
+   * 100% DOM-safe inline Markdown renderer (zero innerHTML / zero eval).
+   * Strictly blocks javascript:, data:, vbscript:, and raw HTML tags.
    */
   function appendInlineMd(parent, raw) {
     const str = String(raw || "");
-    const tokenRe = /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+    const tokenRe = /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\$([^$\n]+)\$|\\\((.+?)\\\)|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
     let lastIdx = 0;
     let match;
 
@@ -560,13 +1027,11 @@
         parent.appendChild(document.createTextNode(str.slice(lastIdx, match.index)));
       }
       if (match[1] !== undefined && match[2] !== undefined) {
-        // Image ![alt](src)
         const alt = match[1];
         const src = match[2].trim();
         let resolved = "";
-        if (isSafeHttpUrl(src) || isSafeRelativeMediaUrl(src)) {
-          resolved = src;
-        } else if (!/^[a-z][a-z0-9+.-]*:/i.test(src)) {
+        if (isSafeHttpUrl(src) || isSafeRelativeMediaUrl(src)) resolved = src;
+        else if (!/^[a-z][a-z0-9+.-]*:/i.test(src)) {
           resolved = `${state.baseUrl}/api/media?path=${encodeURIComponent(src)}&token=${encodeURIComponent(state.token)}`;
         }
         if (resolved) {
@@ -574,12 +1039,12 @@
           img.src = resolved;
           img.alt = alt;
           img.loading = "lazy";
+          img.onclick = () => openLightbox(resolved);
           parent.appendChild(img);
         } else {
           parent.appendChild(document.createTextNode(match[0]));
         }
       } else if (match[3] !== undefined && match[4] !== undefined) {
-        // Link [label](href)
         const label = match[3];
         const href = match[4].trim();
         if (isSafeHttpUrl(href)) {
@@ -589,25 +1054,28 @@
           a.rel = "noopener noreferrer";
           parent.appendChild(a);
         } else if (/^file:\/\//i.test(href)) {
-          const chip = el("span", "md-file-chip", "📄 " + label);
+          const chip = el("button", "md-file-chip", "📄 " + label);
+          chip.type = "button";
           chip.title = href;
+          chip.onclick = () => openFileChip(href);
           parent.appendChild(chip);
         } else {
-          // Reject javascript:, vbscript:, data: links as plain text
           parent.appendChild(document.createTextNode(label));
         }
       } else if (match[5] !== undefined) {
         parent.appendChild(el("code", "", match[5]));
-      } else if (match[6] !== undefined) {
-        const strong = el("strong");
-        strong.appendChild(el("em", "", match[6]));
-        parent.appendChild(strong);
-      } else if (match[7] !== undefined) {
-        parent.appendChild(el("strong", "", match[7]));
+      } else if (match[6] !== undefined || match[7] !== undefined) {
+        parent.appendChild(renderMathDom(match[6] || match[7], false));
       } else if (match[8] !== undefined) {
-        parent.appendChild(el("del", "", match[8]));
+        const strong = el("strong");
+        strong.appendChild(el("em", "", match[8]));
+        parent.appendChild(strong);
       } else if (match[9] !== undefined) {
-        parent.appendChild(el("em", "", match[9]));
+        parent.appendChild(el("strong", "", match[9]));
+      } else if (match[10] !== undefined) {
+        parent.appendChild(el("del", "", match[10]));
+      } else if (match[11] !== undefined) {
+        parent.appendChild(el("em", "", match[11]));
       }
       lastIdx = tokenRe.lastIndex;
     }
@@ -617,9 +1085,6 @@
     }
   }
 
-  /**
-   * 100% DOM-safe block Markdown renderer returning a DocumentFragment.
-   */
   function renderMarkdownDom(md) {
     const tr = t();
     const frag = document.createDocumentFragment();
@@ -629,18 +1094,65 @@
     while (i < lines.length) {
       const line = lines[i];
 
-      // Fenced code block
-      if (line.trim().startsWith("```")) {
+      // Block math $$...$$ or \[...\]
+      if (/^\s*(\$\$|\\\[)/.test(line)) {
+        const closeMarker = line.trim().startsWith("\\[") ? "\\]" : "$$";
+        const firstBody = line.trim().slice(2);
+        if (firstBody.endsWith(closeMarker) && firstBody.length > 2) {
+          frag.appendChild(renderMathDom(firstBody.slice(0, -2), true));
+          i++;
+          continue;
+        }
+        const mathLines = firstBody ? [firstBody] : [];
+        i++;
+        while (i < lines.length && !lines[i].trim().endsWith(closeMarker)) {
+          mathLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) {
+          const tail = lines[i].trim().slice(0, -closeMarker.length);
+          if (tail) mathLines.push(tail);
+          i++;
+        }
+        frag.appendChild(renderMathDom(mathLines.join(" "), true));
+        continue;
+      }
+
+      // Collapsible <details><summary>...</summary>...</details> (pure text/markdown, zero HTML parsing)
+      if (/^\s*<details>/i.test(line)) {
+        i++;
+        let summaryText = "Details";
+        const bodyLines = [];
+        while (i < lines.length && !/^\s*<\/details>/i.test(lines[i])) {
+          const sumM = lines[i].match(/^\s*<summary>(.*?)<\/summary>\s*$/i);
+          if (sumM) summaryText = sumM[1];
+          else bodyLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        const det = el("details", "md-details");
+        det.appendChild(el("summary", "", summaryText));
+        det.appendChild(renderMarkdownDom(bodyLines.join("\n")));
+        frag.appendChild(det);
+        continue;
+      }
+
+      // Fenced code block (including mermaid)
+      if (/^\s*(```|~~~)/.test(line)) {
+        const fence = line.trim().slice(0, 3);
         const lang = line.trim().slice(3).trim();
         const codeLines = [];
         i++;
-        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        while (i < lines.length && !lines[i].trim().startsWith(fence)) {
           codeLines.push(lines[i]);
           i++;
         }
         if (i < lines.length) i++;
         const codeText = codeLines.join("\n");
-
+        if (lang.toLowerCase() === "mermaid") {
+          frag.appendChild(renderMermaidCardDom(codeText));
+          continue;
+        }
         const wrap = el("div", "md-code-wrap");
         const hdr = el("div", "md-code-hdr");
         hdr.appendChild(el("span", "", lang || "code"));
@@ -730,45 +1242,28 @@
         continue;
       }
 
-      // Task list
-      if (/^\s*[-*]\s+\[[ xX]\]\s+/.test(line)) {
-        const ul = el("ul");
-        while (i < lines.length && /^\s*[-*]\s+\[[ xX]\]\s+/.test(lines[i])) {
-          const checked = /\[[xX]\]/.test(lines[i]);
-          const txt = lines[i].replace(/^\s*[-*]\s+\[[ xX]\]\s+/, "");
+      // Nested / Task / Unordered / Ordered Lists
+      const listMatch = line.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+      if (listMatch) {
+        const isOrdered = /\d+\./.test(listMatch[2]);
+        const listEl = el(isOrdered ? "ol" : "ul");
+        while (i < lines.length) {
+          const m = lines[i].match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+          if (!m) break;
+          const indent = Math.min(3, Math.floor(m[1].length / 2));
+          let txt = m[3];
+          const taskM = txt.match(/^\[([ xX])\]\s+(.*)$/);
           const li = el("li");
-          li.appendChild(document.createTextNode((checked ? "☑ " : "☐ ")));
+          if (indent > 0) li.style.marginLeft = (indent * 16) + "px";
+          if (taskM) {
+            li.appendChild(document.createTextNode(taskM[1].toLowerCase() === "x" ? "☑ " : "☐ "));
+            txt = taskM[2];
+          }
           appendInlineMd(li, txt);
-          ul.appendChild(li);
+          listEl.appendChild(li);
           i++;
         }
-        frag.appendChild(ul);
-        continue;
-      }
-
-      // Unordered list
-      if (/^\s*[-*]\s+/.test(line)) {
-        const ul = el("ul");
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          const li = el("li");
-          appendInlineMd(li, lines[i].replace(/^\s*[-*]\s+/, ""));
-          ul.appendChild(li);
-          i++;
-        }
-        frag.appendChild(ul);
-        continue;
-      }
-
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const ol = el("ol");
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          const li = el("li");
-          appendInlineMd(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
-          ol.appendChild(li);
-          i++;
-        }
-        frag.appendChild(ol);
+        frag.appendChild(listEl);
         continue;
       }
 
@@ -786,14 +1281,81 @@
     return frag;
   }
 
+  // --- Lightbox & file:/// Code Viewer ---
+  function openLightbox(url) {
+    const modal = $("lightbox-modal");
+    const img = $("lightbox-img");
+    if (!modal || !img) return;
+    img.src = url;
+    img.classList.remove("zoomed");
+    modal.classList.remove("hidden");
+  }
+  if ($("btn-lightbox-zoom")) $("btn-lightbox-zoom").onclick = () => $("lightbox-img").classList.toggle("zoomed");
+  if ($("btn-lightbox-close")) $("btn-lightbox-close").onclick = () => $("lightbox-modal").classList.add("hidden");
+
+  async function openFileChip(uri) {
+    const pid = $("sel-project").value;
+    if (!pid) return;
+    const raw = uri.replace(/^file:\/\/\/?/i, "");
+    const hashSplit = raw.split("#");
+    const filePath = decodeURIComponent(hashSplit[0]);
+    const lineMatch = (hashSplit[1] || "").match(/^L(\d+)(?:-L?(\d+))?/i);
+    const startLine = lineMatch ? parseInt(lineMatch[1], 10) : 0;
+    const endLine = lineMatch && lineMatch[2] ? parseInt(lineMatch[2], 10) : startLine;
+
+    const modal = $("file-viewer-modal");
+    const body = $("file-viewer-body");
+    $("file-viewer-title").textContent = filePath;
+    clearEl(body);
+    body.appendChild(el("div", "muted", "..."));
+    modal.classList.remove("hidden");
+
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(pid)}/file?path=${encodeURIComponent(filePath)}`);
+      clearEl(body);
+      const lines = String(data.content || "").split("\n");
+      let scrollTarget = null;
+      lines.forEach((lnText, idx) => {
+        const ln = idx + 1;
+        const isHl = startLine > 0 && ln >= startLine && ln <= endLine;
+        const row = el("div", "fv-line" + (isHl ? " hl" : ""));
+        row.appendChild(el("span", "fv-ln", String(ln)));
+        row.appendChild(el("span", "", lnText));
+        if (isHl && !scrollTarget) scrollTarget = row;
+        body.appendChild(row);
+      });
+      if (scrollTarget) scrollTarget.scrollIntoView({ block: "center" });
+    } catch (e) {
+      clearEl(body);
+      body.appendChild(el("div", "error-box", e.message));
+    }
+  }
+  if ($("btn-file-close")) $("btn-file-close").onclick = () => $("file-viewer-modal").classList.add("hidden");
+
+  // --- Sessions & WS Chat ---
   async function createSession(projectId) {
     const model = $("sel-model").value || "";
     const mode = $("sel-mode").value || "default";
+    const effort = $("sel-effort") ? ($("sel-effort").value || null) : null;
+    const useWt = Boolean($("chk-worktree") && $("chk-worktree").checked);
+    const carryWt = Boolean($("chk-carry-changes") && $("chk-carry-changes").checked);
     const res = await api("/api/sessions", {
       method: "POST",
-      body: JSON.stringify({ project_id: projectId, model, mode }),
+      body: JSON.stringify({
+        project_id: projectId,
+        model,
+        mode,
+        provider: state.provider,
+        reasoning_effort: effort,
+        use_worktree: useWt || carryWt,
+        carry_changes: carryWt
+      }),
     });
+    if ($("chk-carry-changes")) $("chk-carry-changes").checked = false;
     state.sessionId = res.session_id;
+    state.worktreeBranch = res.worktree_branch || "";
+    state.worktreePath = res.worktree_path || "";
+    updateWorktreeUi();
     state.lastEventId = 0;
     state.activityRow = null;
     state.assistantBubble = null;
@@ -863,7 +1425,6 @@
     row.style.fontSize = "12.5px";
     row.style.padding = "2px 0";
     row._steps = 0;
-    row._hasThought = false;
     $("chat-feed").appendChild(row);
     state.activityRow = row;
     return row;
@@ -895,13 +1456,16 @@
       case "session_state":
         setRunning(ev.status === "running" || ev.status === "cancelling");
         if (ev.title) $("chat-title").textContent = ev.title;
+        if (ev.provider && PROVIDER_META[ev.provider]) {
+          state.provider = ev.provider;
+          updateTopbarProviderBadge();
+        }
         break;
       case "user_message":
         if (!ev.client_msg_id) appendUserBubble(ev.text || "");
         break;
       case "thought_delta": {
         const row = ensureActivityRow();
-        row._hasThought = true;
         row.textContent = "● " + tr.thinkingNow;
         scrollFeed();
         break;
@@ -934,6 +1498,7 @@
           const img = el("img", "md-img");
           img.src = url;
           img.alt = ev.alt || "Image";
+          img.onclick = () => openLightbox(url);
           $("chat-feed").appendChild(img);
           scrollFeed();
         }
@@ -1016,6 +1581,8 @@
     $("approval-card").classList.add("hidden");
   }
 
+  $("prompt-input").addEventListener("input", saveComposerDraft);
+
   $("prompt-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -1035,6 +1602,7 @@
       const cid = "web_" + Date.now();
       appendUserBubble(text);
       $("prompt-input").value = "";
+      saveComposerDraft();
       setRunning(true);
       state.ws.send(JSON.stringify({ type: "prompt", text, client_msg_id: cid }));
     } catch (err) {
@@ -1043,20 +1611,117 @@
     }
   });
 
+  // --- Inline Web Speech API (Voice-to-Prompt EC-79) ---
+  function stopVoiceRecognition() {
+    state.voiceListening = false;
+    if ($("voice-bar")) $("voice-bar").classList.add("hidden");
+    if ($("mic-btn")) $("mic-btn").classList.remove("recording");
+    if (state.voiceRec) {
+      try { state.voiceRec.stop(); } catch {}
+    }
+  }
+
+  function startVoiceRecognition() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      handleEvent({ type: "error", message: t().voiceUnsupported });
+      return;
+    }
+    const rec = new SR();
+    state.voiceRec = rec;
+    state.voiceBaseDraft = ($("prompt-input").value || "").trimEnd();
+    const loc = state.voiceLocale || (state.lang === "vi" ? "vi-VN" : "en-US");
+    rec.lang = loc;
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.onstart = () => {
+      state.voiceListening = true;
+      if ($("voice-bar")) $("voice-bar").classList.remove("hidden");
+      if ($("mic-btn")) $("mic-btn").classList.add("recording");
+      if ($("btn-voice-lang")) $("btn-voice-lang").textContent = loc.startsWith("vi") ? "VI" : "EN";
+    };
+    rec.onresult = (ev) => {
+      let finals = "";
+      let interim = "";
+      for (let i = 0; i < ev.results.length; i++) {
+        const chunk = ev.results[i][0] ? ev.results[i][0].transcript : "";
+        if (ev.results[i].isFinal) finals += " " + chunk;
+        else interim += " " + chunk;
+      }
+      const spoken = (finals + interim).trim();
+      const base = state.voiceBaseDraft;
+      $("prompt-input").value = base ? (spoken ? base + " " + spoken : base) : spoken;
+      saveComposerDraft();
+    };
+    rec.onerror = () => stopVoiceRecognition();
+    rec.onend = () => stopVoiceRecognition();
+    rec.start();
+  }
+
+  if ($("mic-btn")) {
+    $("mic-btn").onclick = () => {
+      if (state.voiceListening) stopVoiceRecognition();
+      else startVoiceRecognition();
+    };
+  }
+  if ($("btn-voice-stop")) $("btn-voice-stop").onclick = stopVoiceRecognition;
+  if ($("btn-voice-lang")) {
+    $("btn-voice-lang").onclick = () => {
+      const cur = state.voiceLocale || (state.lang === "vi" ? "vi-VN" : "en-US");
+      state.voiceLocale = cur.startsWith("vi") ? "en-US" : "vi-VN";
+      $("btn-voice-lang").textContent = state.voiceLocale.startsWith("vi") ? "VI" : "EN";
+      if (state.voiceListening) {
+        stopVoiceRecognition();
+        startVoiceRecognition();
+      }
+    };
+  }
+
   $("stop-btn").addEventListener("click", () => {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: "cancel" }));
     }
   });
 
+  // --- Diff & Git Actions ---
+  function setGitMsg(msg, isErr = false) {
+    const box = $("git-status-msg");
+    if (!box) return;
+    if (!msg) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.textContent = msg;
+    box.style.color = isErr ? "var(--err)" : "var(--ok)";
+    box.classList.remove("hidden");
+  }
+
   async function loadDiff() {
     const pid = $("sel-project").value;
-    if (!pid) return;
+    if (!pid && !state.worktreeBranch) return;
+    updateWorktreeUi();
     const btn = $("btn-refresh-diff");
     setBtnSpin(btn, true);
     try {
-      const data = await api(`/api/projects/${encodeURIComponent(pid)}/diff`);
-      $("diff-branch").textContent = t().branch + " " + (data.branch || "-");
+      const diffUrl = (state.sessionId && state.worktreeBranch)
+        ? `/api/sessions/${encodeURIComponent(state.sessionId)}/diff`
+        : `/api/projects/${encodeURIComponent(pid)}/diff`;
+      const [data, br] = await Promise.all([
+        api(diffUrl),
+        pid ? api(`/api/projects/${encodeURIComponent(pid)}/git/branches`).catch(() => ({ branches: [], current: "" })) : Promise.resolve({ branches: [], current: "" })
+      ]);
+      const selBr = $("sel-branch");
+      if (selBr) {
+        clearEl(selBr);
+        const branches = br.branches || (data.branch ? [data.branch] : []);
+        for (const b of branches) {
+          const opt = document.createElement("option");
+          opt.value = b;
+          opt.textContent = b;
+          if (b === (br.current || data.branch)) opt.selected = true;
+          selBr.appendChild(opt);
+        }
+      }
       const filesEl = $("diff-files");
       clearEl(filesEl);
       for (const f of data.files || []) {
@@ -1068,53 +1733,478 @@
     }
   }
 
+  if ($("sel-branch")) {
+    $("sel-branch").addEventListener("change", async () => {
+      const pid = $("sel-project").value;
+      const branch = $("sel-branch").value;
+      if (!pid || !branch) return;
+      try {
+        await api(`/api/projects/${encodeURIComponent(pid)}/git/checkout`, {
+          method: "POST",
+          body: JSON.stringify({ branch })
+        });
+        setGitMsg("Checked out " + branch);
+        loadDiff();
+      } catch (e) {
+        setGitMsg(e.message, true);
+      }
+    });
+  }
+  if ($("btn-git-stage")) {
+    $("btn-git-stage").onclick = async () => {
+      const pid = $("sel-project").value;
+      if (!pid) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/stage`, {
+          method: "POST",
+          body: JSON.stringify({ paths: ["."] })
+        });
+        setGitMsg(res.message || "Staged");
+        loadDiff();
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+  if ($("btn-git-suggest")) {
+    $("btn-git-suggest").onclick = async () => {
+      const pid = $("sel-project").value;
+      if (!pid) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/suggest-commit`, { method: "POST", body: "{}" });
+        if (res.message) $("git-commit-msg").value = res.message;
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+  if ($("btn-git-commit")) {
+    $("btn-git-commit").onclick = async () => {
+      const pid = $("sel-project").value;
+      const message = $("git-commit-msg").value.trim();
+      if (!pid || !message) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/commit`, {
+          method: "POST",
+          body: JSON.stringify({ message })
+        });
+        $("git-commit-msg").value = "";
+        setGitMsg(res.message || "Committed");
+        loadDiff();
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+  if ($("btn-git-pull")) {
+    $("btn-git-pull").onclick = async () => {
+      const pid = $("sel-project").value;
+      if (!pid) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/pull`, { method: "POST", body: "{}" });
+        setGitMsg(res.message || "Pulled");
+        loadDiff();
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+  if ($("btn-git-push")) {
+    $("btn-git-push").onclick = async () => {
+      const pid = $("sel-project").value;
+      if (!pid) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/push`, { method: "POST", body: "{}" });
+        setGitMsg(res.message || "Pushed");
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+
+  // --- PWA Worktree Actions (EC-78) ---
+  function openWorktreeModal(title, lines, confirmEnabled, onConfirm) {
+    const modal = $("worktree-modal");
+    const body = $("wt-modal-body");
+    if (!modal || !body) return;
+    $("wt-modal-title").textContent = title;
+    clearEl(body);
+    for (const ln of lines) {
+      body.appendChild(el("div", "", ln));
+    }
+    const okBtn = $("btn-wt-modal-confirm");
+    okBtn.disabled = !confirmEnabled;
+    okBtn.onclick = async () => {
+      await onConfirm();
+      modal.classList.add("hidden");
+    };
+    $("btn-wt-modal-cancel").onclick = () => modal.classList.add("hidden");
+    modal.classList.remove("hidden");
+  }
+
+  if ($("btn-wt-carry")) {
+    $("btn-wt-carry").onclick = async () => {
+      if (!state.sessionId) return;
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/worktree/carry`, { method: "POST", body: "{}" });
+        state.sessionId = res.session_id;
+        state.worktreeBranch = res.worktree_branch || "";
+        state.worktreePath = res.worktree_path || "";
+        localStorage.setItem("gr_session", state.sessionId);
+        updateWorktreeUi();
+        setGitMsg("Moved to worktree " + state.worktreeBranch);
+        connectWs(state.sessionId);
+        loadConversations().catch(() => {});
+        loadDiff();
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+
+  if ($("btn-wt-merge")) {
+    $("btn-wt-merge").onclick = async () => {
+      if (!state.sessionId) return;
+      try {
+        const dry = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/worktree/merge`, {
+          method: "POST",
+          body: JSON.stringify({ dry_run: true, confirm: false })
+        });
+        const lines = dry.has_conflicts
+          ? [dry.message, ...(dry.conflict_files || []).map((f) => "• CONFLICT: " + f)]
+          : [dry.message, ...(dry.commit_subjects || []).slice(0, 6).map((s) => "• " + s)];
+        openWorktreeModal("Merge Worktree (Dry-Run)", lines, !dry.has_conflicts, async () => {
+          const merged = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/worktree/merge`, {
+            method: "POST",
+            body: JSON.stringify({ dry_run: false, confirm: true })
+          });
+          setGitMsg(merged.message || "Merged", Boolean(merged.has_conflicts));
+          loadDiff();
+        });
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+
+  if ($("btn-wt-delete")) {
+    $("btn-wt-delete").onclick = async () => {
+      if (!state.sessionId) return;
+      try {
+        const facts = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/worktree/facts`);
+        const lines = [
+          `Branch: ${facts.branch}`,
+          `Uncommitted: ${facts.uncommitted_files} | Untracked: ${facts.untracked_files}`,
+          `Branch-only commits: ${facts.branch_only_commits} | Active sessions: ${facts.active_sessions}`
+        ];
+        if (facts.stale_warning_gt_7d) lines.push(`Warning: worktree age is ${facts.age_days} days (> 7 days).`);
+        openWorktreeModal("Delete Git Worktree", lines, true, async () => {
+          const rm = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/worktree`, { method: "DELETE" });
+          state.worktreeBranch = "";
+          state.worktreePath = "";
+          updateWorktreeUi();
+          setGitMsg(rm.message || "Worktree updated");
+          loadConversations().catch(() => {});
+        });
+      } catch (e) { setGitMsg(e.message, true); }
+    };
+  }
+
+  // --- Multi-Provider Quota ---
+  function renderQuotaGroupCard(container, title, groups, rawText) {
+    if (!groups || groups.length === 0) {
+      if (rawText) container.appendChild(el("pre", "card", `${title}\n${rawText}`));
+      return;
+    }
+    for (const g of groups) {
+      const card = el("div", "card");
+      card.appendChild(el("strong", "", title ? `${title} · ${g.name || ""}` : (g.name || "")));
+      for (const b of g.buckets || []) {
+        const pct = Math.max(0, Math.min(100, Math.round((b.remaining_fraction || 0) * 100)));
+        const block = el("div");
+        block.style.marginTop = "8px";
+        const row = el("div");
+        row.style.display = "flex";
+        row.style.justifyContent = "space-between";
+        row.style.fontSize = "12px";
+        row.appendChild(el("span", "", b.name || ""));
+        row.appendChild(el("span", "", b.disabled ? "disabled" : pct + "%"));
+        block.appendChild(row);
+        const prog = el("div", "progress");
+        const bar = el("div");
+        bar.style.width = (b.disabled ? 0 : pct) + "%";
+        prog.appendChild(bar);
+        block.appendChild(prog);
+        card.appendChild(block);
+      }
+      container.appendChild(card);
+    }
+  }
+
   async function loadUsage() {
     const btn = $("btn-refresh-usage");
     setBtnSpin(btn, true);
     try {
-      const data = await api("/api/usage");
+      const data = await api("/api/usage?provider=all");
       const container = $("usage-cards");
       clearEl(container);
-      const groups = data.parsed?.groups || [];
-      if (groups.length === 0) {
-        container.appendChild(el("pre", "card", data.raw_text || t().noUsage));
-        return;
-      }
-      for (const g of groups) {
-        const card = el("div", "card");
-        card.appendChild(el("strong", "", g.name || ""));
-        for (const b of g.buckets || []) {
-          const pct = Math.max(0, Math.min(100, Math.round((b.remaining_fraction || 0) * 100)));
-          const block = el("div");
-          block.style.marginTop = "8px";
-
-          const row = el("div");
-          row.style.display = "flex";
-          row.style.justifyContent = "space-between";
-          row.style.fontSize = "12px";
-          row.appendChild(el("span", "", b.name || ""));
-          row.appendChild(el("span", "", b.disabled ? "disabled" : pct + "%"));
-          block.appendChild(row);
-
-          const prog = el("div", "progress");
-          const bar = el("div");
-          bar.style.width = (b.disabled ? 0 : pct) + "%";
-          prog.appendChild(bar);
-          block.appendChild(prog);
-
-          card.appendChild(block);
+      const byProv = data.by_provider || {};
+      const keys = Object.keys(byProv);
+      if (keys.length > 0) {
+        for (const k of keys) {
+          const entry = byProv[k] || {};
+          const pm = providerMeta(k);
+          renderQuotaGroupCard(container, pm.label, entry.parsed?.groups || [], entry.raw_text || "");
         }
-        container.appendChild(card);
+      } else {
+        renderQuotaGroupCard(container, "", data.parsed?.groups || [], data.raw_text || "");
+      }
+      if (container.childNodes.length === 0) {
+        container.appendChild(el("pre", "card", t().noUsage));
       }
     } finally {
       setBtnSpin(btn, false);
     }
   }
 
+  // --- Remote Task Terminal ANSI ---
+  function appendAnsiText(container, text) {
+    const ansiRe = /\x1b\[([0-9;]*)m/g;
+    let last = 0;
+    let cls = "";
+    let m;
+    const mapCls = (codes) => {
+      const parts = codes.split(";").map(Number);
+      if (parts.includes(0)) return "";
+      let next = cls;
+      for (const c of parts) {
+        if (c === 1) next += " ansi-bold";
+        else if (c === 31 || c === 91) next = "ansi-red";
+        else if (c === 32 || c === 92) next = "ansi-green";
+        else if (c === 33 || c === 93) next = "ansi-yellow";
+        else if (c === 34 || c === 94) next = "ansi-blue";
+        else if (c === 35 || c === 95) next = "ansi-magenta";
+        else if (c === 36 || c === 96) next = "ansi-cyan";
+      }
+      return next.trim();
+    };
+    while ((m = ansiRe.exec(text)) !== null) {
+      if (m.index > last) {
+        const chunk = text.slice(last, m.index);
+        container.appendChild(cls ? el("span", cls, chunk) : document.createTextNode(chunk));
+      }
+      cls = mapCls(m[1]);
+      last = ansiRe.lastIndex;
+    }
+    if (last < text.length) {
+      const chunk = text.slice(last);
+      container.appendChild(cls ? el("span", cls, chunk) : document.createTextNode(chunk));
+    }
+    container.scrollTop = container.scrollHeight;
+  }
+
+  async function loadTasks() {
+    const pid = $("sel-project").value;
+    if (!pid) return;
+    const sel = $("sel-task");
+    clearEl(sel);
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(pid)}/tasks`);
+      const tasks = data.tasks || [];
+      if (tasks.length === 0) {
+        sel.appendChild(el("option", "", t().noTasks));
+        return;
+      }
+      for (const tk of tasks) {
+        const opt = document.createElement("option");
+        opt.value = tk.id;
+        opt.textContent = `${tk.label} (${tk.command})`;
+        sel.appendChild(opt);
+      }
+    } catch {}
+  }
+
+  if ($("btn-term-clear")) $("btn-term-clear").onclick = () => clearEl($("term-output"));
+  if ($("btn-stop-task")) {
+    $("btn-stop-task").onclick = () => {
+      if (state.taskWs && state.taskWs.readyState === WebSocket.OPEN) {
+        state.taskWs.send(JSON.stringify({ type: "cancel" }));
+      }
+    };
+  }
+  if ($("btn-run-task")) {
+    $("btn-run-task").onclick = async () => {
+      const pid = $("sel-project").value;
+      const taskId = $("sel-task").value;
+      if (!pid || !taskId) return;
+      if (state.taskWs) { try { state.taskWs.close(); } catch {} }
+      const out = $("term-output");
+      appendAnsiText(out, `\x1b[36m$ ${taskId}\x1b[0m\n`);
+      $("btn-stop-task").classList.remove("hidden");
+      const ticket = await requestWsTicket();
+      const wsBase = state.baseUrl.replace(/^http/i, "ws");
+      const url = ticket
+        ? `${wsBase}/ws/projects/${encodeURIComponent(pid)}/tasks/stream?ticket=${encodeURIComponent(ticket)}&task_id=${encodeURIComponent(taskId)}`
+        : `${wsBase}/ws/projects/${encodeURIComponent(pid)}/tasks/stream?task_id=${encodeURIComponent(taskId)}`;
+      const ws = new WebSocket(url);
+      state.taskWs = ws;
+      ws.onopen = () => {
+        if (!ticket) ws.send(JSON.stringify({ type: "auth", token: state.token }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "task_output" && msg.chunk) appendAnsiText(out, msg.chunk);
+          if (msg.type === "task_finished") {
+            appendAnsiText(out, `\n\x1b[${msg.success ? "32" : "31"}m[exit ${msg.exit_code}]\x1b[0m\n`);
+            $("btn-stop-task").classList.add("hidden");
+          }
+        } catch {}
+      };
+      ws.onclose = () => $("btn-stop-task").classList.add("hidden");
+    };
+  }
+
+  // --- Web Push (RFC 8291 VAPID) ---
+  function b64urlToUint8Array(b64url) {
+    const pad = "=".repeat((4 - (b64url.length % 4)) % 4);
+    const b64 = (b64url + pad).replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function arrayBufToB64url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  if ($("btn-web-push")) {
+    $("btn-web-push").onclick = async () => {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+      const btn = $("btn-web-push");
+      setBtnSpin(btn, true);
+      try {
+        if (state.pushSubId) {
+          await api(`/api/push/subscriptions/${encodeURIComponent(state.pushSubId)}`, { method: "DELETE" });
+          state.pushSubId = "";
+          localStorage.removeItem("gr_push_sub_id");
+          updatePwaControlButtons();
+          return;
+        }
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") return;
+        const reg = await navigator.serviceWorker.ready;
+        const vapid = await api("/api/push/vapid-public-key");
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: b64urlToUint8Array(vapid.public_key)
+        });
+        const p256dh = arrayBufToB64url(sub.getKey("p256dh"));
+        const auth = arrayBufToB64url(sub.getKey("auth"));
+        const saved = await api("/api/push/subscriptions", {
+          method: "POST",
+          body: JSON.stringify({
+            channel: "web_push",
+            endpoint: sub.endpoint,
+            p256dh,
+            auth,
+            device_name: "PWA Safari/Chrome"
+          })
+        });
+        state.pushSubId = saved.subscription?.id || "active";
+        localStorage.setItem("gr_push_sub_id", state.pushSubId);
+        updatePwaControlButtons();
+      } finally {
+        setBtnSpin(btn, false);
+      }
+    };
+  }
+
+  // --- WebAuthn Face ID / Touch ID Lock ---
+  function showLockOverlay() {
+    if (!state.webAuthnCredId || !state.token) return;
+    state.locked = true;
+    $("lock-error").classList.add("hidden");
+    $("lock-overlay").classList.remove("hidden");
+  }
+
+  async function triggerWebAuthnUnlock() {
+    if (!window.PublicKeyCredential || !state.webAuthnCredId) return;
+    try {
+      const challenge = new Uint8Array(32);
+      crypto.getRandomValues(challenge);
+      await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          allowCredentials: [{ type: "public-key", id: b64urlToUint8Array(state.webAuthnCredId) }],
+          userVerification: "required",
+          timeout: 60000
+        }
+      });
+      state.locked = false;
+      $("lock-overlay").classList.add("hidden");
+    } catch (e) {
+      $("lock-error").textContent = e.message || "Biometric check failed";
+      $("lock-error").classList.remove("hidden");
+    }
+  }
+
+  if ($("btn-unlock-biometric")) $("btn-unlock-biometric").onclick = triggerWebAuthnUnlock;
+
+  if ($("btn-webauthn-lock")) {
+    $("btn-webauthn-lock").onclick = async () => {
+      if (!window.PublicKeyCredential) return;
+      if (state.webAuthnCredId) {
+        state.webAuthnCredId = "";
+        localStorage.removeItem("gr_webauthn_cred");
+        updatePwaControlButtons();
+        return;
+      }
+      try {
+        const challenge = new Uint8Array(32);
+        const userId = new Uint8Array(16);
+        crypto.getRandomValues(challenge);
+        crypto.getRandomValues(userId);
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge,
+            rp: { name: "Gravity Remote" },
+            user: { id: userId, name: "gravity-user", displayName: "Gravity Remote User" },
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+            authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+            timeout: 60000
+          }
+        });
+        if (cred && cred.rawId) {
+          state.webAuthnCredId = arrayBufToB64url(cred.rawId);
+          localStorage.setItem("gr_webauthn_cred", state.webAuthnCredId);
+          updatePwaControlButtons();
+        }
+      } catch (e) {
+        handleEvent({ type: "error", message: e.message || "WebAuthn unavailable" });
+      }
+    };
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      state.lastHiddenAt = Date.now();
+    } else if (state.webAuthnCredId && state.lastHiddenAt > 0 && (Date.now() - state.lastHiddenAt) > 120000) {
+      showLockOverlay();
+    }
+  });
+
+  // --- Service Worker Registration & Notification Deep-Link ---
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (msg && msg.type === "gravity_deeplink" && msg.sessionId) {
+        if (msg.provider && PROVIDER_META[msg.provider]) setActiveProvider(msg.provider);
+        state.sessionId = msg.sessionId;
+        localStorage.setItem("gr_session", state.sessionId);
+        showPanel("chat");
+        connectWs(state.sessionId);
+      }
+    });
+  }
+
   $("btn-refresh-diff").addEventListener("click", loadDiff);
   $("btn-refresh-usage").addEventListener("click", loadUsage);
 
   applyLang();
+  restoreComposerDraft();
+  updateWorktreeUi();
   if (state.token) showMainScreen().catch(() => showPairScreen(""));
   else showPairScreen("");
 })();

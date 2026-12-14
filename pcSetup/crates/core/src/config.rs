@@ -276,12 +276,24 @@ pub fn pc_identity_file_path() -> PathBuf {
     app_data_dir().join("pc_identity.dpapi")
 }
 
+pub fn vapid_file_path() -> PathBuf {
+    app_data_dir().join("vapid.json")
+}
+
+pub fn push_subscriptions_file_path() -> PathBuf {
+    app_data_dir().join("push_subscriptions.dpapi")
+}
+
 pub fn audit_log_file_path() -> PathBuf {
     app_data_dir().join("audit.jsonl")
 }
 
 pub fn sessions_dir() -> PathBuf {
     app_data_dir().join("sessions")
+}
+
+pub fn worktrees_dir() -> PathBuf {
+    app_data_dir().join("worktrees")
 }
 
 pub fn attachments_dir(session_id: &str) -> PathBuf {
