@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
@@ -15,6 +15,107 @@ use crate::agy::AGY_QUIET_ENVS;
 use crate::win::ProcessJobObject;
 #[cfg(windows)]
 use crate::win::HIDDEN_BG_CREATION_FLAGS;
+
+/// Hard NDJSON line limit (32 MiB) preventing OOM on pathological CLI output (EC-80).
+pub const MAX_NDJSON_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+/// Cross-provider environment prefixes scrubbed when launching Antigravity ACP subprocesses.
+pub const CROSS_PROVIDER_ENV_PREFIXES: &[&str] = &[
+    "CLAUDE_",
+    "ANTHROPIC_",
+    "OPENAI_",
+    "CODEX_",
+    "GEMINI_",
+    "GOOGLE_",
+];
+
+pub fn should_scrub_agy_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    CROSS_PROVIDER_ENV_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+}
+
+/// Removes cross-provider env vars from `cmd` without touching the parent process environment.
+pub fn scrub_cross_provider_env(cmd: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if let Some(k_str) = k.to_str() {
+            if should_scrub_agy_env_key(k_str) {
+                cmd.env_remove(k);
+            }
+        }
+    }
+}
+
+/// Detects Antigravity's false-success `end_turn` text `"Verification required"` (EC-80)
+/// so callers classify it as `auth_verification` without clearing signed-in state.
+pub fn is_false_success_verification_required(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let stripped: String = trimmed
+        .chars()
+        .skip_while(|c| !c.is_alphanumeric())
+        .collect::<String>();
+    let stripped = stripped
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    stripped == "verification required"
+}
+
+/// Reads a single NDJSON line up to `max_bytes`. If a line exceeds `max_bytes`, drains the
+/// remainder of that line until `\n` and returns `Ok(Some(Err(oversize_msg)))` without OOM.
+pub async fn read_bounded_ndjson_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<Result<String, String>>> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut total = 0usize;
+    let mut oversized = false;
+
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if total == 0 && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if !oversized {
+                if total + take <= max_bytes {
+                    buf.extend_from_slice(&available[..take]);
+                } else {
+                    oversized = true;
+                }
+            }
+            reader.consume(take);
+            break;
+        } else {
+            let chunk_len = available.len();
+            if !oversized {
+                if total + chunk_len <= max_bytes {
+                    buf.extend_from_slice(available);
+                    total += chunk_len;
+                } else {
+                    oversized = true;
+                    buf.clear();
+                }
+            }
+            reader.consume(chunk_len);
+        }
+    }
+
+    if oversized {
+        return Ok(Some(Err(format!(
+            "NDJSON frame exceeded {} bytes limit and was dropped safely",
+            max_bytes
+        ))));
+    }
+    Ok(Some(Ok(String::from_utf8_lossy(&buf).into_owned())))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpConversationSummary {
@@ -76,6 +177,7 @@ impl AcpProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        scrub_cross_provider_env(&mut cmd);
         for (k, v) in AGY_QUIET_ENVS {
             cmd.env(k, v);
         }
@@ -110,17 +212,31 @@ impl AcpProcess {
         let (tx, rx) = mpsc::channel::<AcpIncoming>(256);
 
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(msg) = classify_jsonrpc_message(val) {
-                        if tx.send(msg).await.is_err() {
-                            break;
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(frame)) =
+                read_bounded_ndjson_line(&mut reader, MAX_NDJSON_FRAME_BYTES).await
+            {
+                match frame {
+                    Ok(line) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
                         }
+                        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                            if let Some(msg) = classify_jsonrpc_message(val) {
+                                if tx.send(msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(oversize_err) => {
+                        let _ = tx
+                            .send(AcpIncoming::Notification {
+                                method: "gravity/frame_oversized".to_string(),
+                                params: json!({ "message": oversize_err }),
+                            })
+                            .await;
                     }
                 }
             }
@@ -796,5 +912,31 @@ mod tests {
         assert_eq!(rows[1].session_id, "conv-2");
         assert_eq!(rows[1].app_data_dir, "antigravity-cli");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_ec80_env_scrub_verification_classifier_and_bounded_ndjson() {
+        assert!(should_scrub_agy_env_key("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert!(should_scrub_agy_env_key("ANTHROPIC_API_KEY"));
+        assert!(should_scrub_agy_env_key("OPENAI_API_KEY"));
+        assert!(should_scrub_agy_env_key("CODEX_HOME"));
+        assert!(should_scrub_agy_env_key("GEMINI_API_KEY"));
+        assert!(should_scrub_agy_env_key("GOOGLE_APPLICATION_CREDENTIALS"));
+        assert!(!should_scrub_agy_env_key("PATH"));
+        assert!(!should_scrub_agy_env_key("LOCALAPPDATA"));
+
+        assert!(is_false_success_verification_required("Verification required"));
+        assert!(is_false_success_verification_required("  ⚠️ Verification required. \n"));
+        assert!(!is_false_success_verification_required("Verification required to run cargo test, done."));
+
+        let data = b"{\"ok\":1}\n{\"huge\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n{\"ok\":2}\n";
+        let mut reader = tokio::io::BufReader::new(&data[..]);
+        let r1 = read_bounded_ndjson_line(&mut reader, 20).await.unwrap().unwrap().unwrap();
+        assert_eq!(r1.trim(), "{\"ok\":1}");
+        let r2 = read_bounded_ndjson_line(&mut reader, 20).await.unwrap().unwrap();
+        assert!(r2.is_err());
+        let r3 = read_bounded_ndjson_line(&mut reader, 20).await.unwrap().unwrap().unwrap();
+        assert_eq!(r3.trim(), "{\"ok\":2}");
+        assert!(read_bounded_ndjson_line(&mut reader, 20).await.unwrap().is_none());
     }
 }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -209,6 +210,22 @@ sealed class WsEvent {
         val syncVersion: Long = 0L,
     ) : WsEvent()
 
+    data class QuotaNearLimit(
+        override val eventId: Long = 0L,
+        val provider: String = "",
+        val bucket: String = "",
+        val planTier: String = "",
+        val remainingPct: Double = 0.0,
+        val thresholdPct: Double = 0.0,
+        val resetsAt: String? = null,
+        val message: String = "",
+    ) : WsEvent()
+
+    data class RateLimitsUpdated(
+        override val eventId: Long = 0L,
+        val provider: String = "",
+    ) : WsEvent()
+
     data class SyncDelta(
         override val eventId: Long = 0L,
         val projectsV: Long = 0L,
@@ -228,6 +245,69 @@ sealed class WsEvent {
     data class Pong(
         override val eventId: Long = 0L,
         val ts: Long = 0L,
+    ) : WsEvent()
+
+    data class StateReconcile(
+        override val eventId: Long = 0L,
+        val epoch: Long = 1L,
+        val seq: Long = 0L,
+        val effectiveStatus: String = "idle",
+        val baseActivity: String = "idle",
+        val cancelledGateIds: List<String> = emptyList(),
+        val planSteps: List<PlanStepItem> = emptyList(),
+        val queue: List<QueuedPromptEntryDto> = emptyList(),
+        val queuePaused: Boolean = false,
+        val steers: List<SteerEntryDto> = emptyList(),
+        val asidesCount: Int = 0,
+        val codeReview: CodeReviewSnapshotDto? = null,
+    ) : WsEvent()
+
+    data class WrapUpCard(
+        override val eventId: Long = 0L,
+        val runId: String = "",
+        val summary: String = "",
+        val question: String? = null,
+        val actions: List<WrapUpActionDto> = emptyList(),
+    ) : WsEvent()
+
+    data class CodeReviewReport(
+        override val eventId: Long = 0L,
+        val review: CodeReviewSnapshotDto,
+    ) : WsEvent()
+
+    data class AsideReply(
+        override val eventId: Long = 0L,
+        val aside: AsideEntryDto,
+    ) : WsEvent()
+
+    data class SteerUpdated(
+        override val eventId: Long = 0L,
+        val steer: SteerEntryDto? = null,
+        val steers: List<SteerEntryDto> = emptyList(),
+    ) : WsEvent()
+
+    data class QueueUpdated(
+        override val eventId: Long = 0L,
+        val paused: Boolean = false,
+        val reason: String? = null,
+        val queue: List<QueuedPromptEntryDto> = emptyList(),
+    ) : WsEvent()
+
+    data class PromptUnsent(
+        override val eventId: Long = 0L,
+        val text: String = "",
+        val clientMsgId: String? = null,
+    ) : WsEvent()
+
+    data class ForkContext(
+        override val eventId: Long = 0L,
+        val sourceSessionId: String = "",
+        val sourceProvider: String = "",
+        val targetProvider: String = "",
+        val turnIndex: Int = 0,
+        val carryBytes: Int = 0,
+        val codexTwoHop: Boolean = false,
+        val carryPreview: String = "",
     ) : WsEvent()
 
     data class PcEventEnvelope(
@@ -298,6 +378,44 @@ object WsProtocol {
 
     fun encodePing(): String =
         JsonObject(mapOf("type" to JsonPrimitive("ping"))).toString()
+
+    fun encodeSteer(text: String, mode: String = "next_stop"): String =
+        JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("steer"),
+                "text" to JsonPrimitive(text),
+                "mode" to JsonPrimitive(mode),
+            )
+        ).toString()
+
+    fun encodeSteerWithdraw(steerId: String): String =
+        JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("steer_withdraw"),
+                "steer_id" to JsonPrimitive(steerId),
+            )
+        ).toString()
+
+    fun encodeSteerSendNow(steerId: String): String =
+        JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("steer_send_now"),
+                "steer_id" to JsonPrimitive(steerId),
+            )
+        ).toString()
+
+    fun encodeQueueAction(
+        actionType: String,
+        text: String? = null,
+        queueId: String? = null,
+        direction: String? = null,
+    ): String {
+        val map = linkedMapOf<String, JsonElement>("type" to JsonPrimitive(actionType))
+        if (!text.isNullOrBlank()) map["text"] = JsonPrimitive(text)
+        if (!queueId.isNullOrBlank()) map["queue_id"] = JsonPrimitive(queueId)
+        if (!direction.isNullOrBlank()) map["direction"] = JsonPrimitive(direction)
+        return JsonObject(map).toString()
+    }
 
     fun encodeSyncHello(
         projectsV: Long,
@@ -528,6 +646,20 @@ object WsProtocol {
                 provider = obj.str("provider").takeIf { it.isNotBlank() },
                 syncVersion = obj["sync_version"]?.jsonPrimitive?.longOrNull ?: 0L,
             )
+            "quota_near_limit" -> WsEvent.QuotaNearLimit(
+                eventId = eventId,
+                provider = obj.str("provider"),
+                bucket = obj.str("bucket"),
+                planTier = obj.str("plan_tier"),
+                remainingPct = obj["remaining_pct"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                thresholdPct = obj["threshold_pct"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                resetsAt = obj.str("resets_at").takeIf { it.isNotBlank() },
+                message = obj.str("message"),
+            )
+            "rate_limits_updated" -> WsEvent.RateLimitsUpdated(
+                eventId = eventId,
+                provider = obj.str("provider"),
+            )
             "sync_delta" -> {
                 val v = obj["versions"] as? JsonObject
                 WsEvent.SyncDelta(
@@ -549,6 +681,86 @@ object WsProtocol {
             "pong" -> WsEvent.Pong(
                 eventId = eventId,
                 ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "state_reconcile" -> {
+                val snap = runCatching {
+                    json.decodeFromJsonElement(ReconcileSnapshotDto.serializer(), obj)
+                }.getOrElse { ReconcileSnapshotDto() }
+                WsEvent.StateReconcile(
+                    eventId = eventId,
+                    epoch = snap.epoch,
+                    seq = snap.seq,
+                    effectiveStatus = snap.effective_status,
+                    baseActivity = snap.base_activity,
+                    cancelledGateIds = snap.cancelled_gate_ids,
+                    planSteps = snap.plan_steps,
+                    queue = snap.queue,
+                    queuePaused = snap.queue_paused,
+                    steers = snap.steers,
+                    asidesCount = snap.asides_count,
+                    codeReview = snap.code_review,
+                )
+            }
+            "wrap_up_card" -> {
+                val dto = runCatching {
+                    json.decodeFromJsonElement(WrapUpCardDto.serializer(), obj)
+                }.getOrElse { WrapUpCardDto() }
+                WsEvent.WrapUpCard(
+                    eventId = eventId,
+                    runId = dto.run_id,
+                    summary = dto.summary,
+                    question = dto.question,
+                    actions = dto.actions,
+                )
+            }
+            "code_review_report" -> {
+                val revEl = obj["review"] ?: obj
+                val rev = runCatching {
+                    json.decodeFromJsonElement(CodeReviewSnapshotDto.serializer(), revEl)
+                }.getOrElse { CodeReviewSnapshotDto() }
+                WsEvent.CodeReviewReport(eventId = eventId, review = rev)
+            }
+            "aside_reply" -> {
+                val asideEl = obj["aside"] ?: obj
+                val entry = runCatching {
+                    json.decodeFromJsonElement(AsideEntryDto.serializer(), asideEl)
+                }.getOrElse { AsideEntryDto() }
+                WsEvent.AsideReply(eventId = eventId, aside = entry)
+            }
+            "steer_updated" -> {
+                val steer = obj["steer"]?.let {
+                    runCatching { json.decodeFromJsonElement(SteerEntryDto.serializer(), it) }.getOrNull()
+                }
+                val steers = (obj["steers"] as? JsonArray)?.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement(SteerEntryDto.serializer(), el) }.getOrNull()
+                }.orEmpty()
+                WsEvent.SteerUpdated(eventId = eventId, steer = steer, steers = steers)
+            }
+            "queue_updated" -> {
+                val queue = (obj["queue"] as? JsonArray)?.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement(QueuedPromptEntryDto.serializer(), el) }.getOrNull()
+                }.orEmpty()
+                WsEvent.QueueUpdated(
+                    eventId = eventId,
+                    paused = obj["paused"]?.jsonPrimitive?.booleanOrNull == true,
+                    reason = obj.str("reason").takeIf { it.isNotBlank() },
+                    queue = queue,
+                )
+            }
+            "prompt_unsent" -> WsEvent.PromptUnsent(
+                eventId = eventId,
+                text = obj.str("text"),
+                clientMsgId = obj.str("client_msg_id").takeIf { it.isNotBlank() },
+            )
+            "fork_context" -> WsEvent.ForkContext(
+                eventId = eventId,
+                sourceSessionId = obj.str("source_session_id"),
+                sourceProvider = obj.str("source_provider"),
+                targetProvider = obj.str("target_provider"),
+                turnIndex = obj["turn_index"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+                carryBytes = obj["carry_bytes"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+                codexTwoHop = obj["codex_two_hop"]?.jsonPrimitive?.booleanOrNull == true,
+                carryPreview = obj.str("carry_preview"),
             )
             "pc_event" -> {
                 val innerObj = obj["event"] as? JsonObject ?: return null

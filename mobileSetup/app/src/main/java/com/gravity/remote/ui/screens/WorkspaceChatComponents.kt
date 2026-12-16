@@ -190,6 +190,7 @@ sealed class DisplayChatRow {
         val isCurrentlyThinking: Boolean,
         val toolCount: Int,
         val thoughtCount: Int,
+        val editFiles: List<String> = emptyList(),
     ) : DisplayChatRow()
 }
 
@@ -221,6 +222,17 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
         }
         val toolCount = buffer.count { it is ChatItem.ToolCallItem }
         val thoughtCount = buffer.count { it is ChatItem.ThoughtBlock }
+        val editFiles = buffer.filterIsInstance<ChatItem.ToolCallItem>()
+            .filter {
+                it.diffNew != null || it.diffOld != null ||
+                    it.kind.equals("edit", ignoreCase = true) ||
+                    it.name.contains("edit", ignoreCase = true) ||
+                    it.name.contains("write", ignoreCase = true)
+            }
+            .flatMap { it.locations }
+            .map { it.substringAfterLast('/').substringAfterLast('\\') }
+            .filter { it.isNotBlank() }
+            .distinct()
         out += DisplayChatRow.ActivityGroup(
             id = uniqueId("act_$firstId"),
             steps = buffer.toList(),
@@ -228,6 +240,7 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
             isCurrentlyThinking = isCurrentlyThinking,
             toolCount = toolCount,
             thoughtCount = thoughtCount,
+            editFiles = editFiles,
         )
         buffer.clear()
     }
@@ -268,6 +281,13 @@ internal fun ActivityLineItem(
             "${activeTool.name}..."
         active && group.isCurrentlyThinking -> strings.activityThinkingNow
         active -> strings.activityExecutingNow
+        group.editFiles.isNotEmpty() -> {
+            val preview = group.editFiles.take(2).joinToString(", ")
+            val extra = if (group.editFiles.size > 2) " +${group.editFiles.size - 2}" else ""
+            // TurnGloss pill summary for compact activity rollup
+            if (strings.isVietnamese) "Đã sửa ${group.editFiles.size} tệp ($preview$extra) · ${group.toolCount} bước"
+            else "Edited ${group.editFiles.size} files ($preview$extra) · ${group.toolCount} steps"
+        }
         group.toolCount > 0 -> strings.activityDoneSteps(group.toolCount)
         else -> strings.activityThoughtDone
     }
@@ -670,6 +690,9 @@ internal fun ChatItemView(
     onCopyPlain: ((String) -> Unit)? = null,
     onEditUserMessage: ((String) -> Unit)? = null,
     onOpenMessageActions: ((Boolean, String) -> Unit)? = null,
+    onAskAside: ((String) -> Unit)? = null,
+    onBreakDown: ((String) -> Unit)? = null,
+    onForkTurn: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -813,6 +836,42 @@ internal fun ChatItemView(
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = "Export Markdown", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                             }
+                        }
+                        if (onAskAside != null) {
+                            Text(
+                                text = if (strings.isVietnamese) "Hỏi phụ" else "Aside",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onAskAside(item.text.take(220)) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (onBreakDown != null) {
+                            Text(
+                                text = "Break down",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onBreakDown(item.text.take(220)) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (onForkTurn != null) {
+                            Text(
+                                text = "Fork",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onForkTurn)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
                         }
                         val turnStats = formatTurnStats(item.durationMs, item.text.length)
                         if (turnStats != null) {

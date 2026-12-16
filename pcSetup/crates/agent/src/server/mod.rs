@@ -32,6 +32,7 @@ mod providers;
 mod push;
 pub mod security;
 mod tasks;
+mod timeline;
 mod transcribe;
 mod worktree;
 mod ws;
@@ -43,9 +44,10 @@ use host_control::{
 use media::{api_serve_local_media, api_serve_session_media};
 use projects::{
     api_create_project, api_delete_project, api_desktop_projects, api_git_branches,
-    api_git_checkout, api_git_commit, api_git_pull, api_git_push, api_git_stage,
-    api_git_suggest_commit, api_patch_project, api_project_capabilities, api_project_diff,
-    api_project_file, api_project_tree, api_projects,
+    api_git_checkout, api_git_commit, api_git_hunks, api_git_partial_commit, api_git_pull,
+    api_git_push, api_git_push_recover, api_git_stage, api_git_suggest_commit,
+    api_patch_project, api_project_capabilities, api_project_diff, api_project_file,
+    api_project_review_start, api_project_tree, api_projects,
 };
 use providers::{api_list_providers, api_refresh_provider};
 use push::{
@@ -89,6 +91,7 @@ pub struct AppState {
     pub sessions: Arc<SessionManager>,
     pub providers: Arc<ProviderRegistry>,
     pub push: Arc<crate::push_service::PushService>,
+    pub timeline: Arc<crate::timeline::TimelineStore>,
     pub host_update: Arc<Mutex<HostUpdateRuntimeState>>,
     config_mtime: Arc<Mutex<Option<SystemTime>>>,
     health_cache: Arc<RwLock<HealthSnapshotCache>>,
@@ -151,6 +154,13 @@ impl AppState {
             persist_state,
             false,
         ));
+        let timeline = Arc::new(if persist_state {
+            crate::timeline::TimelineStore::new()
+        } else {
+            crate::timeline::TimelineStore::new_in_dir(
+                std::env::temp_dir().join(format!("gr_test_timelines_{}", std::process::id())),
+            )
+        });
         let state = Self {
             config: cfg,
             persist_state,
@@ -161,6 +171,7 @@ impl AppState {
             sessions,
             providers,
             push,
+            timeline,
             host_update: Arc::new(Mutex::new(HostUpdateRuntimeState::default())),
             config_mtime: Arc::new(Mutex::new(initial_mtime)),
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
@@ -296,12 +307,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/{id}/git/branches", get(api_git_branches))
         .route("/api/projects/{id}/git/checkout", post(api_git_checkout))
         .route("/api/projects/{id}/git/suggest-commit", post(api_git_suggest_commit))
+        .route("/api/projects/{id}/git/hunks", get(api_git_hunks))
+        .route("/api/projects/{id}/git/partial-commit", post(api_git_partial_commit))
+        .route("/api/projects/{id}/git/push-recover", post(api_git_push_recover))
+        .route("/api/projects/{id}/review/start", post(api_project_review_start))
+        .route("/api/projects/{id}/timeline", get(timeline::api_project_timeline))
+        .route("/api/projects/{id}/timeline/{entry_id}", get(timeline::api_project_timeline_entry))
+        .route("/api/projects/{id}/gloss", get(timeline::api_project_gloss))
+        .route("/api/sessions/{id}/rewind/preview", post(timeline::api_session_rewind_preview))
+        .route("/api/sessions/{id}/rewind/execute", post(timeline::api_session_rewind_execute))
         .route("/api/projects/{id}/tasks", get(api_project_tasks))
         .route("/api/projects/{id}/tasks/run", post(api_run_project_task))
         .route("/ws/projects/{id}/tasks/stream", get(ws_project_task_stream))
         .route("/api/media", get(api_serve_local_media))
         .route("/api/models", get(api_models))
         .route("/api/usage", get(api_usage))
+        .route("/api/stats/insights", get(api_stats_insights))
         .route("/api/conversations", get(api_list_conversations))
         .route("/api/conversations/{id}/open", post(api_open_conversation))
         .route("/api/sessions", get(api_list_sessions).post(api_create_session))
@@ -311,6 +332,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/history", get(api_session_history))
         .route("/api/sessions/{id}/handoff", post(api_handoff_session))
+        .route("/api/sessions/{id}/burn-forecast", get(api_session_burn_forecast))
+        .route("/api/sessions/{id}/triage-stop", post(api_session_triage_stop))
+        .route("/api/sessions/{id}/aside", post(api_session_aside))
+        .route("/api/sessions/{id}/asides", get(api_session_list_asides))
+        .route("/api/sessions/{id}/steer", post(api_session_steer))
+        .route("/api/sessions/{id}/fork", post(api_session_fork))
+        .route("/api/sessions/{id}/reconcile", get(api_session_reconcile))
         .route("/api/sessions/{id}/media/{media_id}", get(api_serve_session_media))
         .route("/api/sessions/{id}/approvals/{request_id}", post(api_resolve_approval))
         .route("/api/sessions/{id}/diff", get(worktree::api_session_diff))
@@ -331,6 +359,16 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn run_server(state: AppState, bind_addr: SocketAddr) -> Result<(), String> {
+    let _app_mcp_guard = match crate::app_mcp::AppMcpServer::start(Arc::clone(&state.sessions)).await {
+        Ok(srv) => {
+            eprintln!("[gravity-agent] In-App Streamable-HTTP MCP listening on {}", srv.mcp_url());
+            Some(srv)
+        }
+        Err(e) => {
+            eprintln!("[gravity-agent] WARN: Failed to start In-App MCP server: {}", e);
+            None
+        }
+    };
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed binding {}: {}", bind_addr, e))?;
@@ -888,6 +926,8 @@ async fn api_usage(
         .ok()
         .and_then(|u| serde_json::to_value(u).ok())
         .unwrap_or(Value::Null);
+    let quota_store = state.sessions.quota_buckets_snapshot();
+    let near_limit = state.sessions.near_limit_alerts_snapshot();
     if let Some(obj) = base.as_object_mut() {
         obj.insert(
             "by_provider".to_string(),
@@ -897,8 +937,53 @@ async fn api_usage(
                 "codex": codex_snap,
             }),
         );
+        obj.insert("buckets".to_string(), json!(quota_store.buckets));
+        obj.insert("history_8d".to_string(), json!(quota_store.history_8d));
+        obj.insert("near_limit".to_string(), json!(near_limit));
     }
     Ok(Json(base))
+}
+
+async fn api_stats_insights(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let insights = state.sessions.cost_insights_snapshot();
+    Ok(Json(serde_json::to_value(insights).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_session_burn_forecast(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let forecast = state
+        .sessions
+        .session_burn_forecast(&id)
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(forecast).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_session_triage_stop(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let summary = state
+        .sessions
+        .triage_stop_session(&id)
+        .await
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "stopped": true, "session": summary })))
 }
 
 #[derive(Deserialize, Default)]
@@ -1219,4 +1304,207 @@ async fn api_handoff_session(
         "status": summary.status,
         "handoff_context_bytes": handoff_prompt.len(),
     })))
+}
+
+#[derive(Deserialize)]
+struct AsideQueryReq {
+    #[serde(default)]
+    anchor_message_id: Option<String>,
+    #[serde(default)]
+    anchor_snippet: Option<String>,
+    question: String,
+    #[serde(default)]
+    simple_mode: bool,
+    #[serde(default)]
+    break_down: bool,
+}
+
+async fn api_session_aside(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<AsideQueryReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let entry = state
+        .sessions
+        .run_aside_query(
+            &id,
+            body.anchor_message_id,
+            body.anchor_snippet,
+            body.question,
+            body.simple_mode,
+            body.break_down,
+        )
+        .map_err(|e| {
+            let code = if e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
+    Ok(Json(json!({ "aside": entry })))
+}
+
+async fn api_session_list_asides(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let asides = state.sessions.list_asides(&id).map_err(|e| {
+        (StatusCode::NOT_FOUND, Json(json!({ "error": e })))
+    })?;
+    Ok(Json(json!({ "asides": asides })))
+}
+
+#[derive(Deserialize)]
+struct SteerSessionReq {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    steer_id: Option<String>,
+    #[serde(default)]
+    queue_id: Option<String>,
+    #[serde(default)]
+    direction: Option<String>,
+}
+
+async fn api_session_steer(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SteerSessionReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let action = body.action.as_deref().unwrap_or("steer").trim();
+    match action {
+        "withdraw" => {
+            let sid = body.steer_id.as_deref().unwrap_or("");
+            let entry = state.sessions.withdraw_steer(&id, sid).map_err(|e| {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": e })))
+            })?;
+            Ok(Json(json!({ "ok": true, "steer": entry })))
+        }
+        "send_now" => {
+            let sid = body.steer_id.as_deref().unwrap_or("");
+            let entry = state.sessions.send_steer_now(&id, sid).await.map_err(|e| {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": e })))
+            })?;
+            Ok(Json(json!({ "ok": true, "steer": entry })))
+        }
+        "queue_add" | "queue_pause" | "queue_resume" | "queue_remove" | "queue_reorder" | "queue_steer_in" => {
+            let q_action = action.strip_prefix("queue_").unwrap_or("pause");
+            let payload = json!({
+                "text": body.text,
+                "queue_id": body.queue_id,
+                "direction": body.direction,
+            });
+            let snap = state.sessions.queue_action(&id, q_action, payload).await.map_err(|e| {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": e })))
+            })?;
+            Ok(Json(snap))
+        }
+        _ => {
+            let text = body.text.unwrap_or_default();
+            let mode = body.mode.unwrap_or_else(|| "next_stop".to_string());
+            let entry = state.sessions.steer_session(&id, text, mode).await.map_err(|e| {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": e })))
+            })?;
+            Ok(Json(json!({ "ok": true, "steer": entry })))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ForkSessionReq {
+    #[serde(default)]
+    turn_index: usize,
+    #[serde(default)]
+    target_provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    use_worktree: bool,
+}
+
+async fn api_session_fork(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ForkSessionReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let target_provider = match body.target_provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(ProviderId::from_str_loose(raw).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Unknown target_provider '{}'", raw) })),
+            )
+        })?),
+        None => None,
+    };
+    let (summary, carry_bytes) = state
+        .sessions
+        .fork_session_at_turn(
+            &id,
+            body.turn_index,
+            target_provider,
+            body.model,
+            body.mode,
+            body.use_worktree,
+        )
+        .await
+        .map_err(|e| {
+            let code = if e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "error": e })))
+        })?;
+    Ok(Json(json!({
+        "session_id": summary.id,
+        "source_session_id": id,
+        "turn_index": body.turn_index,
+        "project_id": summary.project_id,
+        "provider": summary.provider.as_str(),
+        "model": summary.model,
+        "mode": summary.mode,
+        "title": summary.title,
+        "status": summary.status,
+        "carry_bytes": carry_bytes,
+    })))
+}
+
+async fn api_session_reconcile(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let snap = state.sessions.reconcile_snapshot(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Session not found" })),
+        )
+    })?;
+    Ok(Json(snap))
 }

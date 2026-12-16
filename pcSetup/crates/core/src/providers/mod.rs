@@ -111,6 +111,30 @@ pub struct ProviderCapabilities {
     pub local_history_zero_spawn: bool,
     #[serde(default)]
     pub inline_diff: bool,
+    #[serde(default)]
+    pub modes: Vec<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub steer_lands: bool,
+    #[serde(default)]
+    pub steer_withdrawable: bool,
+    #[serde(default)]
+    pub asides: bool,
+    #[serde(default)]
+    pub rewind: bool,
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub carry_to: bool,
+    #[serde(default)]
+    pub limits: bool,
+    #[serde(default)]
+    pub schedules: bool,
+    #[serde(default)]
+    pub idle_compact: bool,
+    #[serde(default)]
+    pub in_app_mcp: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +278,10 @@ pub enum ProviderEvent {
     ContextUsage {
         used: u64,
         size: u64,
+    },
+    RateLimitsUpdated {
+        provider: ProviderId,
+        buckets: Value,
     },
     TurnComplete {
         finish_reason: String,

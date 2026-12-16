@@ -106,7 +106,11 @@
       </header>
 
       <main id="tab-chat" class="tab-panel active">
+        <div id="plan-card" class="plan-card hidden"></div>
+        <div id="turn-sticky" class="turn-sticky hidden"></div>
         <div id="chat-feed" class="chat-feed"></div>
+        <div id="wrap-up-card" class="wrap-up-card hidden"></div>
+        <div id="steer-queue-bar" class="steer-queue-bar hidden"></div>
 
         <div id="approval-card" class="approval-card hidden">
           <div class="approval-head">
@@ -123,6 +127,7 @@
         </div>
 
         <form id="composer" class="composer">
+          <div id="burn-forecast-bar" class="burn-forecast-bar hidden"></div>
           <div id="voice-bar" class="voice-bar hidden">
             <span class="voice-dot"></span>
             <span id="voice-status-lbl" style="flex:1;font-size:12px;">Đang nghe...</span>
@@ -150,11 +155,17 @@
             <button id="btn-git-suggest" type="button" class="btn btn-secondary">AI Commit Msg</button>
             <button id="btn-git-pull" type="button" class="btn btn-secondary">Pull</button>
             <button id="btn-git-push" type="button" class="btn btn-secondary">Push</button>
+            <button id="btn-git-hunks" type="button" class="btn btn-secondary">Hunks</button>
+            <button id="btn-review-start" type="button" class="btn btn-secondary">Review</button>
+            <button id="btn-open-timeline" type="button" class="btn btn-secondary">Timeline</button>
           </div>
           <div class="row-gap-xs">
             <input id="git-commit-msg" type="text" class="drawer-search" placeholder="Commit message..." style="flex:1;padding:8px 10px;font-size:13px;" />
             <button id="btn-git-commit" type="button" class="btn btn-primary">Commit</button>
           </div>
+          <div id="push-recovery-bar" class="steer-queue-bar hidden"></div>
+          <div id="review-findings-bar" class="steer-queue-bar hidden"></div>
+          <div id="hunks-panel" class="steer-queue-bar hidden"></div>
           <div id="worktree-bar" class="row-gap-xs hidden" style="flex-wrap:wrap;">
             <span id="wt-bar-branch" class="wt-chip"></span>
             <button id="btn-wt-carry" type="button" class="btn btn-secondary">⎇ Move to Worktree</button>
@@ -231,6 +242,46 @@
           <button id="btn-wt-modal-confirm" type="button" class="btn btn-primary">Xác nhận</button>
         </div>
       </div>
+    </div>
+
+    <div id="aside-modal" class="modal hidden">
+      <div class="modal-bar">
+        <span class="mono" style="font-size:13px;font-weight:600;">Side Chat (Read-Only)</span>
+        <div class="row-gap-xs">
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+            <input id="chk-aside-simple" type="checkbox" checked />
+            <span>Simple</span>
+          </label>
+          <button id="btn-aside-close" type="button" class="btn btn-secondary">✕</button>
+        </div>
+      </div>
+      <div id="aside-anchor-chip" class="aside-chip hidden"></div>
+      <div id="aside-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
+      <div class="composer" style="padding:10px;">
+        <div class="row-gap-xs">
+          <input id="aside-input" type="text" class="drawer-search" placeholder="Hỏi phụ (chỉ đọc)..." style="flex:1;padding:8px 10px;font-size:13px;" />
+          <button id="btn-aside-breakdown" type="button" class="btn btn-secondary">Break down</button>
+          <button id="btn-aside-send" type="button" class="btn btn-primary">Hỏi</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="fork-modal" class="modal hidden">
+      <div class="pair-card">
+        <div class="brand-badge">CROSS-ENGINE TURN FORK</div>
+        <h2 id="fork-modal-title" style="margin:0;">Fork Turn</h2>
+        <p class="muted" style="font-size:12.5px;">Chọn engine đích (mang tối đa 8 KB ngữ cảnh lượt):</p>
+        <div id="fork-engine-buttons" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <button id="btn-fork-cancel" type="button" class="btn btn-secondary full">Hủy</button>
+      </div>
+    </div>
+
+    <div id="timeline-modal" class="modal hidden">
+      <div class="modal-bar">
+        <span class="mono" style="font-size:13px;font-weight:600;">Time Machine (Two-Tier Rewind)</span>
+        <button id="btn-timeline-close" type="button" class="btn btn-secondary">✕</button>
+      </div>
+      <div id="timeline-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
     </div>
   </div>
   <script src="/app.js"></script>

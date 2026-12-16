@@ -1,11 +1,13 @@
 package com.gravity.remote.data.remote
 
 import android.os.Build
-import com.gravity.remote.data.model.ApiErrorResponse
+import com.gravity.remote.data.model.*
 import com.gravity.remote.data.model.ApprovalDecisionRequest
 import com.gravity.remote.data.model.ApprovalDecisionResponse
 import com.gravity.remote.data.model.ApproveMcpResponse
+import com.gravity.remote.data.model.BurnForecastDto
 import com.gravity.remote.data.model.ConversationsResponse
+import com.gravity.remote.data.model.CostInsightsResponse
 import com.gravity.remote.data.model.CreateProjectRequest
 import com.gravity.remote.data.model.CreateSessionRequest
 import com.gravity.remote.data.model.CreateSessionResponse
@@ -63,6 +65,7 @@ import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.SessionsResponse
 import com.gravity.remote.data.model.TranscribeRequest
 import com.gravity.remote.data.model.TranscribeResponse
+import com.gravity.remote.data.model.TriageStopResponse
 import com.gravity.remote.data.model.UsageResponse
 import com.gravity.remote.data.model.WorktreeCarryResponse
 import com.gravity.remote.data.model.WorktreeDeleteResponse
@@ -513,6 +516,33 @@ class GravityApiClient(
         }
     }
 
+    suspend fun getStatsInsights(baseUrl: String, token: String): CostInsightsResponse =
+        executeJson(baseUrl, "/api/stats/insights", "GET", token) {
+            json.decodeFromString<CostInsightsResponse>(it)
+        }
+
+    suspend fun getSessionBurnForecast(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): BurnForecastDto {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/burn-forecast", "GET", token) {
+            json.decodeFromString<BurnForecastDto>(it)
+        }
+    }
+
+    suspend fun triageStopSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): TriageStopResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/triage-stop", "POST", token, "{}") {
+            json.decodeFromString<TriageStopResponse>(it)
+        }
+    }
+
     suspend fun getConversations(
         baseUrl: String,
         token: String,
@@ -607,6 +637,194 @@ class GravityApiClient(
         return executeJson(baseUrl, "/api/sessions/$enc/worktree/carry", "POST", token, "{}") {
             json.decodeFromString<WorktreeCarryResponse>(it)
         }
+    }
+
+    suspend fun sendAside(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        req: AsideQueryRequest,
+    ): AsideQueryResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$enc/aside",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(req),
+        ) { json.decodeFromString<AsideQueryResponse>(it) }
+    }
+
+    suspend fun listAsides(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): AsidesListResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/asides", "GET", token) {
+            json.decodeFromString<AsidesListResponse>(it)
+        }
+    }
+
+    suspend fun steerSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        req: SteerRequest,
+    ): SteerResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$enc/steer",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(req),
+        ) { json.decodeFromString<SteerResponse>(it) }
+    }
+
+    suspend fun forkSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        req: ForkSessionRequest,
+    ): ForkSessionResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/api/sessions/$enc/fork",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(req),
+        ) { json.decodeFromString<ForkSessionResponse>(it) }
+    }
+
+    suspend fun reconcileSession(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+    ): ReconcileSnapshotDto {
+        val enc = encSeg(sessionId)
+        return executeJson(baseUrl, "/api/sessions/$enc/reconcile", "GET", token) {
+            json.decodeFromString<ReconcileSnapshotDto>(it)
+        }
+    }
+
+    suspend fun getProjectTimeline(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        sessionId: String? = null,
+    ): TimelineListResponse {
+        val enc = encSeg(projectId)
+        val q = if (!sessionId.isNullOrBlank()) "?session_id=${encSeg(sessionId)}" else ""
+        return executeJson(baseUrl, "/api/projects/$enc/timeline$q", "GET", token) {
+            json.decodeFromString<TimelineListResponse>(it)
+        }
+    }
+
+    suspend fun getProjectTimelineEntry(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        entryId: String,
+    ): TimelineEntryDetailResponse {
+        return executeJson(
+            baseUrl,
+            "/api/projects/${encSeg(projectId)}/timeline/${encSeg(entryId)}",
+            "GET",
+            token,
+        ) { json.decodeFromString<TimelineEntryDetailResponse>(it) }
+    }
+
+    suspend fun previewSessionRewind(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        req: RewindPreviewRequest,
+    ): RewindPreviewDto {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl,
+            "/api/sessions/$enc/rewind/preview",
+            "POST",
+            token,
+            json.encodeToString(req),
+        ) { json.decodeFromString<RewindPreviewDto>(it) }
+    }
+
+    suspend fun executeSessionRewind(
+        baseUrl: String,
+        token: String,
+        sessionId: String,
+        req: RewindPreviewRequest,
+    ): RewindExecuteResponse {
+        val enc = encSeg(sessionId)
+        return executeJson(
+            baseUrl,
+            "/api/sessions/$enc/rewind/execute",
+            "POST",
+            token,
+            json.encodeToString(req),
+        ) { json.decodeFromString<RewindExecuteResponse>(it) }
+    }
+
+    suspend fun getGitHunks(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+    ): GitHunksResponse {
+        val enc = encSeg(projectId)
+        return executeJson(baseUrl, "/api/projects/$enc/git/hunks", "GET", token) {
+            json.decodeFromString<GitHunksResponse>(it)
+        }
+    }
+
+    suspend fun partialHunkCommit(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        req: PartialCommitRequest,
+    ): PartialCommitResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl,
+            "/api/projects/$enc/git/partial-commit",
+            "POST",
+            token,
+            json.encodeToString(req),
+        ) { json.decodeFromString<PartialCommitResponse>(it) }
+    }
+
+    suspend fun recoverGitPush(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        req: PushRecoverRequest,
+    ): PushRecoverResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl,
+            "/api/projects/$enc/git/push-recover",
+            "POST",
+            token,
+            json.encodeToString(req),
+        ) { json.decodeFromString<PushRecoverResponse>(it) }
+    }
+
+    suspend fun startProjectReview(
+        baseUrl: String,
+        token: String,
+        projectId: String,
+        sessionId: String? = null,
+    ): StartReviewResponse {
+        val enc = encSeg(projectId)
+        return executeJson(
+            baseUrl,
+            "/api/projects/$enc/review/start",
+            "POST",
+            token,
+            json.encodeToString(StartReviewRequest(session_id = sessionId)),
+        ) { json.decodeFromString<StartReviewResponse>(it) }
     }
 
     suspend fun mergeWorktree(

@@ -582,11 +582,197 @@ pub(super) async fn api_git_push(
     verify_bearer_header(&headers, Some(&ip), &state)?;
     let cfg_snap = state.config_snapshot();
     let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
-    let msg = tokio::task::spawn_blocking(move || git_service::git_push(Path::new(&proj.path)))
+    let res = tokio::task::spawn_blocking(move || git_service::git_push(Path::new(&proj.path)))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    match res {
+        Ok(msg) => Ok(Json(json!({ "ok": true, "message": msg }))),
+        Err(err) => {
+            let diagnosis = git_service::diagnose_git_push_error(&err);
+            Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": err, "diagnosis": diagnosis })),
+            ))
+        }
+    }
+}
+
+pub(super) async fn api_git_hunks(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
+    let hunks = tokio::task::spawn_blocking(move || git_service::list_working_tree_hunks(Path::new(&proj.path)))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
-    Ok(Json(json!({ "ok": true, "message": msg })))
+    Ok(Json(json!({ "project_id": id, "hunks": hunks })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PartialCommitReq {
+    hunk_ids: Vec<String>,
+    message: String,
+    #[serde(default)]
+    ignore_warnings: bool,
+}
+
+pub(super) async fn api_git_partial_commit(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PartialCommitReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
+    let path_str = proj.path.clone();
+    let hunk_ids = body.hunk_ids.clone();
+    if !body.ignore_warnings {
+        let warnings = tokio::task::spawn_blocking({
+            let p = path_str.clone();
+            let h = hunk_ids.clone();
+            move || -> Result<Vec<String>, String> {
+                let all = git_service::list_working_tree_hunks(Path::new(&p))?;
+                Ok(git_service::detect_partial_commit_build_break(&all, &h))
+            }
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+        if !warnings.is_empty() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Partial commit may break build due to unselected symbol dependencies",
+                    "code": "PARTIAL_COMMIT_BUILD_BREAK",
+                    "warnings": warnings,
+                })),
+            ));
+        }
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        git_service::partial_hunk_commit(Path::new(&path_str), &hunk_ids, &body.message)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_else(|_| json!({}))))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PushRecoverReq {
+    action: String,
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+pub(super) async fn api_git_push_recover(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PushRecoverReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
+    let res = tokio::task::spawn_blocking(move || {
+        git_service::recover_git_push(Path::new(&proj.path), &body.action, body.remote.as_deref())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct StartReviewReq {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    base_branch: Option<String>,
+}
+
+pub(super) async fn api_project_review_start(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<StartReviewReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg_snap = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg_snap, &id))?;
+    let base_branch = body.base_branch.unwrap_or_else(|| "main".to_string());
+    let (branch, hunks) = tokio::task::spawn_blocking({
+        let p = proj.path.clone();
+        move || {
+            let br = git_service::read_git_branch_fast(Path::new(&p)).unwrap_or_else(|| "HEAD".to_string());
+            let hs = git_service::list_working_tree_hunks(Path::new(&p)).unwrap_or_default();
+            (br, hs)
+        }
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+
+    let mut findings = Vec::new();
+    let files: Vec<String> = hunks
+        .iter()
+        .map(|h| h.file.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if branch == "main" || branch == "master" {
+        findings.push(json!({
+            "id": "rev_branch_guard",
+            "severity": "high",
+            "title": format!("Working directly on protected branch '{}'", branch),
+            "file": files.first().cloned().unwrap_or_default(),
+            "line_start": 1,
+            "line_end": 1,
+            "description": "Consider isolating edits on a feature branch before committing or pushing.",
+            "suggested_fix": "Create or checkout a feature branch via git checkout -b feat/review",
+            "is_fixed": false,
+        }));
+    }
+    for (idx, h) in hunks.iter().take(6).enumerate() {
+        let added = h.lines.iter().filter(|l| l.starts_with('+')).count();
+        if added > 0 {
+            findings.push(json!({
+                "id": format!("rev_hunk_{}", idx),
+                "severity": if added > 40 { "medium" } else { "low" },
+                "title": format!("Inspect {} (+{} lines at L{})", h.file, added, h.new_start),
+                "file": h.file,
+                "line_start": h.new_start,
+                "line_end": h.new_start + h.new_count.max(1),
+                "description": format!("Diff hunk {} modifies {} line(s) in {}. Verify error handling and tests.", h.header, added, h.file),
+                "suggested_fix": format!("Review `{}` around line {} and add focused unit test coverage.", h.file, h.new_start),
+                "is_fixed": false,
+            }));
+        }
+    }
+    let review_args = json!({
+        "summary": format!("Reviewed {} file(s) across {} hunk(s) on branch '{}'", files.len(), hunks.len(), branch),
+        "branch": branch,
+        "base_branch": base_branch,
+        "findings": findings,
+    });
+    if let Some(ref sid) = body.session_id {
+        if let Ok(snap) = state.sessions.record_code_review_report(sid, &review_args) {
+            return Ok(Json(json!({ "ok": true, "review": snap })));
+        }
+    }
+    Ok(Json(json!({ "ok": true, "review": review_args })))
 }
 
 

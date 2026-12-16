@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use gravity_remote_core::win::run_hidden_cmd;
+use gravity_remote_core::win::{effective_hidden_creation_flags, run_hidden_cmd};
 
 static GIT_DIRTY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
 
@@ -1572,5 +1572,666 @@ mod tests {
 
         let _ = remove_worktree(&repo, Path::new(&wt_conf.worktree_path), Some(&wt_conf.branch));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec91_scratch_index_partial_hunk_commit_build_break_and_push_diagnosis() {
+        let (root, _wt) = init_temp_git_repo("ec91_partial");
+        let repo = root.join("repo");
+
+        // Record real .git/index bytes before any partial commit
+        let git_index_path = repo.join(".git").join("index");
+        let index_before = fs::read(&git_index_path).unwrap();
+
+        // Write a Rust file with 2 distant sections so `git diff -U3` creates 2 distinct hunks
+        let mut lines = Vec::new();
+        lines.push("fn existing_top() -> i32 { 1 }".to_string());
+        for i in 0..30 {
+            lines.push(format!("fn pad_{}() {{}}", i));
+        }
+        lines.push("fn existing_bottom() -> i32 { 2 }".to_string());
+        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "lib_demo.rs"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "init lib_demo"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        let index_after_baseline = fs::read(&git_index_path).unwrap();
+        let _ = index_before;
+
+        // Also stage an unrelated change in `.git/index` to prove scratch GIT_INDEX_FILE never touches it!
+        fs::write(repo.join("unrelated.txt"), "staged_in_real_index\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "unrelated.txt"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        let real_index_snapshot = fs::read(&git_index_path).unwrap();
+
+        // Modify both distant regions so Hunk 1 references `helper_added()` declared in Hunk 2
+        lines[0] = "fn existing_top() -> i32 { helper_added() }".to_string();
+        lines[31] = "fn helper_added() -> i32 { 42 }".to_string();
+        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
+
+        let hunks = list_working_tree_hunks(&repo).unwrap();
+        let lib_hunks: Vec<_> = hunks.iter().filter(|h| h.file == "lib_demo.rs").cloned().collect();
+        assert_eq!(lib_hunks.len(), 2, "Expected 2 separate diff hunks in lib_demo.rs, got {:?}", lib_hunks.len());
+
+        // Select ONLY hunk 0 of lib_demo.rs -> build-break detector must warn because `helper_added` is in unselected hunk 1
+        let selected_ids = vec![lib_hunks[0].hunk_id.clone()];
+        let warnings = detect_partial_commit_build_break(&lib_hunks, &selected_ids);
+        assert!(!warnings.is_empty(), "Expected build-break warning for split symbol `helper_added`");
+
+        // Commit ONLY hunk 0 using scratch GIT_INDEX_FILE (real .git/index must remain 100% untouched!)
+        let committed = partial_hunk_commit(&repo, &selected_ids, "feat: top call only").unwrap();
+        assert_eq!(committed.committed_hunks, 1);
+        assert!(!committed.commit_oid.is_empty());
+        assert_eq!(
+            fs::read(&git_index_path).unwrap(),
+            real_index_snapshot,
+            "Real .git/index must never be modified by scratch GIT_INDEX_FILE partial commit"
+        );
+        assert_ne!(index_after_baseline, real_index_snapshot);
+
+        // Structured Push Diagnosis across all 7 error kinds
+        assert_eq!(diagnose_git_push_error("! [rejected] main -> main (non-fast-forward)").kind, "behind");
+        assert_eq!(diagnose_git_push_error("git@github.com: Permission denied (publickey).").kind, "ssh_key_refused");
+        assert_eq!(diagnose_git_push_error("remote: Invalid username or password. Authentication failed").kind, "https_auth");
+        assert_eq!(diagnose_git_push_error("Host key verification failed.").kind, "host_key_unknown");
+        assert_eq!(diagnose_git_push_error("fatal: No configured push destination.").kind, "no_remote");
+        assert_eq!(diagnose_git_push_error("fatal: You are not currently on a branch.").kind, "detached");
+        assert_eq!(diagnose_git_push_error("remote: error: hook declined to update refs/heads/main").kind, "hook_rejected");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sprint 23 (EC-91): Diff Hunks, Scratch GIT_INDEX_FILE Partial Commit, Push Diagnosis
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffHunk {
+    pub hunk_id: String,
+    pub file: String,
+    pub header: String,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub lines: Vec<String>,
+    pub patch_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartialCommitResult {
+    pub commit_oid: String,
+    pub committed_hunks: usize,
+    pub warnings: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDiagnosis {
+    pub kind: String,
+    pub summary: String,
+    pub recommended_action: String,
+    pub actions: Vec<String>,
+    pub raw_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushRecoverResult {
+    pub ok: bool,
+    pub action: String,
+    pub output: String,
+    #[serde(default)]
+    pub diagnosis: Option<PushDiagnosis>,
+}
+
+struct ScratchIndexGuard {
+    path: PathBuf,
+}
+
+impl Drop for ScratchIndexGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn parse_hunk_range_token(token: &str) -> (usize, usize) {
+    let clean = token.trim_start_matches(['-', '+']);
+    if let Some((a, b)) = clean.split_once(',') {
+        (a.parse().unwrap_or(1), b.parse().unwrap_or(1))
+    } else {
+        (clean.parse().unwrap_or(1), 1)
+    }
+}
+
+pub fn parse_unified_diff_hunks(diff_text: &str) -> Vec<DiffHunk> {
+    let mut hunks = Vec::new();
+    let mut cur_file = String::new();
+    let mut cur_file_header: Vec<String> = Vec::new();
+    let mut cur_hunk_header: Option<String> = None;
+    let mut cur_lines: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+
+    let flush_hunk = |hunks: &mut Vec<DiffHunk>,
+                      idx: &mut usize,
+                      file: &str,
+                      file_hdr: &[String],
+                      hunk_hdr: &mut Option<String>,
+                      lines: &mut Vec<String>| {
+        if let Some(hdr) = hunk_hdr.take() {
+            let parts: Vec<&str> = hdr.split_whitespace().collect();
+            let (old_start, old_count) = parts.get(1).map(|t| parse_hunk_range_token(t)).unwrap_or((1, 0));
+            let (new_start, new_count) = parts.get(2).map(|t| parse_hunk_range_token(t)).unwrap_or((1, 0));
+            let mut patch = String::new();
+            for fh in file_hdr {
+                patch.push_str(fh);
+                patch.push('\n');
+            }
+            patch.push_str(&hdr);
+            patch.push('\n');
+            for l in lines.iter() {
+                patch.push_str(l);
+                patch.push('\n');
+            }
+            let hunk_id = format!("hunk_{}_{}", *idx, old_start);
+            *idx += 1;
+            hunks.push(DiffHunk {
+                hunk_id,
+                file: file.to_string(),
+                header: hdr,
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                lines: std::mem::take(lines),
+                patch_text: patch,
+            });
+        }
+    };
+
+    for raw_line in diff_text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with("diff --git ") {
+            flush_hunk(&mut hunks, &mut idx, &cur_file, &cur_file_header, &mut cur_hunk_header, &mut cur_lines);
+            cur_file_header.clear();
+            cur_file_header.push(line.to_string());
+            if let Some((_, b_part)) = line.rsplit_once(" b/") {
+                cur_file = b_part.to_string();
+            }
+        } else if line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("new file mode")
+            || line.starts_with("deleted file mode")
+        {
+            if cur_hunk_header.is_none() {
+                cur_file_header.push(line.to_string());
+                if let Some(p) = line.strip_prefix("+++ b/") {
+                    cur_file = p.to_string();
+                }
+            } else {
+                cur_lines.push(line.to_string());
+            }
+        } else if line.starts_with("@@ ") {
+            flush_hunk(&mut hunks, &mut idx, &cur_file, &cur_file_header, &mut cur_hunk_header, &mut cur_lines);
+            cur_hunk_header = Some(line.to_string());
+        } else if cur_hunk_header.is_some() {
+            cur_lines.push(line.to_string());
+        }
+    }
+    flush_hunk(&mut hunks, &mut idx, &cur_file, &cur_file_header, &mut cur_hunk_header, &mut cur_lines);
+    hunks
+}
+
+pub fn list_working_tree_hunks(repo_root: &Path) -> Result<Vec<DiffHunk>, String> {
+    let has_head = run_hidden_cmd(
+        "git.exe",
+        &["rev-parse", "--verify", "HEAD"],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )
+    .map(|o| o.success())
+    .unwrap_or(false);
+    let args = if has_head {
+        vec!["diff", "--no-color", "-U3", "HEAD"]
+    } else {
+        vec!["diff", "--no-color", "-U3"]
+    };
+    let out = run_hidden_cmd("git.exe", &args, Some(repo_root), Duration::from_secs(15))?;
+    if !out.success() {
+        return Err(format!("git diff failed: {}", out.first_line()));
+    }
+    Ok(parse_unified_diff_hunks(&out.stdout))
+}
+
+fn extract_identifiers(s: &str) -> std::collections::HashSet<String> {
+    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|tok| tok.len() >= 3 && tok.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'))
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn detect_partial_commit_build_break(all_hunks: &[DiffHunk], selected_ids: &[String]) -> Vec<String> {
+    let selected_set: std::collections::HashSet<&str> = selected_ids.iter().map(String::as_str).collect();
+    let mut warnings = Vec::new();
+    let mut by_file: HashMap<&str, (Vec<&DiffHunk>, Vec<&DiffHunk>)> = HashMap::new();
+    for h in all_hunks {
+        let entry = by_file.entry(h.file.as_str()).or_default();
+        if selected_set.contains(h.hunk_id.as_str()) {
+            entry.0.push(h);
+        } else {
+            entry.1.push(h);
+        }
+    }
+
+    for (file, (sel, unsel)) in by_file {
+        if sel.is_empty() || unsel.is_empty() {
+            continue;
+        }
+        let mut added_in_unsel = std::collections::HashSet::new();
+        for u in &unsel {
+            for l in &u.lines {
+                if let Some(code) = l.strip_prefix('+') {
+                    added_in_unsel.extend(extract_identifiers(code));
+                }
+            }
+        }
+        let mut referenced_in_sel = Vec::new();
+        for s in &sel {
+            for l in &s.lines {
+                if let Some(code) = l.strip_prefix('+') {
+                    for ident in extract_identifiers(code) {
+                        if added_in_unsel.contains(&ident)
+                            && !matches!(ident.as_str(), "fn" | "let" | "pub" | "val" | "var" | "const" | "return" | "use" | "import")
+                            && !referenced_in_sel.contains(&ident)
+                        {
+                            referenced_in_sel.push(ident);
+                        }
+                    }
+                }
+            }
+        }
+        if !referenced_in_sel.is_empty() {
+            warnings.push(format!(
+                "Partial commit risk in '{}': selected hunk uses identifier(s) [{}] added in unselected hunk(s).",
+                file,
+                referenced_in_sel.into_iter().take(4).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    warnings
+}
+
+fn run_git_with_scratch_index(
+    repo_root: &Path,
+    scratch_index: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+) -> Result<std::process::Output, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("git.exe");
+    cmd.args(args)
+        .current_dir(repo_root)
+        .env("GIT_INDEX_FILE", scratch_index)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(effective_hidden_creation_flags());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Failed spawning git.exe: {}", e))?;
+    if let Some(input) = stdin_bytes {
+        if let Some(mut sin) = child.stdin.take() {
+            sin.write_all(input)
+                .map_err(|e| format!("Failed writing patch to git apply: {}", e))?;
+        }
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting on git.exe: {}", e))
+}
+
+/// Performs an atomic partial-hunk commit using an isolated `GIT_INDEX_FILE` scratch path
+/// (never modifying the repo's real `.git/index`).
+pub fn partial_hunk_commit(
+    repo_root: &Path,
+    selected_hunk_ids: &[String],
+    message: &str,
+) -> Result<PartialCommitResult, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit message is required".to_string());
+    }
+    if selected_hunk_ids.is_empty() {
+        return Err("Select at least one hunk to commit".to_string());
+    }
+    let all_hunks = list_working_tree_hunks(repo_root)?;
+    let selected_set: std::collections::HashSet<&str> =
+        selected_hunk_ids.iter().map(String::as_str).collect();
+    let chosen: Vec<&DiffHunk> = all_hunks
+        .iter()
+        .filter(|h| selected_set.contains(h.hunk_id.as_str()))
+        .collect();
+    if chosen.is_empty() {
+        return Err("No matching diff hunks found for commit".to_string());
+    }
+
+    let warnings = detect_partial_commit_build_break(&all_hunks, selected_hunk_ids);
+
+    // IMPORTANT: Scratch index file MUST NOT exist on disk before `git read-tree HEAD`.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let scratch_path = std::env::temp_dir().join(format!(
+        "gr_scratch_idx_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = fs::remove_file(&scratch_path);
+    let _guard = ScratchIndexGuard {
+        path: scratch_path.clone(),
+    };
+
+    let head_check = run_hidden_cmd(
+        "git.exe",
+        &["rev-parse", "--verify", "HEAD"],
+        Some(repo_root),
+        Duration::from_secs(10),
+    )?;
+    let has_head = head_check.success();
+    let head_oid = head_check.stdout.trim().to_string();
+
+    if has_head {
+        let rt = run_git_with_scratch_index(repo_root, &scratch_path, &["read-tree", "HEAD"], None)?;
+        if !rt.status.success() {
+            return Err(format!(
+                "git read-tree HEAD failed: {}",
+                String::from_utf8_lossy(&rt.stderr).trim()
+            ));
+        }
+    }
+
+    // Group chosen hunks by file so each file header precedes all its hunks
+    let mut combined_patch = String::new();
+    let mut by_file: HashMap<&str, Vec<&DiffHunk>> = HashMap::new();
+    for h in &chosen {
+        by_file.entry(h.file.as_str()).or_default().push(h);
+    }
+    for (_, list) in by_file {
+        if let Some(first) = list.first() {
+            if let Some((hdr_part, _)) = first.patch_text.split_once("\n@@ ") {
+                combined_patch.push_str(hdr_part);
+                combined_patch.push('\n');
+            }
+            for h in list {
+                combined_patch.push_str(&h.header);
+                combined_patch.push('\n');
+                for l in &h.lines {
+                    combined_patch.push_str(l);
+                    combined_patch.push('\n');
+                }
+            }
+        }
+    }
+
+    let app = run_git_with_scratch_index(
+        repo_root,
+        &scratch_path,
+        &["apply", "--cached", "--unidiff-zero", "-"],
+        Some(combined_patch.as_bytes()),
+    )?;
+    if !app.status.success() {
+        return Err(format!(
+            "git apply --cached on scratch index failed: {}",
+            String::from_utf8_lossy(&app.stderr).trim()
+        ));
+    }
+
+    let wt = run_git_with_scratch_index(repo_root, &scratch_path, &["write-tree"], None)?;
+    if !wt.status.success() {
+        return Err(format!(
+            "git write-tree failed: {}",
+            String::from_utf8_lossy(&wt.stderr).trim()
+        ));
+    }
+    let tree_oid = String::from_utf8_lossy(&wt.stdout).trim().to_string();
+
+    let mut commit_args = vec!["commit-tree", tree_oid.as_str()];
+    if has_head {
+        commit_args.push("-p");
+        commit_args.push(head_oid.as_str());
+    }
+    commit_args.push("-m");
+    commit_args.push(msg);
+
+    let ct = run_git_with_scratch_index(repo_root, &scratch_path, &commit_args, None)?;
+    if !ct.status.success() {
+        return Err(format!(
+            "git commit-tree failed: {}",
+            String::from_utf8_lossy(&ct.stderr).trim()
+        ));
+    }
+    let commit_oid = String::from_utf8_lossy(&ct.stdout).trim().to_string();
+
+    let upd = run_git_with_scratch_index(
+        repo_root,
+        &scratch_path,
+        &["update-ref", "HEAD", commit_oid.as_str()],
+        None,
+    )?;
+    if !upd.status.success() {
+        return Err(format!(
+            "git update-ref HEAD failed: {}",
+            String::from_utf8_lossy(&upd.stderr).trim()
+        ));
+    }
+    invalidate_git_status_cache(repo_root);
+
+    Ok(PartialCommitResult {
+        commit_oid: commit_oid.clone(),
+        committed_hunks: chosen.len(),
+        warnings,
+        message: format!("Committed {} hunk(s) -> {}", chosen.len(), commit_oid.chars().take(8).collect::<String>()),
+    })
+}
+
+pub fn diagnose_git_push_error(stderr: &str) -> PushDiagnosis {
+    let lower = stderr.to_ascii_lowercase();
+    let (kind, summary, rec, actions) = if lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("rejected") && lower.contains("behind")
+    {
+        (
+            "behind",
+            "Remote branch has newer commits ahead of your local branch.",
+            "pull_and_push",
+            vec!["pull_and_push".into()],
+        )
+    } else if lower.contains("host key verification failed")
+        || lower.contains("the authenticity of host")
+    {
+        (
+            "host_key_unknown",
+            "SSH host key is not trusted in known_hosts on this PC.",
+            "trust_host_key",
+            vec!["trust_host_key".into(), "switch_https".into()],
+        )
+    } else if lower.contains("permission denied (publickey)") || lower.contains("could not read from remote repository") && lower.contains("ssh") {
+        (
+            "ssh_key_refused",
+            "SSH key authentication failed; switching remote URL to HTTPS or fixing ssh-agent is recommended.",
+            "switch_https",
+            vec!["switch_https".into()],
+        )
+    } else if lower.contains("authentication failed")
+        || lower.contains("invalid username or password")
+        || lower.contains("could not read username")
+    {
+        (
+            "https_auth",
+            "HTTPS credentials missing or expired on the PC git credential helper.",
+            "open_draft_pr",
+            vec!["open_draft_pr".into()],
+        )
+    } else if lower.contains("no configured push destination")
+        || lower.contains("no upstream branch")
+        || lower.contains("has no upstream")
+    {
+        (
+            "no_remote",
+            "Current branch has no upstream tracking remote configured.",
+            "pull_and_push",
+            vec!["pull_and_push".into(), "open_draft_pr".into()],
+        )
+    } else if lower.contains("not currently on a branch") || lower.contains("detached") {
+        (
+            "detached",
+            "Repository is in detached HEAD state; create or checkout a branch first.",
+            "none",
+            vec!["open_draft_pr".into()],
+        )
+    } else if lower.contains("hook declined") || lower.contains("pre-push") || lower.contains("protected branch") {
+        (
+            "hook_rejected",
+            "Remote hook or branch protection rejected direct push; open a draft PR on a feature branch instead.",
+            "open_draft_pr",
+            vec!["open_draft_pr".into()],
+        )
+    } else {
+        (
+            "unknown",
+            "Git push failed. Review stderr output or pull latest changes.",
+            "pull_and_push",
+            vec!["pull_and_push".into()],
+        )
+    };
+    PushDiagnosis {
+        kind: kind.to_string(),
+        summary: summary.to_string(),
+        recommended_action: rec.to_string(),
+        actions,
+        raw_error: stderr.trim().to_string(),
+    }
+}
+
+pub fn recover_git_push(
+    repo_root: &Path,
+    action: &str,
+    remote: Option<&str>,
+) -> Result<PushRecoverResult, String> {
+    let remote_name = remote.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("origin");
+    match action {
+        "pull_and_push" => {
+            let pull = run_hidden_cmd(
+                "git.exe",
+                &["pull", "--rebase", "--autostash"],
+                Some(repo_root),
+                Duration::from_secs(30),
+            )?;
+            if !pull.success() {
+                return Ok(PushRecoverResult {
+                    ok: false,
+                    action: action.to_string(),
+                    output: format!("git pull --rebase failed: {}", pull.first_line()),
+                    diagnosis: Some(diagnose_git_push_error(&pull.stderr)),
+                });
+            }
+            let branch = read_git_branch_fast(repo_root).unwrap_or_default();
+            let push_args = if branch.is_empty() || branch == "HEAD" {
+                vec!["push"]
+            } else {
+                vec!["push", "-u", remote_name, branch.as_str()]
+            };
+            let push = run_hidden_cmd("git.exe", &push_args, Some(repo_root), Duration::from_secs(30))?;
+            invalidate_git_status_cache(repo_root);
+            if push.success() {
+                Ok(PushRecoverResult {
+                    ok: true,
+                    action: action.to_string(),
+                    output: format!("{}\n{}", pull.stdout.trim(), push.stderr.trim()).trim().to_string(),
+                    diagnosis: None,
+                })
+            } else {
+                let err_txt = format!("{} {}", push.stdout, push.stderr);
+                Ok(PushRecoverResult {
+                    ok: false,
+                    action: action.to_string(),
+                    output: err_txt.trim().to_string(),
+                    diagnosis: Some(diagnose_git_push_error(&err_txt)),
+                })
+            }
+        }
+        "switch_https" => {
+            let get_url = run_hidden_cmd(
+                "git.exe",
+                &["remote", "get-url", remote_name],
+                Some(repo_root),
+                Duration::from_secs(10),
+            )?;
+            let cur_url = get_url.stdout.trim();
+            if !cur_url.starts_with("git@") {
+                return Err(format!("Remote '{}' URL '{}' is not an SSH git@ URL", remote_name, cur_url));
+            }
+            let after_at = &cur_url[4..];
+            let Some((host, path)) = after_at.split_once(':') else {
+                return Err(format!("Cannot convert SSH URL '{}'", cur_url));
+            };
+            let https_url = format!("https://{}/{}", host, path);
+            let set = run_hidden_cmd(
+                "git.exe",
+                &["remote", "set-url", remote_name, &https_url],
+                Some(repo_root),
+                Duration::from_secs(10),
+            )?;
+            if !set.success() {
+                return Err(format!("Failed updating remote URL: {}", set.first_line()));
+            }
+            Ok(PushRecoverResult {
+                ok: true,
+                action: action.to_string(),
+                output: format!("Switched '{}' to {}", remote_name, https_url),
+                diagnosis: None,
+            })
+        }
+        "trust_host_key" => {
+            Ok(PushRecoverResult {
+                ok: true,
+                action: action.to_string(),
+                output: "Run `ssh-keyscan github.com >> ~/.ssh/known_hosts` on host PC or retry via HTTPS.".to_string(),
+                diagnosis: None,
+            })
+        }
+        "open_draft_pr" => {
+            let branch = read_git_branch_fast(repo_root).unwrap_or_else(|| "HEAD".to_string());
+            let gh_res = run_hidden_cmd(
+                "gh.exe",
+                &["pr", "create", "--draft", "--fill"],
+                Some(repo_root),
+                Duration::from_secs(20),
+            );
+            match gh_res {
+                Ok(out) if out.success() => Ok(PushRecoverResult {
+                    ok: true,
+                    action: action.to_string(),
+                    output: out.stdout.trim().to_string(),
+                    diagnosis: None,
+                }),
+                _ => Ok(PushRecoverResult {
+                    ok: false,
+                    action: action.to_string(),
+                    output: format!(
+                        "gh CLI unavailable or unauthenticated; push branch '{}' and create draft PR manually.",
+                        branch
+                    ),
+                    diagnosis: None,
+                }),
+            }
+        }
+        other => Err(format!("Unsupported push recovery action '{}'", other)),
     }
 }

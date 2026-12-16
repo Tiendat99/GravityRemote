@@ -122,6 +122,14 @@ async fn handle_ws_socket(
         }
     }
 
+    if let Some(reconcile) = state.sessions.reconcile_snapshot(&session_id) {
+        if let Ok(txt) = serde_json::to_string(&reconcile) {
+            if sender.send(Message::Text(txt.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+
     let mut send_task = tokio::spawn(async move {
         loop {
             match rx.recv().await {
@@ -198,6 +206,39 @@ async fn handle_ws_socket(
                             }
                             "cancel" => {
                                 let _ = state_in.sessions.cancel_session(&sid_in).await;
+                            }
+                            "steer" => {
+                                let text = val.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let mode = val.get("mode").and_then(|x| x.as_str()).unwrap_or("next_stop").to_string();
+                                let _ = state_in.sessions.steer_session(&sid_in, text, mode).await;
+                            }
+                            "steer_withdraw" => {
+                                if let Some(steer_id) = val.get("steer_id").and_then(|x| x.as_str()) {
+                                    let _ = state_in.sessions.withdraw_steer(&sid_in, steer_id);
+                                }
+                            }
+                            "steer_send_now" => {
+                                if let Some(steer_id) = val.get("steer_id").and_then(|x| x.as_str()) {
+                                    let _ = state_in.sessions.send_steer_now(&sid_in, steer_id).await;
+                                }
+                            }
+                            "queue_add" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "add", val.clone()).await;
+                            }
+                            "queue_pause" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "pause", val.clone()).await;
+                            }
+                            "queue_resume" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "resume", val.clone()).await;
+                            }
+                            "queue_remove" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "remove", val.clone()).await;
+                            }
+                            "queue_reorder" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "reorder", val.clone()).await;
+                            }
+                            "queue_steer_in" => {
+                                let _ = state_in.sessions.queue_action(&sid_in, "steer_in", val.clone()).await;
                             }
                             "ping" => {}
                             _ => {}

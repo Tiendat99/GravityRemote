@@ -1,3 +1,4 @@
+pub mod app_mcp;
 pub mod audit;
 pub mod auth;
 pub mod danger;
@@ -8,5 +9,7 @@ pub mod remote_tunnel;
 pub mod self_tests;
 pub mod server;
 pub mod session_manager;
+pub mod stats;
+pub mod timeline;
 pub mod tray;
 pub mod watcher;

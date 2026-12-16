@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use crate::agy::{self, AGY_QUIET_ENVS};
 use crate::config::BridgeConfig;
 use crate::providers::antigravity::AntigravityDriver;
+use crate::providers::claude::ClaudeCodeDriver;
+use crate::providers::codex::CodexDriver;
 use crate::providers::{
     ProviderAuthKind, ProviderAuthState, ProviderCapabilities, ProviderId, ProviderStatus,
 };
@@ -17,28 +19,8 @@ use crate::win::{read_fresh_windows_path_entries, run_hidden_cmd_with_env};
 pub fn default_capabilities_for(id: ProviderId) -> ProviderCapabilities {
     match id {
         ProviderId::Antigravity => AntigravityDriver::capabilities_static(),
-        ProviderId::ClaudeCode => ProviderCapabilities {
-            streaming_thoughts: true,
-            interactive_approval: true,
-            interactive_choice: true,
-            multimodal_images: true,
-            live_model_switch: true,
-            live_mode_switch: true,
-            reasoning_effort: true,
-            local_history_zero_spawn: true,
-            inline_diff: true,
-        },
-        ProviderId::Codex => ProviderCapabilities {
-            streaming_thoughts: true,
-            interactive_approval: true,
-            interactive_choice: false,
-            multimodal_images: true,
-            live_model_switch: true,
-            live_mode_switch: true,
-            reasoning_effort: true,
-            local_history_zero_spawn: true,
-            inline_diff: true,
-        },
+        ProviderId::ClaudeCode => ClaudeCodeDriver::capabilities_static(),
+        ProviderId::Codex => CodexDriver::capabilities_static(),
     }
 }
 

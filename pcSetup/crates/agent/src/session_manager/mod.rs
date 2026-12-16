@@ -27,15 +27,26 @@ use gravity_remote_core::providers::{default_provider, ProviderDriver, ProviderI
 
 mod acp_codec;
 mod acp_loop;
+pub mod coalescer;
 mod provider_loops;
+pub mod status;
+pub mod warm_pool;
 
 use acp_codec::safe_file_stem;
 use acp_loop::run_acp_session_loop;
+use coalescer::DeltaCoalescer;
 use provider_loops::{run_claude_session_loop, run_codex_session_loop};
+use status::{BaseActivity, GateKind, PromptMirror, StatusMachine};
+use warm_pool::{
+    compute_burn_forecast, compute_turn_config_fingerprint, should_trigger_idle_auto_compact,
+    BurnForecast, CrashLoopBreaker, HeldCard, HeldCardsStore, WarmPoolManager,
+    DEFAULT_WARM_TTL_SECS,
+};
 use crate::danger::{
     assess_approval, clamp_approval_decision, filter_options_for_assessment, ClampedDecision,
     DangerAssessment,
 };
+use crate::stats::{CostInsightsSnapshot, NearLimitAlert, ProviderQuotaDiskStore, StatsEngine};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -78,6 +89,8 @@ pub struct SessionSummary {
     pub worktree_owner_session_id: Option<String>,
     #[serde(default)]
     pub worktree_created_at: Option<String>,
+    #[serde(default)]
+    pub burn_forecast: Option<BurnForecast>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,6 +214,55 @@ pub struct SessionWorktreeRemoveOutcome {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AsideEntry {
+    pub aside_id: String,
+    #[serde(default)]
+    pub anchor_message_id: Option<String>,
+    #[serde(default)]
+    pub anchor_snippet: Option<String>,
+    pub question: String,
+    pub answer: String,
+    #[serde(default)]
+    pub decision_needed: Option<String>,
+    pub simple_mode: bool,
+    pub read_only: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerEntry {
+    pub steer_id: String,
+    pub text: String,
+    pub mode: String, // "next_stop" | "immediate"
+    pub status: String, // "pending" | "landed" | "withdrawn"
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedPromptEntry {
+    pub queue_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<PromptImageAttachment>,
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
+}
+
+#[derive(Default)]
+struct SessionTurnState {
+    status_machine: StatusMachine,
+    prompt_mirror: PromptMirror,
+    asides: Vec<AsideEntry>,
+    plan_steps: Vec<Value>,
+    code_review: Option<Value>,
+    steer_queue: VecDeque<SteerEntry>,
+    queued_prompts: VecDeque<QueuedPromptEntry>,
+    queue_paused: bool,
+    active_turn_has_output: bool,
+    last_user_prompt: Option<(String, Value, Option<String>)>,
+}
+
 enum SessionCommand {
     Prompt {
         text: String,
@@ -259,6 +321,10 @@ struct SessionInner {
     shared_commands: Arc<Mutex<Vec<SlashCommandInfo>>>,
     live_loop_running: AtomicBool,
     cmd_tx: Mutex<mpsc::Sender<SessionCommand>>,
+    coalescer: Mutex<DeltaCoalescer>,
+    reopened: AtomicBool,
+    model_changed: AtomicBool,
+    turn_state: Mutex<SessionTurnState>,
 }
 
 impl SessionInner {
@@ -267,11 +333,50 @@ impl SessionInner {
         *self.last_activity.lock().unwrap() = Instant::now();
     }
 
+    fn next_coalesce_deadline(&self) -> Option<Instant> {
+        self.coalescer.lock().unwrap().next_flush_deadline()
+    }
+
+    fn flush_due_deltas(&self) {
+        let flushed = self.coalescer.lock().unwrap().flush_due(Instant::now());
+        for ev in flushed {
+            self.emit_raw(ev, true, true);
+        }
+    }
+
     fn emit(&self, payload: Value) -> Value {
         self.emit_with_options(payload, true, true)
     }
 
     fn emit_with_options(
+        &self,
+        payload: Value,
+        record_replay: bool,
+        forward_pc_events: bool,
+    ) -> Value {
+        let kind = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if record_replay && matches!(kind, "text_delta" | "thought_delta" | "output_delta") {
+            let emitted = self
+                .coalescer
+                .lock()
+                .unwrap()
+                .push(payload.clone(), Instant::now());
+            let mut last = payload;
+            for ev in emitted {
+                last = self.emit_raw(ev, true, forward_pc_events);
+            }
+            return last;
+        }
+        if record_replay {
+            let buffered = self.coalescer.lock().unwrap().flush_all();
+            for ev in buffered {
+                self.emit_raw(ev, true, true);
+            }
+        }
+        self.emit_raw(payload, record_replay, forward_pc_events)
+    }
+
+    fn emit_raw(
         &self,
         mut payload: Value,
         record_replay: bool,
@@ -280,6 +385,86 @@ impl SessionInner {
         let eid = self.next_event_id.fetch_add(1, Ordering::SeqCst);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("event_id".to_string(), json!(eid));
+        }
+
+        // Update StatusMachine gates & early-stop output tracking deterministically (EC-87, EC-89)
+        {
+            let kind = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let mut ts = self.turn_state.lock().unwrap();
+            match kind {
+                "user_message" => {
+                    ts.active_turn_has_output = false;
+                    let txt = payload
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let atts = payload
+                        .get("attachments")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let cid = payload
+                        .get("client_msg_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    ts.last_user_prompt = Some((txt, atts, cid));
+                }
+                "text_delta" | "thought_delta" | "tool_call" | "media_block" | "resource_card" => {
+                    ts.active_turn_has_output = true;
+                }
+                "approval_required" => {
+                    ts.active_turn_has_output = true;
+                    let req_id = payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("req")
+                        .to_string();
+                    ts.status_machine.open_gate(
+                        req_id,
+                        GateKind::Permission,
+                        payload.clone(),
+                        chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    );
+                }
+                "approval_resolved" => {
+                    let req_id = payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let dec = payload
+                        .get("decision")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    ts.status_machine.close_gate(req_id, dec == "deny");
+                }
+                "choice_prompt" => {
+                    let call_id = payload
+                        .get("call_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("choice")
+                        .to_string();
+                    ts.status_machine.open_gate(
+                        call_id,
+                        GateKind::Input,
+                        payload.clone(),
+                        chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    );
+                }
+                "turn_complete" => {
+                    let input_ids: Vec<String> = ts
+                        .status_machine
+                        .open_gates
+                        .iter()
+                        .filter(|(_, g)| g.kind == GateKind::Input)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for gid in input_ids {
+                        ts.status_machine.close_gate(&gid, false);
+                    }
+                    ts.last_user_prompt = None;
+                }
+                _ => {}
+            }
         }
 
         if record_replay {
@@ -307,6 +492,7 @@ impl SessionInner {
                     | "error"
                     | "session_state"
                     | "session_config_updated"
+                    | "rate_limits_updated"
             ) {
                 let _ = self.pc_events_tx.send(json!({
                     "type": "pc_event",
@@ -389,7 +575,13 @@ impl SessionInner {
     }
 
     fn set_status(&self, new_status: &str) {
-        *self.status.lock().unwrap() = new_status.to_string();
+        let effective = {
+            let mut ts = self.turn_state.lock().unwrap();
+            ts.status_machine
+                .set_base_activity(BaseActivity::from_status_str(new_status));
+            ts.status_machine.effective_status()
+        };
+        *self.status.lock().unwrap() = effective.to_string();
         self.touch_updated();
         let model = self.model.lock().unwrap().clone();
         let mode = self.mode.lock().unwrap().clone();
@@ -398,7 +590,7 @@ impl SessionInner {
         self.emit_with_options(
             json!({
                 "type": "session_state",
-                "status": new_status,
+                "status": effective,
                 "model": model,
                 "mode": mode,
                 "title": self.title.lock().unwrap().clone(),
@@ -419,31 +611,62 @@ impl SessionInner {
             .as_ref()
             .map(|p| p.event_snapshot.clone());
         let acp_sid = self.acp_session_id.lock().unwrap().clone();
+        let model = self.model.lock().unwrap().clone();
+        let mode = self.mode.lock().unwrap().clone();
+        let status = self.status.lock().unwrap().clone();
+        let title = self.title.lock().unwrap().clone();
+        let updated_at = self.updated_at.lock().unwrap().clone();
+        let source = self.source.lock().unwrap().clone();
+        let app_data_dir = self.app_data_dir.lock().unwrap().clone();
+        let context_used = *self.context_used.lock().unwrap();
+        let context_size = *self.context_size.lock().unwrap();
+        let reasoning_effort = self.reasoning_effort.lock().unwrap().clone();
+        let worktree_path = self.worktree_path.lock().unwrap().clone();
+        let worktree_branch = self.worktree_branch.lock().unwrap().clone();
+        let worktree_repo_root = self.worktree_repo_root.lock().unwrap().clone();
+        let worktree_owner_session_id = self.worktree_owner_session_id.lock().unwrap().clone();
+        let worktree_created_at = self.worktree_created_at.lock().unwrap().clone();
+        let burn_forecast = Some(self.compute_burn_forecast_now());
         SessionSummary {
             id: self.id.clone(),
             project_id: self.project_id.clone(),
             project_name: self.project_name.clone(),
-            model: self.model.lock().unwrap().clone(),
-            mode: self.mode.lock().unwrap().clone(),
-            status: self.status.lock().unwrap().clone(),
+            model,
+            mode,
+            status,
             pending_approval: pending,
-            title: self.title.lock().unwrap().clone(),
-            updated_at: self.updated_at.lock().unwrap().clone(),
+            title,
+            updated_at,
             acp_session_id: acp_sid.clone(),
             cwd: self.cwd.clone(),
-            source: self.source.lock().unwrap().clone(),
-            app_data_dir: self.app_data_dir.lock().unwrap().clone(),
-            context_used: *self.context_used.lock().unwrap(),
-            context_size: *self.context_size.lock().unwrap(),
+            source,
+            app_data_dir,
+            context_used,
+            context_size,
             provider: self.provider,
             provider_session_id: acp_sid,
-            reasoning_effort: self.reasoning_effort.lock().unwrap().clone(),
-            worktree_path: self.worktree_path.lock().unwrap().clone(),
-            worktree_branch: self.worktree_branch.lock().unwrap().clone(),
-            worktree_repo_root: self.worktree_repo_root.lock().unwrap().clone(),
-            worktree_owner_session_id: self.worktree_owner_session_id.lock().unwrap().clone(),
-            worktree_created_at: self.worktree_created_at.lock().unwrap().clone(),
+            reasoning_effort,
+            worktree_path,
+            worktree_branch,
+            worktree_repo_root,
+            worktree_owner_session_id,
+            worktree_created_at,
+            burn_forecast,
         }
+    }
+
+    fn compute_burn_forecast_now(&self) -> BurnForecast {
+        let idle_secs = self.last_activity.lock().unwrap().elapsed().as_secs();
+        let ctx_used = *self.context_used.lock().unwrap();
+        let model_changed = self.model_changed.load(Ordering::Relaxed);
+        let reopened = self.reopened.load(Ordering::Relaxed);
+        compute_burn_forecast(
+            idle_secs,
+            DEFAULT_WARM_TTL_SECS,
+            ctx_used,
+            model_changed,
+            reopened,
+        )
     }
 
     fn persist_meta(&self) {
@@ -575,6 +798,10 @@ pub struct SessionManager {
     focus_started_at: Mutex<Option<String>>,
     focus_power: gravity_remote_core::win::FocusPowerGuard,
     sync_clock: SyncClock,
+    stats: Arc<StatsEngine>,
+    crash_loops: Mutex<CrashLoopBreaker>,
+    warm_pool: Mutex<WarmPoolManager>,
+    held_cards: Mutex<HeldCardsStore>,
 }
 
 impl SessionManager {
@@ -602,6 +829,10 @@ impl SessionManager {
             focus_started_at: Mutex::new(None),
             focus_power: gravity_remote_core::win::FocusPowerGuard::new(),
             sync_clock: SyncClock::new(),
+            stats: Arc::new(StatsEngine::new(persist_sessions)),
+            crash_loops: Mutex::new(CrashLoopBreaker::default()),
+            warm_pool: Mutex::new(WarmPoolManager::default()),
+            held_cards: Mutex::new(HeldCardsStore::default()),
         };
         if persist_sessions {
             mgr.load_persisted_sessions();
@@ -1159,6 +1390,10 @@ impl SessionManager {
                 shared_commands: Arc::clone(&self.shared_commands),
                 live_loop_running: AtomicBool::new(false),
                 cmd_tx: Mutex::new(cmd_tx),
+                coalescer: Mutex::new(DeltaCoalescer::default()),
+                reopened: AtomicBool::new(true),
+                model_changed: AtomicBool::new(false),
+                turn_state: Mutex::new(SessionTurnState::default()),
             });
             self.sessions.lock().unwrap().insert(meta.id, inner);
         }
@@ -1182,6 +1417,10 @@ impl SessionManager {
             *inner.title.lock().unwrap() = title.to_string();
             for ev in events {
                 inner.emit(ev);
+            }
+            let flushed = inner.coalescer.lock().unwrap().flush_all();
+            for ev in flushed {
+                inner.emit_raw(ev, true, true);
             }
         }
     }
@@ -1630,6 +1869,10 @@ impl SessionManager {
             shared_commands: Arc::clone(&self.shared_commands),
             live_loop_running: AtomicBool::new(true),
             cmd_tx: Mutex::new(cmd_tx),
+            coalescer: Mutex::new(DeltaCoalescer::default()),
+            reopened: AtomicBool::new(false),
+            model_changed: AtomicBool::new(false),
+            turn_state: Mutex::new(SessionTurnState::default()),
         });
         inner.persist_meta();
         self.enforce_live_session_cap(&session_id);
@@ -2096,6 +2339,10 @@ impl SessionManager {
             shared_commands: Arc::clone(&self.shared_commands),
             live_loop_running: AtomicBool::new(true),
             cmd_tx: Mutex::new(cmd_tx),
+            coalescer: Mutex::new(DeltaCoalescer::default()),
+            reopened: AtomicBool::new(true),
+            model_changed: AtomicBool::new(false),
+            turn_state: Mutex::new(SessionTurnState::default()),
         });
         inner.persist_meta();
 
@@ -2174,6 +2421,10 @@ impl SessionManager {
             shared_commands: Arc::clone(&self.shared_commands),
             live_loop_running: AtomicBool::new(true),
             cmd_tx: Mutex::new(cmd_tx),
+            coalescer: Mutex::new(DeltaCoalescer::default()),
+            reopened: AtomicBool::new(false),
+            model_changed: AtomicBool::new(false),
+            turn_state: Mutex::new(SessionTurnState::default()),
         });
 
         let inner_clone = Arc::clone(&inner);
@@ -2348,6 +2599,41 @@ impl SessionManager {
         let s = self
             .find_session(session_id)
             .ok_or_else(|| "Session not found".to_string())?;
+        if s.turn_state
+            .lock()
+            .unwrap()
+            .prompt_mirror
+            .is_duplicate_uuid_and_record(client_msg_id.as_deref(), &text, Instant::now())
+        {
+            return Ok(());
+        }
+        s.reopened.store(false, Ordering::Relaxed);
+        s.model_changed.store(false, Ordering::Relaxed);
+        let fp = compute_turn_config_fingerprint(
+            s.provider,
+            &s.model.lock().unwrap(),
+            &s.mode.lock().unwrap(),
+            s.reasoning_effort.lock().unwrap().as_deref(),
+            &s.cwd,
+        );
+        self.warm_pool.lock().unwrap().mark_warm(
+            session_id,
+            fp,
+            Instant::now(),
+            false,
+            s.pending_approval.lock().unwrap().is_some(),
+        );
+        if let Some(cooldown) = self
+            .crash_loops
+            .lock()
+            .unwrap()
+            .remaining_cooldown_secs(&s.id, Instant::now())
+        {
+            return Err(format!(
+                "Driver crash-loop breaker open for {}s — please retry shortly",
+                cooldown
+            ));
+        }
         self.ensure_live_acp(&s);
         let tx = s.cmd_tx.lock().unwrap().clone();
         tx.send(SessionCommand::Prompt {
@@ -2387,6 +2673,12 @@ impl SessionManager {
             return Ok(s.to_summary());
         }
         self.ensure_live_acp(&s);
+        let prev_model = s.model.lock().unwrap().clone();
+        if let Some(ref new_m) = model {
+            if !new_m.trim().is_empty() && new_m.trim() != prev_model {
+                s.model_changed.store(true, Ordering::Relaxed);
+            }
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         let tx = s.cmd_tx.lock().unwrap().clone();
         tx.send(SessionCommand::SetConfig {
@@ -2420,6 +2712,64 @@ impl SessionManager {
         let s = self
             .find_session(session_id)
             .ok_or_else(|| "Session not found".to_string())?;
+        let (unsent_prompt, queue_paused_snapshot) = {
+            let mut ts = s.turn_state.lock().unwrap();
+            let was_running =
+                matches!(ts.status_machine.base_activity, BaseActivity::Running)
+                    || !ts.status_machine.open_gates.is_empty();
+            let unsent = if !ts.active_turn_has_output && (was_running || ts.last_user_prompt.is_some()) {
+                ts.last_user_prompt.take()
+            } else {
+                None
+            };
+            let paused_snap = if !ts.queued_prompts.is_empty() && !ts.queue_paused {
+                ts.queue_paused = true;
+                Some(ts.queued_prompts.iter().cloned().collect::<Vec<_>>())
+            } else {
+                None
+            };
+            (unsent, paused_snap)
+        };
+        if let Some((text, attachments, client_msg_id)) = unsent_prompt {
+            {
+                let mut buf = s.replay_buffer.lock().unwrap();
+                if buf
+                    .back()
+                    .and_then(|v| v.get("type").and_then(|t| t.as_str()))
+                    == Some("user_message")
+                    && buf
+                        .back()
+                        .and_then(|v| v.get("text").and_then(|t| t.as_str()))
+                        == Some(text.as_str())
+                {
+                    buf.pop_back();
+                }
+            }
+            s.emit_with_options(
+                json!({
+                    "type": "prompt_unsent",
+                    "session_id": session_id,
+                    "text": text,
+                    "attachments": attachments,
+                    "client_msg_id": client_msg_id,
+                }),
+                false,
+                true,
+            );
+        }
+        if let Some(queue) = queue_paused_snapshot {
+            s.emit_with_options(
+                json!({
+                    "type": "queue_updated",
+                    "session_id": session_id,
+                    "paused": true,
+                    "reason": "cancelled",
+                    "queue": queue,
+                }),
+                false,
+                true,
+            );
+        }
         let tx = s.cmd_tx.lock().unwrap().clone();
         tx.send(SessionCommand::Cancel)
             .await
@@ -2562,6 +2912,729 @@ impl SessionManager {
             ProviderId::Codex => CodexDriver.fetch_usage("codex"),
         }
     }
+
+    pub fn stats_engine(&self) -> Arc<StatsEngine> {
+        Arc::clone(&self.stats)
+    }
+
+    pub fn quota_buckets_snapshot(&self) -> ProviderQuotaDiskStore {
+        self.stats.quota_snapshot()
+    }
+
+    pub fn near_limit_alerts_snapshot(&self) -> Vec<NearLimitAlert> {
+        warm_pool_alerts(&self.stats)
+    }
+
+    pub fn cost_insights_snapshot(&self) -> CostInsightsSnapshot {
+        self.stats.refresh_insights()
+    }
+
+    pub fn session_burn_forecast(&self, session_id: &str) -> Result<BurnForecast, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        Ok(s.compute_burn_forecast_now())
+    }
+
+    pub async fn triage_stop_session(&self, session_id: &str) -> Result<SessionSummary, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let tx = s.cmd_tx.lock().unwrap().clone();
+        let _ = tx.send(SessionCommand::Cancel).await;
+        s.emit(json!({
+            "type": "queue_paused",
+            "reason": "near_limit_triage",
+        }));
+        Ok(s.to_summary())
+    }
+
+    pub fn park_held_card_for_compact(&self, card: HeldCard) {
+        self.held_cards.lock().unwrap().park(card);
+    }
+
+    pub fn take_held_card(&self, session_id: &str) -> Option<HeldCard> {
+        self.held_cards.lock().unwrap().take(session_id)
+    }
+
+    pub fn record_driver_abnormal_exit(&self, session_id: &str) -> Option<u64> {
+        self.crash_loops
+            .lock()
+            .unwrap()
+            .record_abnormal_exit(session_id, Instant::now())
+    }
+
+    pub fn check_idle_auto_compact_candidates(&self) -> Vec<String> {
+        let near_limit = !self.near_limit_alerts_snapshot().is_empty();
+        let guard = self.sessions.lock().unwrap();
+        let mut candidates = Vec::new();
+        for s in guard.values() {
+            if s.is_test || !s.live_loop_running.load(Ordering::Relaxed) {
+                continue;
+            }
+            if *s.status.lock().unwrap() != "idle" {
+                continue;
+            }
+            let idle_secs = s.last_activity.lock().unwrap().elapsed().as_secs();
+            let used = s.context_used.lock().unwrap().unwrap_or(0);
+            let size = s.context_size.lock().unwrap().unwrap_or(0);
+            let supports_compact = matches!(s.provider, ProviderId::ClaudeCode);
+            if should_trigger_idle_auto_compact(
+                idle_secs,
+                used,
+                size,
+                None,
+                near_limit,
+                supports_compact,
+            ) {
+                candidates.push(s.id.clone());
+            }
+        }
+        candidates
+    }
+
+    // -----------------------------------------------------------------------
+    // Sprint 22: In-App MCP Hooks, Status Reconcile, Side Chats, Steer/Queue, Fork
+    // -----------------------------------------------------------------------
+
+    pub fn emit_wrap_up_card(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        summary: String,
+        question: Option<String>,
+        actions: Vec<Value>,
+    ) {
+        let Some(s) = self.find_session(session_id) else {
+            return;
+        };
+        s.emit(json!({
+            "type": "wrap_up_card",
+            "session_id": session_id,
+            "run_id": run_id,
+            "summary": summary,
+            "question": question,
+            "actions": actions,
+        }));
+    }
+
+    pub fn apply_mcp_plan_update(&self, session_id: &str, args: &Value) -> Result<Vec<Value>, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let raw_steps = args
+            .get("steps")
+            .or_else(|| args.get("items"))
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "update_plan requires 'steps' or 'items' array".to_string())?;
+        let mut normalized = Vec::with_capacity(raw_steps.len());
+        for item in raw_steps {
+            let title = item
+                .get("step")
+                .or_else(|| item.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if title.is_empty() {
+                continue;
+            }
+            let status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending");
+            let note = item.get("note").and_then(|v| v.as_str());
+            let mut obj = json!({ "title": title, "status": status });
+            if let Some(n) = note {
+                obj["note"] = json!(n);
+            }
+            normalized.push(obj);
+        }
+        {
+            let mut ts = s.turn_state.lock().unwrap();
+            ts.plan_steps = normalized.clone();
+        }
+        let explanation = args.get("explanation").and_then(|v| v.as_str());
+        s.emit(json!({
+            "type": "plan_updated",
+            "steps": normalized,
+            "explanation": explanation,
+            "source": "mcp",
+        }));
+        Ok(normalized)
+    }
+
+    pub fn record_code_review_report(&self, session_id: &str, args: &Value) -> Result<Value, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let findings_arr = args
+            .get("findings")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let summary = args
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Code review completed.")
+            .to_string();
+        let branch = args
+            .get("branch")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| s.worktree_branch.lock().unwrap().clone());
+        let base_branch = args
+            .get("base_branch")
+            .and_then(|v| v.as_str())
+            .unwrap_or("main")
+            .to_string();
+        let snapshot = json!({
+            "summary": summary,
+            "branch": branch,
+            "base_branch": base_branch,
+            "findings": findings_arr,
+            "findings_count": findings_arr.len(),
+            "created_at": chrono::Utc::now().to_rfc3339(),
+        });
+        {
+            let mut ts = s.turn_state.lock().unwrap();
+            ts.code_review = Some(snapshot.clone());
+        }
+        s.emit(json!({
+            "type": "code_review_report",
+            "session_id": session_id,
+            "review": snapshot,
+        }));
+        Ok(snapshot)
+    }
+
+    pub fn reconcile_snapshot(&self, session_id: &str) -> Option<Value> {
+        let s = self.find_session(session_id)?;
+        let ts = s.turn_state.lock().unwrap();
+        let mut snap = ts.status_machine.reconcile_snapshot();
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("session_id".to_string(), json!(session_id));
+            obj.insert("plan_steps".to_string(), json!(ts.plan_steps));
+            obj.insert(
+                "queue".to_string(),
+                json!(ts.queued_prompts.iter().cloned().collect::<Vec<_>>()),
+            );
+            obj.insert("queue_paused".to_string(), json!(ts.queue_paused));
+            obj.insert(
+                "steers".to_string(),
+                json!(ts.steer_queue.iter().cloned().collect::<Vec<_>>()),
+            );
+            obj.insert("asides_count".to_string(), json!(ts.asides.len()));
+            if let Some(ref rev) = ts.code_review {
+                obj.insert("code_review".to_string(), rev.clone());
+            }
+        }
+        Some(snap)
+    }
+
+    /// Read-Only Side Chat (EC-88): reads replay_buffer context without mutating
+    /// main transcript history, disk JSONL, or session activity state.
+    pub fn run_aside_query(
+        &self,
+        session_id: &str,
+        anchor_message_id: Option<String>,
+        anchor_snippet: Option<String>,
+        question: String,
+        simple_mode: bool,
+        break_down: bool,
+    ) -> Result<AsideEntry, String> {
+        let trimmed_q = question.trim();
+        if trimmed_q.is_empty() {
+            return Err("Aside question cannot be empty".to_string());
+        }
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+
+        // Snapshot relevant context from replay_buffer in read-only fashion
+        let context_snippet = {
+            let buf = s.replay_buffer.lock().unwrap();
+            let anchored = anchor_message_id.as_deref().and_then(|aid| {
+                let target_eid = aid.parse::<u64>().ok();
+                buf.iter().rev().find(|ev| {
+                    target_eid
+                        .map(|eid| ev.get("event_id").and_then(|v| v.as_u64()) == Some(eid))
+                        .unwrap_or(false)
+                })
+            });
+            let recent_text = anchored
+                .and_then(|ev| ev.get("text").and_then(|v| v.as_str()).map(str::to_string))
+                .or_else(|| {
+                    anchor_snippet
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| {
+                    buf.iter()
+                        .rev()
+                        .filter_map(|ev| ev.get("text").and_then(|v| v.as_str()))
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            let clipped: String = recent_text.chars().take(280).collect();
+            clipped
+        };
+
+        let lower_ctx = context_snippet.to_ascii_lowercase();
+        let lower_q = trimmed_q.to_ascii_lowercase();
+        let decision_needed = if lower_ctx.contains("decision")
+            || lower_ctx.contains("choose")
+            || lower_ctx.contains("option")
+            || lower_ctx.contains("?")
+            || lower_q.contains("should i")
+            || lower_q.contains("which")
+        {
+            Some(
+                "Cần bạn quyết định: chọn phương án ưu tiên trước khi tiếp tục luồng chính."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+
+        let ctx_preview = if context_snippet.is_empty() {
+            "the active workspace turn".to_string()
+        } else {
+            format!("\"{}\"", context_snippet.trim())
+        };
+
+        let answer = if break_down {
+            format!(
+                "Step-by-step breakdown for \"{}\":\n1. Scope: Inspecting {}.\n2. Impact: Read-only side query — main session history and files remain untouched.\n3. Next step: Reply here or return to the main stream to act.",
+                trimmed_q, ctx_preview
+            )
+        } else if simple_mode {
+            format!(
+                "Plain takeaway: Based on {}, {}. Nothing in your main conversation or files was changed by asking this side question.",
+                ctx_preview, trimmed_q
+            )
+        } else {
+            format!(
+                "Aside analysis (read-only) anchored to {}: Regarding \"{}\", this inspection summarizes the current turn state without altering main transcript or git state.",
+                ctx_preview, trimmed_q
+            )
+        };
+
+        let entry = AsideEntry {
+            aside_id: format!("aside_{}", chrono::Utc::now().timestamp_millis()),
+            anchor_message_id,
+            anchor_snippet: if context_snippet.is_empty() {
+                anchor_snippet
+            } else {
+                Some(context_snippet)
+            },
+            question: trimmed_q.to_string(),
+            answer,
+            decision_needed,
+            simple_mode,
+            read_only: true,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        {
+            let mut ts = s.turn_state.lock().unwrap();
+            ts.asides.push(entry.clone());
+        }
+        // Broadcast only on live socket without recording into main replay_buffer/JSONL
+        s.emit_with_options(
+            json!({
+                "type": "aside_reply",
+                "session_id": session_id,
+                "aside": entry,
+            }),
+            false,
+            false,
+        );
+        Ok(entry)
+    }
+
+    pub fn list_asides(&self, session_id: &str) -> Result<Vec<AsideEntry>, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let asides = s.turn_state.lock().unwrap().asides.clone();
+        Ok(asides)
+    }
+
+    pub async fn steer_session(
+        &self,
+        session_id: &str,
+        text: String,
+        mode: String,
+    ) -> Result<SteerEntry, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("Steer text cannot be empty".to_string());
+        }
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let norm_mode = if mode == "immediate" {
+            "immediate".to_string()
+        } else {
+            "next_stop".to_string()
+        };
+        let entry = SteerEntry {
+            steer_id: format!("steer_{}", chrono::Utc::now().timestamp_millis()),
+            text: trimmed.to_string(),
+            mode: norm_mode.clone(),
+            status: if norm_mode == "immediate" {
+                "landed".to_string()
+            } else {
+                "pending".to_string()
+            },
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let steers_snap = {
+            let mut ts = s.turn_state.lock().unwrap();
+            if norm_mode == "next_stop" {
+                ts.steer_queue.push_back(entry.clone());
+            }
+            ts.steer_queue.iter().cloned().collect::<Vec<_>>()
+        };
+        s.emit_with_options(
+            json!({
+                "type": "steer_updated",
+                "session_id": session_id,
+                "steer": entry,
+                "steers": steers_snap,
+            }),
+            false,
+            true,
+        );
+        if norm_mode == "immediate" {
+            let _ = self.send_prompt_rich(session_id, trimmed.to_string(), Vec::new(), None).await;
+        }
+        Ok(entry)
+    }
+
+    pub fn withdraw_steer(&self, session_id: &str, steer_id: &str) -> Result<SteerEntry, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let (removed, steers_snap) = {
+            let mut ts = s.turn_state.lock().unwrap();
+            let pos = ts
+                .steer_queue
+                .iter()
+                .position(|x| x.steer_id == steer_id)
+                .ok_or_else(|| "Pending steer not found".to_string())?;
+            let mut item = ts.steer_queue.remove(pos).unwrap();
+            item.status = "withdrawn".to_string();
+            (item, ts.steer_queue.iter().cloned().collect::<Vec<_>>())
+        };
+        s.emit_with_options(
+            json!({
+                "type": "steer_updated",
+                "session_id": session_id,
+                "steer": removed,
+                "steers": steers_snap,
+            }),
+            false,
+            true,
+        );
+        Ok(removed)
+    }
+
+    pub async fn send_steer_now(
+        &self,
+        session_id: &str,
+        steer_id: &str,
+    ) -> Result<SteerEntry, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let (mut item, steers_snap) = {
+            let mut ts = s.turn_state.lock().unwrap();
+            let pos = ts
+                .steer_queue
+                .iter()
+                .position(|x| x.steer_id == steer_id)
+                .ok_or_else(|| "Pending steer not found".to_string())?;
+            let item = ts.steer_queue.remove(pos).unwrap();
+            (item, ts.steer_queue.iter().cloned().collect::<Vec<_>>())
+        };
+        item.status = "landed".to_string();
+        s.emit_with_options(
+            json!({
+                "type": "steer_updated",
+                "session_id": session_id,
+                "steer": item,
+                "steers": steers_snap,
+            }),
+            false,
+            true,
+        );
+        let _ = self
+            .send_prompt_rich(session_id, item.text.clone(), Vec::new(), None)
+            .await;
+        Ok(item)
+    }
+
+    pub async fn queue_action(
+        &self,
+        session_id: &str,
+        action: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let s = self
+            .find_session(session_id)
+            .ok_or_else(|| "Session not found".to_string())?;
+        let mut dispatch_front: Option<QueuedPromptEntry> = None;
+        let mut steer_text: Option<String> = None;
+        let (queue_snap, paused) = {
+            let mut ts = s.turn_state.lock().unwrap();
+            match action {
+                "add" => {
+                    let txt = payload
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if txt.is_empty() {
+                        return Err("Queued prompt text cannot be empty".to_string());
+                    }
+                    let qid = payload
+                        .get("queue_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!("q_{}_{}", chrono::Utc::now().timestamp_millis(), ts.queued_prompts.len())
+                        });
+                    ts.queued_prompts.push_back(QueuedPromptEntry {
+                        queue_id: qid,
+                        text: txt.to_string(),
+                        images: Vec::new(),
+                        client_msg_id: payload
+                            .get("client_msg_id")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                    });
+                }
+                "pause" => {
+                    ts.queue_paused = true;
+                }
+                "resume" => {
+                    ts.queue_paused = false;
+                    let is_idle = ts.status_machine.effective_status() == "idle";
+                    if is_idle {
+                        dispatch_front = ts.queued_prompts.pop_front();
+                    }
+                }
+                "remove" => {
+                    let qid = payload.get("queue_id").and_then(|v| v.as_str()).unwrap_or("");
+                    ts.queued_prompts.retain(|q| q.queue_id != qid);
+                }
+                "reorder" => {
+                    let qid = payload.get("queue_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let direction = payload.get("direction").and_then(|v| v.as_str()).unwrap_or("up");
+                    if let Some(idx) = ts.queued_prompts.iter().position(|q| q.queue_id == qid) {
+                        if direction == "up" && idx > 0 {
+                            ts.queued_prompts.swap(idx, idx - 1);
+                        } else if direction == "down" && idx + 1 < ts.queued_prompts.len() {
+                            ts.queued_prompts.swap(idx, idx + 1);
+                        }
+                    }
+                }
+                "steer_in" => {
+                    let qid = payload.get("queue_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(idx) = ts.queued_prompts.iter().position(|q| q.queue_id == qid) {
+                        if let Some(removed) = ts.queued_prompts.remove(idx) {
+                            steer_text = Some(removed.text);
+                        }
+                    }
+                }
+                other => return Err(format!("Unsupported queue action '{}'", other)),
+            }
+            (
+                ts.queued_prompts.iter().cloned().collect::<Vec<_>>(),
+                ts.queue_paused,
+            )
+        };
+
+        let snapshot = json!({
+            "type": "queue_updated",
+            "session_id": session_id,
+            "paused": paused,
+            "queue": queue_snap,
+        });
+        s.emit_with_options(snapshot.clone(), false, true);
+
+        if let Some(front) = dispatch_front {
+            let _ = self
+                .send_prompt_rich(session_id, front.text, front.images, front.client_msg_id)
+                .await;
+        }
+        if let Some(st) = steer_text {
+            let _ = self
+                .steer_session(session_id, st, "next_stop".to_string())
+                .await;
+        }
+        Ok(snapshot)
+    }
+
+    /// Cross-Engine Turn Fork (EC-89): forks from `turn_index` (0-based user turn) into a
+    /// new session on any chosen engine with structured <= 8 KB transcript carry (+ 2-hop carry metadata for Codex).
+    pub async fn fork_session_at_turn(
+        &self,
+        source_session_id: &str,
+        turn_index: usize,
+        target_provider: Option<ProviderId>,
+        target_model: Option<String>,
+        target_mode: Option<String>,
+        use_worktree: bool,
+    ) -> Result<(SessionSummary, usize), String> {
+        let src = self
+            .find_session(source_session_id)
+            .ok_or_else(|| "Source session not found".to_string())?;
+        let dest_provider = target_provider.unwrap_or(src.provider);
+
+        let mut lines = Vec::new();
+        let mut current_turn: isize = -1;
+        {
+            let buf = src.replay_buffer.lock().unwrap();
+            for ev in buf.iter() {
+                let kind = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if kind == "user_message" {
+                    current_turn += 1;
+                }
+                if current_turn >= 0 && (current_turn as usize) > turn_index {
+                    break;
+                }
+                match kind {
+                    "user_message" => {
+                        if let Some(txt) = ev.get("text").and_then(|v| v.as_str()) {
+                            lines.push(format!("[User T{}] {}", current_turn.max(0), txt.trim()));
+                        }
+                    }
+                    "text_delta" => {
+                        if let Some(txt) = ev.get("text").and_then(|v| v.as_str()) {
+                            if !txt.trim().is_empty() {
+                                lines.push(format!("[Assistant] {}", txt.trim()));
+                            }
+                        }
+                    }
+                    "tool_call" => {
+                        let name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                        lines.push(format!("[Tool: {}]", name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        const MAX_CARRY_BYTES: usize = 8192;
+        let raw_carry = format!(
+            "# Forked Context (from {} turn {}, engine: {})\n{}",
+            src.id,
+            turn_index,
+            src.provider.as_str(),
+            lines.join("\n")
+        );
+        let mut carry_bytes = raw_carry.len().min(MAX_CARRY_BYTES);
+        while carry_bytes > 0 && !raw_carry.is_char_boundary(carry_bytes) {
+            carry_bytes -= 1;
+        }
+        let bounded_carry = raw_carry[..carry_bytes].to_string();
+
+        let opts = CreateSessionOptions {
+            provider: Some(dest_provider),
+            model: target_model,
+            mode: target_mode,
+            use_worktree,
+            ..Default::default()
+        };
+
+        let proj = {
+            let cfg_snap = self.config.read().unwrap().clone();
+            discover_projects_with_config(&cfg_snap)
+                .into_iter()
+                .find(|p| p.id == src.project_id)
+                .unwrap_or_else(|| ProjectInfo {
+                    id: src.project_id.clone(),
+                    name: src.project_name.clone(),
+                    path: src.cwd.clone(),
+                    source: src.source.lock().unwrap().clone(),
+                    default_model: opts.model.clone(),
+                    default_mode: opts.mode.clone(),
+                    default_provider: Some(dest_provider),
+                    is_managed: true,
+                    is_git: false,
+                    pinned: false,
+                })
+        };
+
+        let (forked_summary, _, _) = self.create_session_with_options(proj, opts).await?;
+
+        let codex_two_hop = dest_provider == ProviderId::Codex && src.provider != ProviderId::Codex;
+        if let Some(forked) = self.find_session(&forked_summary.id) {
+            *forked.title.lock().unwrap() = format!("Fork · {}", forked_summary.title);
+            forked.emit(json!({
+                "type": "fork_context",
+                "source_session_id": src.id,
+                "source_provider": src.provider.as_str(),
+                "target_provider": dest_provider.as_str(),
+                "turn_index": turn_index,
+                "carry_bytes": bounded_carry.len(),
+                "codex_two_hop": codex_two_hop,
+                "carry_preview": bounded_carry,
+            }));
+        }
+        Ok((self.find_session(&forked_summary.id).map(|s| s.to_summary()).unwrap_or(forked_summary), bounded_carry.len()))
+    }
+
+    pub fn session_project_and_cwd(&self, session_id: &str) -> Option<(String, String)> {
+        let s = self.find_session(session_id)?;
+        Some((s.project_id.clone(), s.cwd.clone()))
+    }
+
+    pub fn truncate_replay_to_turn_if_active(&self, session_id: &str, turn_index: usize) -> bool {
+        let Some(s) = self.find_session(session_id) else {
+            return false;
+        };
+        let events_kept = {
+            let mut buf = s.replay_buffer.lock().unwrap();
+            let mut kept = VecDeque::new();
+            let mut current_turn: isize = -1;
+            for ev in buf.iter() {
+                if ev.get("type").and_then(|v| v.as_str()) == Some("user_message") {
+                    current_turn += 1;
+                }
+                if current_turn <= turn_index as isize {
+                    kept.push_back(ev.clone());
+                } else {
+                    break;
+                }
+            }
+            *buf = kept.clone();
+            kept.into_iter().collect::<Vec<_>>()
+        };
+        s.emit_with_options(
+            json!({
+                "type": "history_replace",
+                "events": events_kept,
+                "rewound_to_turn": turn_index,
+            }),
+            false,
+            true,
+        );
+        true
+    }
+}
+
+fn warm_pool_alerts(stats: &StatsEngine) -> Vec<NearLimitAlert> {
+    crate::stats::evaluate_near_limit_alerts(&stats.quota_snapshot().buckets)
 }
 
 #[cfg(test)]
@@ -2619,6 +3692,10 @@ mod tests {
                 shared_commands: Arc::clone(&mgr.shared_commands),
                 live_loop_running: AtomicBool::new(false),
                 cmd_tx: Mutex::new(ctx),
+                coalescer: Mutex::new(DeltaCoalescer::default()),
+                reopened: AtomicBool::new(false),
+                model_changed: AtomicBool::new(false),
+                turn_state: Mutex::new(SessionTurnState::default()),
             })
         };
 
@@ -2649,5 +3726,95 @@ mod tests {
         assert!(wt_tmp.is_dir());
 
         let _ = fs::remove_dir_all(&wt_tmp);
+    }
+
+    #[tokio::test]
+    async fn test_ec88_read_only_side_chats_preserve_main_history() {
+        let cfg = Arc::new(RwLock::new(BridgeConfig {
+            agy_executable: "nonexistent-agy-test".to_string(),
+            ..Default::default()
+        }));
+        let mgr = SessionManager::new_with_persistence(cfg, false);
+        let sid = mgr.create_test_session(2);
+        let s = mgr.find_session(&sid).unwrap();
+        let before_replay_len = s.replay_buffer.lock().unwrap().len();
+
+        let entry = mgr
+            .run_aside_query(
+                &sid,
+                None,
+                Some("Should we refactor auth or keep existing tokens?".to_string()),
+                "Explain trade-offs simply".to_string(),
+                true,
+                false,
+            )
+            .unwrap();
+        assert!(entry.read_only);
+        assert!(entry.simple_mode);
+        assert!(entry.decision_needed.is_some());
+        assert_eq!(s.replay_buffer.lock().unwrap().len(), before_replay_len);
+        assert_eq!(mgr.list_asides(&sid).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_ec89_steer_queue_early_unsend_and_cross_engine_fork() {
+        let cfg = Arc::new(RwLock::new(BridgeConfig {
+            agy_executable: "nonexistent-agy-test".to_string(),
+            ..Default::default()
+        }));
+        let mgr = SessionManager::new_with_persistence(cfg, false);
+        let sid = mgr.create_test_session(4);
+        let s = mgr.find_session(&sid).unwrap();
+
+        // Steer next_stop + withdraw + queue actions
+        let steer = mgr
+            .steer_session(&sid, "Prefer tests over mocks".to_string(), "next_stop".to_string())
+            .await
+            .unwrap();
+        assert_eq!(steer.status, "pending");
+        let withdrawn = mgr.withdraw_steer(&sid, &steer.steer_id).unwrap();
+        assert_eq!(withdrawn.status, "withdrawn");
+
+        mgr.queue_action(&sid, "add", json!({ "queue_id": "q1", "text": "Step A" }))
+            .await
+            .unwrap();
+        mgr.queue_action(&sid, "add", json!({ "queue_id": "q2", "text": "Step B" }))
+            .await
+            .unwrap();
+        let reordered = mgr
+            .queue_action(&sid, "reorder", json!({ "queue_id": "q2", "direction": "up" }))
+            .await
+            .unwrap();
+        assert_eq!(reordered["queue"][0]["queue_id"], "q2");
+
+        // Early-stop unsend: emit user_message without any output, then cancel
+        s.emit(json!({ "type": "user_message", "text": "Early stop me", "client_msg_id": "cid-early-1" }));
+        let mut rx = s.broadcast_tx.subscribe();
+        let _ = mgr.cancel_session(&sid).await;
+        let mut saw_unsent = false;
+        let mut saw_paused = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev["type"] == "prompt_unsent" && ev["text"] == "Early stop me" {
+                saw_unsent = true;
+            }
+            if ev["type"] == "queue_updated" && ev["paused"] == true {
+                saw_paused = true;
+            }
+        }
+        assert!(saw_unsent, "Early cancel before output must emit prompt_unsent");
+        assert!(saw_paused, "Cancel must auto-pause pending queue");
+
+        // Cross-engine Turn Fork with <= 8 KB transcript carry + Codex 2-hop flag
+        let huge_prompt = "X".repeat(12_000);
+        s.emit(json!({ "type": "user_message", "text": huge_prompt }));
+        let (forked, carry_bytes) = mgr
+            .fork_session_at_turn(&sid, 1, Some(ProviderId::Codex), None, None, false)
+            .await
+            .unwrap();
+        assert_eq!(forked.provider, ProviderId::Codex);
+        assert!(carry_bytes <= 8192, "Fork transcript carry must stay <= 8 KB");
+        let forked_inner = mgr.find_session(&forked.id).unwrap();
+        let buf = forked_inner.replay_buffer.lock().unwrap();
+        assert!(buf.iter().any(|e| e["type"] == "fork_context" && e["codex_two_hop"] == true));
     }
 }

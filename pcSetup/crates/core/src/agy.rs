@@ -231,6 +231,36 @@ pub fn fetch_models(agy_exe: &str) -> Result<Vec<ModelInfo>, String> {
     Ok(models)
 }
 
+/// Parses `agy usage --json` across all 3 known envelope shapes:
+/// 1) `{"command": {"data": ...}}`
+/// 2) `{"data": ...}` or `{"usage": ...}`
+/// 3) Direct root object containing `groups` / `buckets` / `quotas`
+pub fn parse_agy_usage_envelope(raw: &str) -> Option<serde_json::Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if let Some(data) = v.get("command").and_then(|c| c.get("data")) {
+        if !data.is_null() {
+            return Some(data.clone());
+        }
+    }
+    if let Some(data) = v.get("data").or_else(|| v.get("usage")) {
+        if data.is_object() || data.is_array() {
+            return Some(data.clone());
+        }
+    }
+    if v.get("groups").is_some()
+        || v.get("buckets").is_some()
+        || v.get("quotas").is_some()
+        || v.is_object()
+    {
+        return Some(v);
+    }
+    None
+}
+
 /// Runs lightweight `agy usage --json` (zero agent/MCP/hooks startup) and extracts `command.data`.
 /// Falls back to legacy `agy --print /usage --output-format json` only if `usage --json` fails.
 pub fn fetch_usage(agy_exe: &str) -> Result<UsageResponse, String> {
@@ -248,12 +278,7 @@ pub fn fetch_usage(agy_exe: &str) -> Result<UsageResponse, String> {
 
     let raw_trimmed = res.stdout.trim();
     let parsed_doc: Option<serde_json::Value> = serde_json::from_str(raw_trimmed).ok();
-    let parsed_usage = parsed_doc.as_ref().and_then(|v| {
-        v.get("command")
-            .and_then(|c| c.get("data"))
-            .cloned()
-            .or_else(|| Some(v.clone()))
-    });
+    let parsed_usage = parse_agy_usage_envelope(raw_trimmed);
     let raw_text = parsed_doc
         .as_ref()
         .and_then(|v| v.get("response").and_then(|r| r.as_str()).map(|s| s.to_string()))
@@ -294,5 +319,15 @@ mod tests {
     fn test_agy_install_script_sets_tls12() {
         assert!(AGY_INSTALL_PS.contains("Tls12"));
         assert!(AGY_INSTALL_PS.contains("https://antigravity.google/cli/install.ps1"));
+    }
+
+    #[test]
+    fn test_ec80_parse_agy_usage_three_envelope_layers() {
+        let l1 = r#"{"command":{"data":{"groups":[{"name":"Gemini","buckets":[]}]}}}"#;
+        let l2 = r#"{"data":{"groups":[{"name":"Pro","buckets":[]}]}}"#;
+        let l3 = r#"{"groups":[{"name":"Flash","buckets":[]}]}"#;
+        assert!(parse_agy_usage_envelope(l1).unwrap().get("groups").is_some());
+        assert!(parse_agy_usage_envelope(l2).unwrap().get("groups").is_some());
+        assert!(parse_agy_usage_envelope(l3).unwrap().get("groups").is_some());
     }
 }

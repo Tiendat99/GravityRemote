@@ -118,6 +118,22 @@ class WsSessionClient(
     fun sendCancel(): Boolean =
         activeSocket?.send(WsProtocol.encodeCancel()) == true
 
+    fun sendSteer(text: String, mode: String = "next_stop"): Boolean =
+        activeSocket?.send(WsProtocol.encodeSteer(text, mode)) == true
+
+    fun sendSteerWithdraw(steerId: String): Boolean =
+        activeSocket?.send(WsProtocol.encodeSteerWithdraw(steerId)) == true
+
+    fun sendSteerSendNow(steerId: String): Boolean =
+        activeSocket?.send(WsProtocol.encodeSteerSendNow(steerId)) == true
+
+    fun sendQueueAction(
+        actionType: String,
+        text: String? = null,
+        queueId: String? = null,
+        direction: String? = null,
+    ): Boolean = activeSocket?.send(WsProtocol.encodeQueueAction(actionType, text, queueId, direction)) == true
+
     fun sendPing(): Boolean =
         activeSocket?.send(WsProtocol.encodePing()) == true
 

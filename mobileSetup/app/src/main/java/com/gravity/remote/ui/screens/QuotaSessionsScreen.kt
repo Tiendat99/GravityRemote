@@ -4,12 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -296,6 +298,172 @@ fun QuotaSessionsScreen(
         }
 
         val usage = pcState.usage
+        val nearLimitAlerts = usage?.near_limit.orEmpty()
+        if (nearLimitAlerts.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.danger.copy(alpha = 0.12f))
+                        .border(1.dp, palette.danger.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (strings.isVietnamese) "Cảnh báo Near-Limit Triage" else "Near-Limit Triage",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.danger,
+                    )
+                    for (alert in nearLimitAlerts) {
+                        Text(
+                            text = alert.message.ifBlank { "${alert.provider} ${alert.bucket}: ${alert.remaining_pct.roundToInt()}%" },
+                            fontSize = 12.sp,
+                            color = palette.textPrimary,
+                        )
+                    }
+                    val runningList = activeSessions.filter { it.status == "running" || it.status == "cancelling" }
+                    for (rs in runningList) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = rs.title.ifBlank { rs.id },
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            GravityDangerButton(
+                                loading = busyActions.contains("triage_stop:${rs.id}"),
+                                onClick = { coordinator.triageStopSession(pcState.profile.id, rs.id) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(if (strings.isVietnamese) "Dừng ngay" else "Stop", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val engineBuckets = usage?.buckets.orEmpty()
+        if (engineBuckets.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.panelSurface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (strings.isVietnamese) "Headroom 3 CLI Engines" else "3-CLI Engine Headroom",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                    )
+                    for (eb in engineBuckets) {
+                        val pct = eb.remaining_pct.roundToInt().coerceIn(0, 100)
+                        val barColor = when {
+                            pct >= 50 -> palette.ok
+                            pct >= 15 -> palette.warn
+                            else -> palette.danger
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${eb.provider} · ${eb.bucket} (${eb.plan_tier})", fontSize = 12.5.sp, color = palette.textPrimary)
+                                Text("$pct%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = barColor)
+                            }
+                            LinearProgressIndicator(
+                                progress = { pct / 100f },
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
+                                color = barColor,
+                                trackColor = palette.panelElevated,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        pcState.costInsights?.let { ins ->
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.panelSurface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (strings.isVietnamese) "Warm / Cold Cost Insights" else "Warm / Cold Cost Insights",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                        SemanticBadge(
+                            text = "Cache ${ins.cache_hit_pct.roundToInt()}%",
+                            tone = if (ins.cache_hit_pct >= 60.0) SemanticTone.OK else SemanticTone.WARN,
+                        )
+                    }
+                    Text(
+                        text = String.format(
+                            java.util.Locale.US,
+                            "Warm: $%.3f · Cold: $%.3f · Out: $%.3f",
+                            ins.warm_usd,
+                            ins.cold_usd,
+                            ins.output_usd,
+                        ),
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.textPrimary,
+                    )
+                    if (ins.guardrails_saved_tokens > 0L) {
+                        Text(
+                            text = if (strings.isVietnamese) {
+                                "Auto-Compact tiết kiệm ~${ins.guardrails_saved_tokens / 1000}k token"
+                            } else {
+                                "Auto-Compact saved ~${ins.guardrails_saved_tokens / 1000}k tokens"
+                            },
+                            fontSize = 11.5.sp,
+                            color = palette.ok,
+                        )
+                    }
+                    if (ins.hourly_heatmap.isNotEmpty()) {
+                        val maxHit = (ins.hourly_heatmap.maxOrNull() ?: 1).coerceAtLeast(1)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            for (cnt in ins.hourly_heatmap.take(24)) {
+                                val hDp = (4f + (cnt.toFloat() / maxHit.toFloat()) * 20f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(hDp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (cnt > 0) palette.accent else palette.panelElevated),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val groups = usage?.parsed?.groups.orEmpty()
         if (groups.isNotEmpty()) {
             items(groups) { group ->

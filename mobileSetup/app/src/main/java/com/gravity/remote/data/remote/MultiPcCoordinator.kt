@@ -8,6 +8,7 @@ import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.AppSettings
+import com.gravity.remote.data.model.AsideQueryRequest
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.ConversationDto
 import com.gravity.remote.data.model.ConversationRecord
@@ -17,6 +18,7 @@ import com.gravity.remote.data.model.DesktopProjectDto
 import com.gravity.remote.data.model.DiscoveredPc
 import com.gravity.remote.data.model.DrawerViewMode
 import com.gravity.remote.data.model.FileTreeEntryDto
+import com.gravity.remote.data.model.ForkSessionRequest
 import com.gravity.remote.data.model.GitBranchesResponse
 import com.gravity.remote.data.model.HostUpdateApplyResponse
 import com.gravity.remote.data.model.HostUpdateInfoResponse
@@ -35,6 +37,7 @@ import com.gravity.remote.data.model.PushSubscriptionRequest
 import com.gravity.remote.data.model.PushTestResponse
 import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.model.SessionSummaryDto
+import com.gravity.remote.data.model.SteerRequest
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
@@ -220,6 +223,7 @@ class MultiPcCoordinator(
     private val pcEventJobs = ConcurrentHashMap<String, Job>()
     private val pcSyncVersions = ConcurrentHashMap<String, PcSyncVersions>()
     private val deltaBuffers = ConcurrentHashMap<SessionKey, DeltaBuffer>()
+    private val promptMirrors = ConcurrentHashMap<SessionKey, SessionStreamStore.PromptMirror>()
     private val pendingOutgoing = ConcurrentHashMap<SessionKey, MutableList<PendingOutgoingPrompt>>()
     private val lastSessionByScope = ConcurrentHashMap<String, SessionKey>()
     private val projectContextFetchedAt = ConcurrentHashMap<String, Long>()
@@ -2073,6 +2077,39 @@ class MultiPcCoordinator(
                         if (e is ApiException.Unauthorized) markTokenExpired(pcId, e.message)
                         else _toastMessage.value = strings().errFetchUsage(e.message ?: strings().genericError)
                     }
+                runCatching { apiClient.getStatsInsights(base, profile.accessToken) }
+                    .onSuccess { ins ->
+                        _pcStates.update { map ->
+                            val cur = map[pcId] ?: return@update map
+                            map + (pcId to cur.copy(costInsights = ins))
+                        }
+                    }
+            } finally {
+                setBusyAction(busyKey, false)
+            }
+        }
+    }
+
+    fun triageStopSession(pcId: String, sessionId: String) {
+        val busyKey = "triage_stop:$sessionId"
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            if (base.isBlank() || !profile.hasValidToken) return@launch
+            setBusyAction(busyKey, true)
+            try {
+                runCatching { apiClient.triageStopSession(base, profile.accessToken, sessionId) }
+                    .onSuccess {
+                        _toastMessage.value = if (strings().isVietnamese) {
+                            "Đã dừng phiên $sessionId để tiết kiệm quota"
+                        } else {
+                            "Stopped session $sessionId for quota triage"
+                        }
+                        refreshConversations(pcId, force = false)
+                    }
+                    .onFailure { e ->
+                        _toastMessage.value = e.message ?: strings().genericError
+                    }
             } finally {
                 setBusyAction(busyKey, false)
             }
@@ -2295,6 +2332,101 @@ class MultiPcCoordinator(
         val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.runProjectTask(base, profile.accessToken, projectId, taskId) }
+    }
+
+    suspend fun fetchTimeline(pcId: String, projectId: String, sessionId: String? = null): Result<List<com.gravity.remote.data.model.TimelineIndexEntryDto>> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getProjectTimeline(base, profile.accessToken, projectId, sessionId).entries }
+    }
+
+    suspend fun fetchTimelineEntry(pcId: String, projectId: String, entryId: String): Result<com.gravity.remote.data.model.TimelineEntryDetailDto> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getProjectTimelineEntry(base, profile.accessToken, projectId, entryId).entry }
+    }
+
+    suspend fun previewSessionRewind(
+        pcId: String,
+        sessionId: String,
+        projectId: String,
+        entryId: String,
+        tier: Int,
+    ): Result<com.gravity.remote.data.model.RewindPreviewDto> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.previewSessionRewind(
+                base,
+                profile.accessToken,
+                sessionId,
+                com.gravity.remote.data.model.RewindPreviewRequest(entry_id = entryId, tier = tier, project_id = projectId),
+            )
+        }
+    }
+
+    suspend fun executeSessionRewind(
+        pcId: String,
+        sessionId: String,
+        projectId: String,
+        entryId: String,
+        tier: Int,
+        forceOverwrite: Boolean,
+    ): Result<com.gravity.remote.data.model.RewindExecuteResponse> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.executeSessionRewind(
+                base,
+                profile.accessToken,
+                sessionId,
+                com.gravity.remote.data.model.RewindPreviewRequest(
+                    entry_id = entryId,
+                    tier = tier,
+                    force_overwrite = forceOverwrite,
+                    project_id = projectId,
+                ),
+            )
+        }
+    }
+
+    suspend fun fetchGitHunks(pcId: String, projectId: String): Result<List<com.gravity.remote.data.model.DiffHunkDto>> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getGitHunks(base, profile.accessToken, projectId).hunks }
+    }
+
+    suspend fun partialHunkCommit(
+        pcId: String,
+        projectId: String,
+        hunkIds: List<String>,
+        message: String,
+        ignoreWarnings: Boolean = false,
+    ): Result<com.gravity.remote.data.model.PartialCommitResponse> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.partialHunkCommit(
+                base,
+                profile.accessToken,
+                projectId,
+                com.gravity.remote.data.model.PartialCommitRequest(hunkIds, message, ignoreWarnings),
+            )
+        }
+    }
+
+    suspend fun recoverGitPush(pcId: String, projectId: String, action: String): Result<com.gravity.remote.data.model.PushRecoverResponse> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.recoverGitPush(base, profile.accessToken, projectId, com.gravity.remote.data.model.PushRecoverRequest(action))
+        }
+    }
+
+    suspend fun startProjectReview(pcId: String, projectId: String, sessionId: String? = null): Result<com.gravity.remote.data.model.CodeReviewSnapshotDto> {
+        val profile = _pcStates.value[pcId]?.profile ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.startProjectReview(base, profile.accessToken, projectId, sessionId).review }
     }
 
     fun startProjectTaskStream(pcId: String, projectId: String, task: ProjectTaskDto) {
@@ -2551,6 +2683,8 @@ class MultiPcCoordinator(
                 client.sendPrompt(finalPrompt, images, clientMsgId)
 
             val displayText = if (images.isNotEmpty() && text.isBlank()) strings().attachedImagesLabel(images.size) else text
+            promptMirrors.getOrPut(key) { SessionStreamStore.PromptMirror() }
+                .recordOutbound(clientMsgId, displayText)
             appendUserItem(key, displayText, clientMsgId, isPending = !sent, hasImages = images.isNotEmpty())
 
             if (!sent) {
@@ -2748,6 +2882,12 @@ class MultiPcCoordinator(
                 refreshProviders(pcId, refresh = false)
                 refreshModels(pcId)
             }
+            is WsEvent.QuotaNearLimit -> {
+                if (ev.message.isNotBlank()) {
+                    _toastMessage.value = ev.message
+                }
+                refreshUsage(pcId)
+            }
             is WsEvent.SyncDelta -> {
                 pcSyncVersions[pcId] = PcSyncVersions(
                     projectsV = ev.projectsV,
@@ -2869,6 +3009,7 @@ class MultiPcCoordinator(
                 worktreePath = summary.worktree_path,
                 worktreeBranch = summary.worktree_branch,
                 worktreeOwnerSessionId = summary.worktree_owner_session_id,
+                burnForecast = summary.burn_forecast,
             ))
         }
         if (initialPending != null) {
@@ -2985,12 +3126,12 @@ class MultiPcCoordinator(
             val delayMs = if (tailLen > 3000) 85L else 50L
             buf.flushJob = scope.launch {
                 delay(delayMs)
-                flushDeltaBuffer(key)
+                flushDeltaBuffer(key, flushAll = false)
             }
         }
     }
 
-    private fun flushDeltaBuffer(key: SessionKey) {
+    private fun flushDeltaBuffer(key: SessionKey, flushAll: Boolean = true) {
         val buf = deltaBuffers[key] ?: return
         val thoughtChunk: String
         val textChunk: String
@@ -2998,9 +3139,14 @@ class MultiPcCoordinator(
             buf.flushJob?.cancel()
             buf.flushJob = null
             thoughtChunk = buf.thought.toString()
-            textChunk = buf.text.toString()
             buf.thought.clear()
+            val rawText = buf.text.toString()
+            val (emitText, holdBack) = SessionStreamStore.smoothWordBoundarySplit(rawText, flushAll = flushAll)
+            textChunk = emitText
             buf.text.clear()
+            if (holdBack.isNotEmpty()) {
+                buf.text.append(holdBack)
+            }
         }
         if (thoughtChunk.isEmpty() && textChunk.isEmpty()) return
 
@@ -3051,6 +3197,7 @@ class MultiPcCoordinator(
             }
             is WsEvent.UserMessageEvent -> {
                 flushDeltaBuffer(key)
+                val isMirrorEcho = promptMirrors[key]?.consumeIfEcho(ev.clientMsgId, ev.text) == true
                 _sessionStates.update { map ->
                     val cur = map[key] ?: return@update map
                     val existingIdx = ev.clientMsgId?.let { cid ->
@@ -3064,6 +3211,14 @@ class MultiPcCoordinator(
                             attachments = ev.attachments.ifEmpty { item.attachments },
                         )
                         list
+                    } else if (isMirrorEcho) {
+                        val lastUserIdx = cur.chatItems.indexOfLast { it is ChatItem.UserMessage && it.text.trim() == ev.text.trim() }
+                        if (lastUserIdx >= 0) {
+                            val list = cur.chatItems.toMutableList()
+                            val item = list[lastUserIdx] as ChatItem.UserMessage
+                            list[lastUserIdx] = item.copy(isPending = false)
+                            list
+                        } else cur.chatItems
                     } else {
                         finalizeStreamingItems(cur.chatItems) + ChatItem.UserMessage(
                             id = "usr_${ev.eventId}_${UUID.randomUUID()}",
@@ -3074,7 +3229,7 @@ class MultiPcCoordinator(
                             attachments = ev.attachments,
                         )
                     }
-                    map + (key to cur.copy(chatItems = nextItems))
+                    map + (key to cur.copy(chatItems = nextItems, wrapUpCard = null))
                 }
             }
             is WsEvent.SessionState -> {
@@ -3271,9 +3426,95 @@ class MultiPcCoordinator(
             is WsEvent.HostUpdateStatus,
             is WsEvent.PcConfigUpdated,
             is WsEvent.ProvidersUpdated,
+            is WsEvent.QuotaNearLimit,
+            is WsEvent.RateLimitsUpdated,
             is WsEvent.SyncDelta,
             is WsEvent.Pong,
             is WsEvent.PcEventEnvelope -> Unit
+            is WsEvent.StateReconcile -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    val pendingCleared = if (cur.pendingApproval != null &&
+                        ev.cancelledGateIds.contains(cur.pendingApproval.requestId)
+                    ) null else cur.pendingApproval
+                    map + (key to cur.copy(
+                        effectiveStatus = ev.effectiveStatus,
+                        statusEpoch = ev.epoch,
+                        isRunning = ev.baseActivity == "running" || ev.baseActivity == "cancelling",
+                        pendingApproval = pendingCleared,
+                        planSteps = if (ev.planSteps.isNotEmpty()) ev.planSteps else cur.planSteps,
+                        queuedPrompts = ev.queue,
+                        queuePaused = ev.queuePaused,
+                        steers = ev.steers,
+                        codeReview = ev.codeReview ?: cur.codeReview,
+                    ))
+                }
+            }
+            is WsEvent.WrapUpCard -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(
+                        wrapUpCard = com.gravity.remote.data.model.WrapUpCardDto(
+                            run_id = ev.runId,
+                            summary = ev.summary,
+                            question = ev.question,
+                            actions = ev.actions,
+                        )
+                    ))
+                }
+            }
+            is WsEvent.CodeReviewReport -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(codeReview = ev.review))
+                }
+            }
+            is WsEvent.AsideReply -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    val exists = cur.asides.any { it.aside_id == ev.aside.aside_id }
+                    val next = if (exists) cur.asides else cur.asides + ev.aside
+                    map + (key to cur.copy(asides = next))
+                }
+            }
+            is WsEvent.SteerUpdated -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(steers = ev.steers))
+                }
+            }
+            is WsEvent.QueueUpdated -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(queuedPrompts = ev.queue, queuePaused = ev.paused))
+                }
+            }
+            is WsEvent.PromptUnsent -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    val trimmedItems = cur.chatItems.dropLastWhile {
+                        it is ChatItem.UserMessage &&
+                            ((ev.clientMsgId != null && it.clientMsgId == ev.clientMsgId) || it.text.trim() == ev.text.trim())
+                    }
+                    map + (key to cur.copy(
+                        chatItems = trimmedItems,
+                        unsentPromptRestore = ev.text,
+                    ))
+                }
+            }
+            is WsEvent.ForkContext -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    val note = "Forked from turn #${ev.turnIndex + 1} (${ev.sourceProvider} -> ${ev.targetProvider}, ${ev.carryBytes} B carry)"
+                    map + (key to cur.copy(
+                        chatItems = cur.chatItems + ChatItem.SystemNotice(
+                            id = "fork_${ev.eventId}_${UUID.randomUUID()}",
+                            text = note,
+                            isError = false,
+                        )
+                    ))
+                }
+            }
         }
     }
 
@@ -3784,6 +4025,214 @@ class MultiPcCoordinator(
                     providerId = envelope.provider,
                     strings = st,
                 )
+            }
+        }
+    }
+
+    fun consumeUnsentPromptRestore(key: SessionKey) {
+        _sessionStates.update { map ->
+            val cur = map[key] ?: return@update map
+            map + (key to cur.copy(unsentPromptRestore = null))
+        }
+    }
+
+    fun dismissWrapUpCard(key: SessionKey) {
+        _sessionStates.update { map ->
+            val cur = map[key] ?: return@update map
+            map + (key to cur.copy(wrapUpCard = null))
+        }
+    }
+
+    fun sendAsideQuery(
+        key: SessionKey,
+        question: String,
+        anchorMessageId: String? = null,
+        anchorSnippet: String? = null,
+        simpleMode: Boolean = true,
+        breakDown: Boolean = false,
+    ) {
+        val q = question.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.sendAside(
+                    baseUrl = baseUrl,
+                    token = pc.profile.accessToken,
+                    sessionId = key.sessionId,
+                    req = AsideQueryRequest(
+                        anchor_message_id = anchorMessageId,
+                        anchor_snippet = anchorSnippet,
+                        question = q,
+                        simple_mode = simpleMode,
+                        break_down = breakDown,
+                    ),
+                )
+            }.onSuccess { resp ->
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    val exists = cur.asides.any { it.aside_id == resp.aside.aside_id }
+                    val next = if (exists) cur.asides else cur.asides + resp.aside
+                    map + (key to cur.copy(asides = next))
+                }
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "Side chat failed"
+            }
+        }
+    }
+
+    fun loadAsides(key: SessionKey) {
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.listAsides(baseUrl, pc.profile.accessToken, key.sessionId)
+            }.onSuccess { resp ->
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(asides = resp.asides))
+                }
+            }
+        }
+    }
+
+    fun steerSession(key: SessionKey, text: String, mode: String = "next_stop") {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val ws = wsClients[key]
+        if (ws != null && ws.connectionState.value == WsConnectionState.ONLINE && ws.sendSteer(trimmed, mode)) {
+            return
+        }
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.steerSession(
+                    baseUrl,
+                    pc.profile.accessToken,
+                    key.sessionId,
+                    SteerRequest(action = "steer", text = trimmed, mode = mode),
+                )
+            }
+        }
+    }
+
+    fun withdrawSteer(key: SessionKey, steerId: String) {
+        val ws = wsClients[key]
+        if (ws != null && ws.connectionState.value == WsConnectionState.ONLINE && ws.sendSteerWithdraw(steerId)) {
+            return
+        }
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.steerSession(
+                    baseUrl,
+                    pc.profile.accessToken,
+                    key.sessionId,
+                    SteerRequest(action = "withdraw", steer_id = steerId),
+                )
+            }
+        }
+    }
+
+    fun sendSteerNow(key: SessionKey, steerId: String) {
+        val ws = wsClients[key]
+        if (ws != null && ws.connectionState.value == WsConnectionState.ONLINE && ws.sendSteerSendNow(steerId)) {
+            return
+        }
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.steerSession(
+                    baseUrl,
+                    pc.profile.accessToken,
+                    key.sessionId,
+                    SteerRequest(action = "send_now", steer_id = steerId),
+                )
+            }
+        }
+    }
+
+    fun queueAction(
+        key: SessionKey,
+        action: String,
+        text: String? = null,
+        queueId: String? = null,
+        direction: String? = null,
+    ) {
+        val wsType = "queue_$action"
+        val ws = wsClients[key]
+        if (ws != null && ws.connectionState.value == WsConnectionState.ONLINE &&
+            ws.sendQueueAction(wsType, text, queueId, direction)
+        ) {
+            return
+        }
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.steerSession(
+                    baseUrl,
+                    pc.profile.accessToken,
+                    key.sessionId,
+                    SteerRequest(
+                        action = wsType,
+                        text = text,
+                        queue_id = queueId,
+                        direction = direction,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun forkSessionAtTurn(
+        key: SessionKey,
+        turnIndex: Int,
+        targetProvider: String? = null,
+        useWorktree: Boolean = false,
+    ) {
+        scope.launch {
+            val pc = _pcStates.value[key.pcId] ?: return@launch
+            val baseUrl = resolveReachableBaseUrl(pc.profile)
+            if (baseUrl.isBlank()) return@launch
+            runCatching {
+                apiClient.forkSession(
+                    baseUrl = baseUrl,
+                    token = pc.profile.accessToken,
+                    sessionId = key.sessionId,
+                    req = ForkSessionRequest(
+                        turn_index = turnIndex,
+                        target_provider = targetProvider,
+                        use_worktree = useWorktree,
+                    ),
+                )
+            }.onSuccess { forked ->
+                refreshConversations(key.pcId, force = false)
+                val summary = SessionSummaryDto(
+                    id = forked.session_id,
+                    project_id = forked.project_id,
+                    project_name = _sessionStates.value[key]?.projectName ?: forked.project_id,
+                    model = forked.model,
+                    mode = forked.mode,
+                    title = forked.title,
+                    status = forked.status.ifBlank { "idle" },
+                    provider = forked.provider.ifBlank { AiProvider.ANTIGRAVITY.id },
+                )
+                ensureSessionSocketConnected(key.pcId, summary)
+                _activeSessionKey.value = SessionKey(key.pcId, forked.session_id)
+                _toastMessage.value = "Forked turn #${turnIndex + 1} -> ${forked.provider} (${forked.carry_bytes} B)"
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "Fork failed"
             }
         }
     }

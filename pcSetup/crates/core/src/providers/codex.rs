@@ -12,12 +12,175 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-use crate::acp::{classify_jsonrpc_message, AcpConversationSummary, AcpIncoming};
+use crate::acp::{
+    classify_jsonrpc_message, read_bounded_ndjson_line, AcpConversationSummary, AcpIncoming,
+    MAX_NDJSON_FRAME_BYTES,
+};
 use crate::agy::{ModelInfo, UsageResponse, AGY_QUIET_ENVS};
 use crate::providers::{ProviderCapabilities, ProviderDriver, ProviderEvent, ProviderId};
-use crate::win::{run_hidden_cmd_with_env, ProcessJobObject};
+use crate::win::{atomic_write_bytes, run_hidden_cmd_with_env, ProcessJobObject};
 #[cfg(windows)]
 use crate::win::HIDDEN_BG_CREATION_FLAGS;
+
+/// 25+ noisy Codex app-server internal notifications opted out during `initialize` (EC-81).
+pub const CODEX_OPT_OUT_NOTIFICATIONS: &[&str] = &[
+    "codex/event/raw_response_item",
+    "codex/event/raw_delta",
+    "codex/event/agent_message_delta",
+    "codex/event/agent_message_content_delta",
+    "codex/event/reasoning_content_delta",
+    "codex/event/reasoning_raw_delta",
+    "codex/event/exec_command_output_delta",
+    "codex/event/exec_command_begin",
+    "codex/event/exec_command_end",
+    "codex/event/token_count_raw",
+    "codex/event/token_count",
+    "codex/event/mcp_startup_update",
+    "codex/event/mcp_startup_complete",
+    "codex/event/mcp_tool_call_begin",
+    "codex/event/mcp_tool_call_end",
+    "codex/event/telemetry_event",
+    "codex/event/telemetry_metric",
+    "codex/event/turn_diff",
+    "codex/event/task_started",
+    "codex/event/task_complete",
+    "codex/event/stream_error",
+    "codex/event/background_event",
+    "codex/event/patch_apply_begin",
+    "codex/event/patch_apply_end",
+    "codex/event/web_search_begin",
+    "codex/event/web_search_end",
+    "codex/event/session_configured",
+];
+
+/// Retry backoff schedule for `-32001` (`SERVER_OVERLOADED`) JSON-RPC responses (EC-81).
+pub fn codex_overloaded_backoff_ms(attempt: usize) -> Option<u64> {
+    match attempt {
+        0 => Some(250),
+        1 => Some(500),
+        2 => Some(1000),
+        _ => None,
+    }
+}
+
+pub fn build_codex_initialize_params(version: &str) -> Value {
+    json!({
+        "clientInfo": {
+            "name": "gravity-remote",
+            "version": version,
+        },
+        "capabilities": {
+            "optOutNotificationMethods": CODEX_OPT_OUT_NOTIFICATIONS,
+        },
+        "optOutNotificationMethods": CODEX_OPT_OUT_NOTIFICATIONS,
+    })
+}
+
+pub fn build_codex_thread_resume_params(thread_id: &str) -> Value {
+    json!({
+        "threadId": thread_id,
+        "excludeTurns": true,
+    })
+}
+
+pub fn clamp_codex_reasoning_effort(
+    requested: Option<&str>,
+    supported: &[String],
+) -> Option<String> {
+    let req = requested.map(str::trim).filter(|s| !s.is_empty())?;
+    if supported.is_empty() {
+        return Some(req.to_string());
+    }
+    if let Some(exact) = supported.iter().find(|s| s.eq_ignore_ascii_case(req)) {
+        return Some(exact.clone());
+    }
+    let rank = |val: &str| -> i32 {
+        match val.to_ascii_lowercase().as_str() {
+            "minimal" | "none" => 0,
+            "low" => 1,
+            "medium" => 2,
+            "high" => 3,
+            "xhigh" | "max" => 4,
+            _ => 2,
+        }
+    };
+    let req_rank = rank(req);
+    supported
+        .iter()
+        .min_by_key(|s| (rank(s) - req_rank).abs())
+        .cloned()
+}
+
+/// Resolves both `cwd` and, if `cwd/.git` is a linked worktree file (`gitdir: ...`), its main
+/// repo root via `commondir`, and marks them trusted in `~/.codex/config.toml` (EC-81).
+pub fn ensure_codex_worktree_trusted(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
+        return Ok(Vec::new());
+    };
+    let codex_cfg = PathBuf::from(home).join(".codex").join("config.toml");
+    ensure_codex_worktree_trusted_in(cwd, &codex_cfg)
+}
+
+pub fn ensure_codex_worktree_trusted_in(
+    cwd: &Path,
+    config_toml_path: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let mut roots = vec![cwd.to_path_buf()];
+    let dot_git = cwd.join(".git");
+    if dot_git.is_file() {
+        if let Ok(raw) = fs::read_to_string(&dot_git) {
+            if let Some(gitdir_line) = raw.lines().find(|l| l.trim_start().starts_with("gitdir:")) {
+                let raw_dir = gitdir_line.trim_start().trim_start_matches("gitdir:").trim();
+                let gitdir_path = if Path::new(raw_dir).is_absolute() {
+                    PathBuf::from(raw_dir)
+                } else {
+                    cwd.join(raw_dir)
+                };
+                let commondir_file = gitdir_path.join("commondir");
+                if let Ok(common_raw) = fs::read_to_string(&commondir_file) {
+                    let common_rel = common_raw.trim();
+                    let common_git = if Path::new(common_rel).is_absolute() {
+                        PathBuf::from(common_rel)
+                    } else {
+                        gitdir_path.join(common_rel)
+                    };
+                    if let Some(main_root) = fs::canonicalize(&common_git)
+                        .ok()
+                        .and_then(|p| p.parent().map(|pp| pp.to_path_buf()))
+                        .or_else(|| common_git.parent().map(|pp| pp.to_path_buf()))
+                    {
+                        let cleaned = crate::win::clean_windows_path(&main_root);
+                        if !roots.iter().any(|r| r == &cleaned) {
+                            roots.push(cleaned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut content = fs::read_to_string(config_toml_path).unwrap_or_default();
+    let mut updated = false;
+    for root in &roots {
+        let norm = root.to_string_lossy().replace('\\', "/");
+        let section_header = format!("[projects.\"{}\"]", norm);
+        let alt_header = format!("[projects.'{}']", norm);
+        if !content.contains(&section_header) && !content.contains(&alt_header) {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(&format!("\n{}\ntrust_level = \"trusted\"\n", section_header));
+            updated = true;
+        }
+    }
+    if updated {
+        if let Some(parent) = config_toml_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        atomic_write_bytes(config_toml_path, content.as_bytes())?;
+    }
+    Ok(roots)
+}
 
 pub struct CodexDriver;
 
@@ -58,6 +221,28 @@ impl CodexDriver {
             reasoning_effort: true,
             local_history_zero_spawn: true,
             inline_diff: true,
+            modes: vec![
+                "default".to_string(),
+                "plan".to_string(),
+                "accept-edits".to_string(),
+                "auto".to_string(),
+            ],
+            efforts: vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+                "xhigh".to_string(),
+            ],
+            steer_lands: true,
+            steer_withdrawable: false,
+            asides: true,
+            rewind: true,
+            fork: true,
+            carry_to: true,
+            limits: true,
+            schedules: true,
+            idle_compact: false,
+            in_app_mcp: true,
         }
     }
 }
@@ -145,14 +330,32 @@ impl CodexAppServerProcess {
         codex_exe: &str,
         cwd: &Path,
     ) -> Result<(Self, mpsc::Receiver<AcpIncoming>), String> {
+        Self::spawn_with_config_overrides(codex_exe, cwd, &[])
+    }
+
+    pub fn spawn_with_config_overrides(
+        codex_exe: &str,
+        cwd: &Path,
+        extra_config_overrides: &[String],
+    ) -> Result<(Self, mpsc::Receiver<AcpIncoming>), String> {
+        let mut args = vec![
+            "app-server".to_string(),
+            "-c".to_string(),
+            "analytics.enabled=false".to_string(),
+        ];
+        for ov in extra_config_overrides {
+            args.push("-c".to_string());
+            args.push(ov.clone());
+        }
+
         let lower = codex_exe.to_ascii_lowercase();
         let mut cmd = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
             let mut c = Command::new("cmd.exe");
-            c.arg("/C").arg(codex_exe).arg("app-server");
+            c.arg("/C").arg(codex_exe).args(&args);
             c
         } else {
             let mut c = Command::new(codex_exe);
-            c.arg("app-server");
+            c.args(&args);
             c
         };
 
@@ -212,16 +415,20 @@ impl CodexAppServerProcess {
         }
 
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(msg) = classify_jsonrpc_message(val) {
-                        if tx.send(msg).await.is_err() {
-                            break;
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(frame)) =
+                read_bounded_ndjson_line(&mut reader, MAX_NDJSON_FRAME_BYTES).await
+            {
+                if let Ok(line) = frame {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                        if let Some(msg) = classify_jsonrpc_message(val) {
+                            if tx.send(msg).await.is_err() {
+                                break;
+                            }
                         }
                     }
                 }
@@ -434,6 +641,12 @@ pub fn translate_codex_notification(method: &str, params: &Value) -> Vec<Provide
             }
             out.push(ProviderEvent::TurnComplete {
                 finish_reason: st.to_string(),
+            });
+        }
+        "account/rateLimits/updated" => {
+            out.push(ProviderEvent::RateLimitsUpdated {
+                provider: ProviderId::Codex,
+                buckets: params.clone(),
             });
         }
         "error" => {
@@ -999,6 +1212,45 @@ mod tests {
         assert_eq!(list[0].title, "Tối ưu build Rust");
         assert_eq!(list[0].app_data_dir, "codex");
         assert_ne!(codex_conversations_fingerprint_in(&tmp), 0);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec81_codex_opt_out_backoff_effort_clamp_and_worktree_trust() {
+        assert!(CODEX_OPT_OUT_NOTIFICATIONS.len() >= 25);
+        let init = build_codex_initialize_params("2.3.0");
+        assert!(init["optOutNotificationMethods"].as_array().unwrap().len() >= 25);
+
+        let resume = build_codex_thread_resume_params("th_123");
+        assert_eq!(resume["excludeTurns"], true);
+
+        assert_eq!(codex_overloaded_backoff_ms(0), Some(250));
+        assert_eq!(codex_overloaded_backoff_ms(1), Some(500));
+        assert_eq!(codex_overloaded_backoff_ms(2), Some(1000));
+        assert_eq!(codex_overloaded_backoff_ms(3), None);
+
+        let supported = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+        assert_eq!(clamp_codex_reasoning_effort(Some("xhigh"), &supported).as_deref(), Some("high"));
+        assert_eq!(clamp_codex_reasoning_effort(Some("minimal"), &supported).as_deref(), Some("low"));
+        assert_eq!(clamp_codex_reasoning_effort(Some("medium"), &supported).as_deref(), Some("medium"));
+
+        let tmp = std::env::temp_dir().join(format!("gr_codex_trust_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let main_repo = tmp.join("main_repo");
+        let main_git = main_repo.join(".git");
+        let wt_gitdir = main_git.join("worktrees").join("wt1");
+        let wt_dir = tmp.join("wt1");
+        fs::create_dir_all(&wt_gitdir).unwrap();
+        fs::create_dir_all(&wt_dir).unwrap();
+        fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        fs::write(wt_dir.join(".git"), format!("gitdir: {}\n", wt_gitdir.display())).unwrap();
+
+        let cfg_toml = tmp.join("config.toml");
+        let roots = ensure_codex_worktree_trusted_in(&wt_dir, &cfg_toml).unwrap();
+        assert_eq!(roots.len(), 2);
+        let saved = fs::read_to_string(&cfg_toml).unwrap();
+        assert!(saved.contains("trust_level = \"trusted\""));
 
         let _ = fs::remove_dir_all(&tmp);
     }

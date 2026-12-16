@@ -49,10 +49,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gravity.remote.data.model.CodeReviewSnapshotDto
+import com.gravity.remote.data.model.DiffHunkDto
 import com.gravity.remote.data.model.ProjectDiffResponse
 import com.gravity.remote.data.model.ProjectFileResponse
 import com.gravity.remote.data.model.ProjectTaskDto
+import com.gravity.remote.data.model.RewindPreviewDto
 import com.gravity.remote.data.model.RunTaskResponse
+import com.gravity.remote.data.model.TimelineEntryDetailDto
+import com.gravity.remote.data.model.TimelineIndexEntryDto
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.security.BiometricLockHelper
 import com.gravity.remote.security.StepUpReason
@@ -120,6 +125,16 @@ fun DiffScreen(
     var branchesList by remember { mutableStateOf<List<String>>(emptyList()) }
     var branchesLoading by remember { mutableStateOf(false) }
     var projectTasks by remember { mutableStateOf<List<ProjectTaskDto>>(emptyList()) }
+    var showTimeMachine by remember { mutableStateOf(false) }
+    var timelineEntries by remember { mutableStateOf<List<TimelineIndexEntryDto>>(emptyList()) }
+    var timelineDetail by remember { mutableStateOf<TimelineEntryDetailDto?>(null) }
+    var rewindPreview by remember { mutableStateOf<RewindPreviewDto?>(null) }
+    var reviewSnapshot by remember { mutableStateOf<CodeReviewSnapshotDto?>(null) }
+    var showReviewSheet by remember { mutableStateOf(false) }
+    var showHunksSelector by remember { mutableStateOf(false) }
+    var hunksList by remember { mutableStateOf<List<DiffHunkDto>>(emptyList()) }
+    var selectedHunkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pushErrorBanner by remember { mutableStateOf<String?>(null) }
     val terminalState by coordinator.taskTerminalState.collectAsState()
 
     val scope = rememberCoroutineScope()
@@ -307,6 +322,158 @@ fun DiffScreen(
                         loading = gitBusyAction == "push",
                         enabled = gitBusyAction == null,
                     ) { showPushConfirm = true }
+                    SmallGitBtn(
+                        label = if (strings.isVietnamese) "Chọn Hunk" else "Hunks",
+                        loading = gitBusyAction == "hunks",
+                        enabled = gitBusyAction == null,
+                    ) {
+                        showHunksSelector = !showHunksSelector
+                        if (showHunksSelector) {
+                            scope.launch {
+                                coordinator.fetchGitHunks(activePcId!!, project.id)
+                                    .onSuccess { list ->
+                                        hunksList = list
+                                        selectedHunkIds = list.map { it.hunk_id }.toSet()
+                                    }
+                                    .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                            }
+                        }
+                    }
+                    SmallGitBtn(
+                        label = "Time Machine",
+                        enabled = gitBusyAction == null,
+                    ) {
+                        showTimeMachine = true
+                        scope.launch {
+                            coordinator.fetchTimeline(activePcId!!, project.id, activeSessionKey?.sessionId)
+                                .onSuccess { timelineEntries = it }
+                        }
+                    }
+                }
+
+                // Guided Code Review FindingsBar + Branch-Safety Guard
+                val activeReview = reviewSnapshot ?: activeWorktreeSession?.codeReview
+                val currentBranch = diffResp?.branch?.ifBlank { project.git_branch } ?: project.git_branch
+                FindingsBar(
+                    findings = activeReview?.findings.orEmpty(),
+                    branchSafetyWarning = BranchSafetyGuard.evaluate(currentBranch, activeReview?.branch),
+                    onStartReview = {
+                        scope.launch {
+                            coordinator.startProjectReview(activePcId!!, project.id, activeSessionKey?.sessionId)
+                                .onSuccess {
+                                    reviewSnapshot = it
+                                    showReviewSheet = true
+                                }
+                                .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                        }
+                    },
+                    onOpenSheet = { showReviewSheet = true },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+
+                // Push Failure 1-Tap Recovery Bar (EC-91)
+                if (!pushErrorBanner.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.danger.copy(alpha = 0.14f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(text = pushErrorBanner!!, fontSize = 11.5.sp, color = palette.danger)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "pull_and_push" to "Pull & Push",
+                                "switch_https" to "Switch HTTPS",
+                                "open_draft_pr" to "Draft PR",
+                            ).forEach { (act, lbl) ->
+                                SmallGitBtn(label = lbl) {
+                                    scope.launch {
+                                        coordinator.recoverGitPush(activePcId!!, project.id, act)
+                                            .onSuccess { res ->
+                                                coordinator.showToast(res.output.ifBlank { act })
+                                                if (res.ok) {
+                                                    pushErrorBanner = null
+                                                    reloadDiff()
+                                                }
+                                            }
+                                            .onFailure { coordinator.showToast(it.message ?: strings.genericError) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showHunksSelector && hunksList.isNotEmpty()) {
+                    var partialMsg by remember { mutableStateOf("") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.panelSurface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (strings.isVietnamese) "Commit từng phần bằng Scratch Index (${selectedHunkIds.size}/${hunksList.size})"
+                            else "Partial Hunk Commit via Scratch Index (${selectedHunkIds.size}/${hunksList.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                        hunksList.take(8).forEach { h ->
+                            val checked = selectedHunkIds.contains(h.hunk_id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.panelElevated)
+                                    .clickable {
+                                        selectedHunkIds = if (checked) selectedHunkIds - h.hunk_id else selectedHunkIds + h.hunk_id
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(if (checked) "[✓]" else "[ ]", fontFamily = FontFamily.Monospace, color = palette.accent)
+                                Text("${h.file} ${h.header}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = partialMsg,
+                                onValueChange = { partialMsg = it },
+                                singleLine = true,
+                                placeholder = { Text("Commit message...", fontSize = 12.sp) },
+                                colors = GravityTheme.textFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            GravityPrimaryButton(
+                                enabled = selectedHunkIds.isNotEmpty() && partialMsg.isNotBlank(),
+                                onClick = {
+                                    scope.launch {
+                                        coordinator.partialHunkCommit(
+                                            activePcId!!,
+                                            project.id,
+                                            selectedHunkIds.toList(),
+                                            partialMsg,
+                                        ).onSuccess {
+                                            coordinator.showToast(it.message)
+                                            partialMsg = ""
+                                            showHunksSelector = false
+                                            reloadDiff()
+                                        }.onFailure { err ->
+                                            coordinator.showToast(err.message ?: strings.genericError)
+                                        }
+                                    }
+                                },
+                            ) { Text("Commit", maxLines = 1, softWrap = false) }
+                        }
+                    }
                 }
             }
 
@@ -743,6 +910,64 @@ fun DiffScreen(
         )
     }
 
+    if (showTimeMachine && activePcId != null && project != null) {
+        val sessId = activeSessionKey?.sessionId ?: "manual_rewind"
+        TimeMachineSheet(
+            entries = timelineEntries,
+            selectedDetail = timelineDetail,
+            rewindPreview = rewindPreview,
+            isVietnamese = strings.isVietnamese,
+            onSelectEntry = { eid ->
+                scope.launch {
+                    coordinator.fetchTimelineEntry(activePcId!!, project.id, eid)
+                        .onSuccess { timelineDetail = it }
+                }
+            },
+            onPreviewRewind = { eid, tier ->
+                scope.launch {
+                    coordinator.previewSessionRewind(activePcId!!, sessId, project.id, eid, tier)
+                        .onSuccess { rewindPreview = it }
+                }
+            },
+            onExecuteRewind = { eid, tier, force ->
+                scope.launch {
+                    coordinator.executeSessionRewind(activePcId!!, sessId, project.id, eid, tier, force)
+                        .onSuccess { res ->
+                            coordinator.showToast(res.message)
+                            showTimeMachine = false
+                            reloadDiff()
+                        }
+                        .onFailure { err ->
+                            coordinator.showToast(err.message ?: strings.genericError)
+                        }
+                }
+            },
+            onDismiss = { showTimeMachine = false },
+        )
+    }
+
+    if (showReviewSheet && project != null) {
+        val curBranch = diffResp?.branch?.ifBlank { project.git_branch } ?: project.git_branch
+        val activeReview = reviewSnapshot ?: activeWorktreeSession?.codeReview
+        CodeReviewSheet(
+            review = activeReview,
+            currentBranch = curBranch,
+            isVietnamese = strings.isVietnamese,
+            onApplyFix = { finding ->
+                val pcId = activePcId ?: return@CodeReviewSheet
+                coordinator.sendPrompt(
+                    pcId = pcId,
+                    projectId = project.id,
+                    rawText = "Fix code review finding '${finding.title}' in ${finding.file}:${finding.line_start}. ${finding.suggested_fix}",
+                    selectedModel = null,
+                    selectedMode = com.gravity.remote.data.model.AgentMode.DEFAULT,
+                )
+                coordinator.showToast("Fixing: ${finding.title}")
+            },
+            onDismiss = { showReviewSheet = false },
+        )
+    }
+
     if (showPushConfirm && activePcId != null && project != null) {
         AlertDialog(
             onDismissRequest = { showPushConfirm = false },
@@ -764,8 +989,14 @@ fun DiffScreen(
                                 scope.launch {
                                     try {
                                         coordinator.gitPush(activePcId!!, project.id)
-                                            .onSuccess { coordinator.showToast(it.ifBlank { strings.pushSuccessToast }) }
-                                            .onFailure { coordinator.showToast(it.message ?: strings.pushErrorToast) }
+                                            .onSuccess {
+                                                pushErrorBanner = null
+                                                coordinator.showToast(it.ifBlank { strings.pushSuccessToast })
+                                            }
+                                            .onFailure { err ->
+                                                pushErrorBanner = err.message ?: strings.pushErrorToast
+                                                coordinator.showToast(pushErrorBanner!!)
+                                            }
                                     } finally { gitBusyAction = null }
                                 }
                             },

@@ -8,6 +8,7 @@ Gravity Remote controls AI coding sessions (Antigravity, Claude Code & OpenAI Co
 
 - **Never commit** Android signing keys (`*.jks`, `*.keystore`, `keystore.properties`), personal SDK paths (`local.properties`), authentication tokens, VAPID keys, or DPAPI blobs (`tokens.json`, `tokens.dpapi`, `pc_identity.dpapi`, `vapid.json`, `push_subscriptions.dpapi`), or private keys (`*.pem`, `*.key`).
 - Build artifacts (`*.exe`, `*.apk`, `pcSetup/*.WebView2/`) must stay out of Git (already excluded in [`.gitignore`](./.gitignore)).
+- Runtime security boundaries enforced in `v2.3.0`: the In-App Streamable-HTTP MCP server binds exclusively to loopback `127.0.0.1:0` with `Origin` rejection (`403`), `Host` pinning, 32-byte constant-time Bearer leases, and sub-agent tool restrictions; **FR-34 Provenance Gate** blocks Tier 2 Time Machine file rewinds (`409 Conflict`) whenever touched files are unclassified or diverged on disk unless explicitly overridden.
 
 ## Reporting a Vulnerability
 
@@ -26,6 +27,7 @@ Gravity Remote điều khiển các phiên lập trình AI (Antigravity, Claude 
 
 - **Không bao giờ commit** khóa ký Android (`*.jks`, `*.keystore`, `keystore.properties`), SDK path cá nhân (`local.properties`), token xác thực, khóa VAPID hoặc tệp DPAPI (`tokens.json`, `tokens.dpapi`, `pc_identity.dpapi`, `vapid.json`, `push_subscriptions.dpapi`), hoặc private keys (`*.pem`, `*.key`).
 - Các file build artifact (`*.exe`, `*.apk`, `pcSetup/*.WebView2/`) phải nằm ngoài Git (đã được loại trừ trong [`.gitignore`](./.gitignore)).
+- Ranh giới bảo mật runtime bổ sung từ `v2.3.0`: In-App Streamable-HTTP MCP server chỉ bind loopback `127.0.0.1:0` kèm chặn `Origin` (`403`), kiểm tra `Host`, Bearer token 32-byte so sánh constant-time và giới hạn tool cho sub-agent; **FR-34 Provenance Gate** chặn rewind tệp Tier 2 (`409 Conflict`) khi phát hiện tệp không rõ nguồn gốc hoặc đã bị chỉnh sửa ngoài phiên trừ khi xác nhận ghi đè.
 
 ## Báo cáo lỗ hổng bảo mật
 

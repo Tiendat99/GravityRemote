@@ -16,6 +16,23 @@ impl AntigravityDriver {
             reasoning_effort: false,
             local_history_zero_spawn: true,
             inline_diff: true,
+            modes: vec![
+                "default".to_string(),
+                "plan".to_string(),
+                "accept-edits".to_string(),
+                "auto".to_string(),
+            ],
+            efforts: Vec::new(),
+            steer_lands: false,
+            steer_withdrawable: false,
+            asides: true,
+            rewind: true,
+            fork: true,
+            carry_to: true,
+            limits: true,
+            schedules: true,
+            idle_compact: false,
+            in_app_mcp: true,
         }
     }
 }

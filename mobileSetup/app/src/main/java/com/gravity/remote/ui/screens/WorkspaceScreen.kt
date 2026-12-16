@@ -261,6 +261,20 @@ fun WorkspaceScreen(
     var showInChatSearch by remember { mutableStateOf(false) }
     var inChatQuery by remember(activeSessionKey) { mutableStateOf("") }
     var editingPromptText by remember { mutableStateOf<String?>(null) }
+    var sideChatAnchor by remember { mutableStateOf<String?>(null) }
+    var forkTurnIndex by remember { mutableStateOf<Int?>(null) }
+    var planExpanded by remember(activeSessionKey) { mutableStateOf(false) }
+    var steerInput by remember { mutableStateOf("") }
+    var showSteerInput by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeSession?.unsentPromptRestore) {
+        val restored = activeSession?.unsentPromptRestore
+        val key = activeSessionKey
+        if (!restored.isNullOrBlank() && key != null) {
+            pendingDraftText = restored
+            coordinator.consumeUnsentPromptRestore(key)
+        }
+    }
 
     // File Preview Sheet state for clickable file:/// links (EC-22)
     var previewFileLink by remember { mutableStateOf<ParsedFileLink?>(null) }
@@ -805,12 +819,77 @@ fun WorkspaceScreen(
             }
         }
 
-        // Live Plan Checklist pinned card (Sprint 7)
+        // Collapsible Live Plan Checklist pinned card (Sprint 7 + Sprint 22 collapsible toggle)
         if (!activeSession?.planSteps.isNullOrEmpty()) {
-            LivePlanChecklistCard(
-                steps = activeSession!!.planSteps,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-            )
+            val steps = activeSession!!.planSteps
+            val doneCount = steps.count { it.status.equals("done", ignoreCase = true) || it.status.equals("completed", ignoreCase = true) }
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.panelElevated)
+                        .clickable { planExpanded = !planExpanded }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (strings.isVietnamese) "Kế hoạch: $doneCount/${steps.size} bước" else "Plan: $doneCount/${steps.size} steps",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                    )
+                    Icon(
+                        if (planExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (planExpanded) {
+                    LivePlanChecklistCard(
+                        steps = steps,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // TurnSticky header when scrolled away from latest user question (EC-89)
+        val stickyUserQuestion = remember(displayRows, listState.firstVisibleItemIndex, isAtBottom) {
+            if (isAtBottom || listState.firstVisibleItemIndex == 0) null
+            else displayRows
+                .take(listState.firstVisibleItemIndex + 1)
+                .lastOrNull { it is DisplayChatRow.SingleItem && it.item is ChatItem.UserMessage }
+                ?.let { ((it as DisplayChatRow.SingleItem).item as ChatItem.UserMessage).text }
+        }
+        if (!stickyUserQuestion.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.panelElevated.copy(alpha = 0.94f))
+                    .border(1.dp, palette.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        userPinnedBottom = true
+                        scope.launch { listState.animateScrollToItem(bottomAnchorIndex) }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stickyUserQuestion,
+                    fontSize = 11.5.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+            }
         }
 
         // History / QR Pairing Loading Banner (Sprint 8)
@@ -941,6 +1020,27 @@ fun WorkspaceScreen(
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         actionSheetMessage = isUser to text
                                     },
+                                    onAskAside = { snippet ->
+                                        sideChatAnchor = snippet
+                                        activeSessionKey?.let { coordinator.loadAsides(it) }
+                                    },
+                                    onBreakDown = { snippet ->
+                                        sideChatAnchor = snippet
+                                        activeSessionKey?.let { key ->
+                                            coordinator.sendAsideQuery(
+                                                key = key,
+                                                question = if (strings.isVietnamese) "Chia nhỏ thành từng bước dễ hiểu" else "Break down step by step",
+                                                anchorSnippet = snippet,
+                                                simpleMode = true,
+                                                breakDown = true,
+                                            )
+                                        }
+                                    },
+                                    onForkTurn = {
+                                        val userTurnIdx = (rawItems.takeWhile { it.id != row.item.id }
+                                            .count { it is ChatItem.UserMessage } - 1).coerceAtLeast(0)
+                                        forkTurnIndex = userTurnIdx
+                                    },
                                 )
                             }
                         }
@@ -998,6 +1098,208 @@ fun WorkspaceScreen(
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
                         )
+                    }
+                }
+            }
+        }
+
+        // Next-Step wrap_up card (EC-86)
+        activeSession?.wrapUpCard?.let { wrap ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.panelElevated)
+                    .border(1.dp, palette.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (strings.isVietnamese) "Bước tiếp theo" else "Next Step",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = if (strings.isVietnamese) "Ẩn" else "Dismiss",
+                        fontSize = 11.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.clickable {
+                            activeSessionKey?.let { coordinator.dismissWrapUpCard(it) }
+                        },
+                    )
+                }
+                Text(text = wrap.summary, fontSize = 12.5.sp, color = palette.textPrimary)
+                if (!wrap.question.isNullOrBlank()) {
+                    Text(text = wrap.question, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                }
+                if (wrap.actions.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        wrap.actions.take(2).forEach { act ->
+                            Text(
+                                text = act.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onAccentContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(palette.accentContainer)
+                                    .clickable {
+                                        val pc = pcState ?: return@clickable
+                                        val proj = activeProject ?: return@clickable
+                                        coordinator.sendPrompt(
+                                            pcId = pc.profile.id,
+                                            projectId = proj.id,
+                                            rawText = act.prompt,
+                                            selectedModel = selectedModel,
+                                            selectedMode = selectedMode,
+                                        )
+                                        activeSessionKey?.let { coordinator.dismissWrapUpCard(it) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // SteerFloat + Interactive QueueTail (EC-89)
+        if (activeSession?.isRunning == true || (activeSession?.steers?.isNotEmpty() == true) || (activeSession?.queuedPrompts?.isNotEmpty() == true)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (activeSession.isRunning) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (strings.isVietnamese) "Điều hướng (Steer)" else "Steer mid-turn",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.panelElevated)
+                                .clickable { showSteerInput = !showSteerInput }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                        activeSession.steers.firstOrNull { it.status == "pending" }?.let { pending ->
+                            Text(
+                                text = pending.text,
+                                fontSize = 11.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Send now",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                modifier = Modifier.clickable { coordinator.sendSteerNow(activeSession.key, pending.steer_id) },
+                            )
+                            Text(
+                                text = "Withdraw",
+                                fontSize = 11.sp,
+                                color = palette.danger,
+                                modifier = Modifier.clickable { coordinator.withdrawSteer(activeSession.key, pending.steer_id) },
+                            )
+                        }
+                    }
+                    if (showSteerInput) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = steerInput,
+                                onValueChange = { steerInput = it },
+                                singleLine = true,
+                                placeholder = { Text(if (strings.isVietnamese) "Chỉ dẫn lượt kế..." else "Steer next stop...", fontSize = 12.sp) },
+                                colors = GravityTheme.textFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            GravityPrimaryButton(
+                                enabled = steerInput.isNotBlank(),
+                                onClick = {
+                                    coordinator.steerSession(activeSession.key, steerInput, "next_stop")
+                                    steerInput = ""
+                                    showSteerInput = false
+                                },
+                            ) { Text("Steer", maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+                if (activeSession.queuedPrompts.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.panelElevated)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (activeSession.queuePaused) "Queue (${activeSession.queuedPrompts.size} · Paused)" else "Queue (${activeSession.queuedPrompts.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textSecondary,
+                            )
+                            Text(
+                                text = if (activeSession.queuePaused) "Resume" else "Pause",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                                modifier = Modifier.clickable {
+                                    coordinator.queueAction(
+                                        activeSession.key,
+                                        if (activeSession.queuePaused) "resume" else "pause",
+                                    )
+                                },
+                            )
+                        }
+                        activeSession.queuedPrompts.forEachIndexed { qIdx, qItem ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${qIdx + 1}. ${qItem.text}",
+                                    fontSize = 11.5.sp,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("↑", fontSize = 12.sp, color = palette.textMuted, modifier = Modifier.clickable {
+                                    coordinator.queueAction(activeSession.key, "reorder", queueId = qItem.queue_id, direction = "up")
+                                })
+                                Text("Steer", fontSize = 11.sp, color = palette.accent, modifier = Modifier.clickable {
+                                    coordinator.queueAction(activeSession.key, "steer_in", queueId = qItem.queue_id)
+                                })
+                                Text("✕", fontSize = 11.sp, color = palette.danger, modifier = Modifier.clickable {
+                                    coordinator.queueAction(activeSession.key, "remove", queueId = qItem.queue_id)
+                                })
+                            }
+                        }
                     }
                 }
             }
@@ -1063,6 +1365,7 @@ fun WorkspaceScreen(
             isRunning = activeSession?.isRunning == true,
             contextUsed = activeSession?.contextUsed,
             contextSize = activeSession?.contextSize,
+            burnForecast = activeSession?.burnForecast,
             projectFiles = projectFiles,
             projectCaps = projectCaps,
             settings = settings,
@@ -1541,6 +1844,65 @@ fun WorkspaceScreen(
                     GravityOutlinedButton(onClick = { editingPromptText = null }) {
                         Text(strings.cancelAction, maxLines = 1, softWrap = false)
                     }
+                }
+            },
+        )
+    }
+
+    if (sideChatAnchor != null && activeSession != null) {
+        SideChatSheet(
+            anchorSnippet = sideChatAnchor,
+            asides = activeSession.asides,
+            isVietnamese = strings.isVietnamese,
+            onAskAside = { question, simpleMode, breakDown ->
+                coordinator.sendAsideQuery(
+                    key = activeSession.key,
+                    question = question,
+                    anchorSnippet = sideChatAnchor,
+                    simpleMode = simpleMode,
+                    breakDown = breakDown,
+                )
+            },
+            onDismiss = { sideChatAnchor = null },
+        )
+    }
+
+    val forkIdx = forkTurnIndex
+    if (forkIdx != null && activeSession != null) {
+        AlertDialog(
+            onDismissRequest = { forkTurnIndex = null },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    text = if (strings.isVietnamese) "Nhân bản từ lượt #${forkIdx + 1}" else "Fork from turn #${forkIdx + 1}",
+                    fontSize = 16.sp,
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (strings.isVietnamese) "Chọn AI engine đích (mang tối đa 8 KB ngữ cảnh):" else "Select target engine (carries <= 8 KB transcript):",
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    listOf("antigravity" to "Antigravity", "claude_code" to "Claude Code", "codex" to "Codex").forEach { (pid, label) ->
+                        GravityOutlinedButton(
+                            onClick = {
+                                coordinator.forkSessionAtTurn(activeSession.key, forkIdx, pid)
+                                forkTurnIndex = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                GravityOutlinedButton(onClick = { forkTurnIndex = null }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
                 }
             },
         )

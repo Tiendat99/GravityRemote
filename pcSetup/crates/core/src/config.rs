@@ -296,6 +296,18 @@ pub fn worktrees_dir() -> PathBuf {
     app_data_dir().join("worktrees")
 }
 
+pub fn timelines_dir() -> PathBuf {
+    app_data_dir().join("timelines")
+}
+
+pub fn quota_snapshots_file_path() -> PathBuf {
+    app_data_dir().join("quota_snapshots.json")
+}
+
+pub fn stats_checkpoint_file_path() -> PathBuf {
+    app_data_dir().join("stats_checkpoint.json")
+}
+
 pub fn attachments_dir(session_id: &str) -> PathBuf {
     let safe_id: String = session_id
         .chars()

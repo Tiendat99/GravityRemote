@@ -14,12 +14,14 @@ use gravity_remote_core::agy::AGY_QUIET_ENVS;
 use gravity_remote_core::config::attachments_dir;
 use gravity_remote_core::providers::claude::{
     translate_claude_stream_value, ClaudeImageInput, ClaudeIncoming, ClaudeParsedItem,
-    ClaudeProcess,
+    ClaudeProcess, McpReadinessGate,
 };
 use gravity_remote_core::providers::codex::{
-    build_codex_exec_args, build_codex_turn_start_params, codex_auto_approves_file_changes,
-    codex_supports_app_server, map_decision_to_codex_response, translate_codex_exec_value,
-    translate_codex_notification, CodexAppServerProcess,
+    build_codex_exec_args, build_codex_initialize_params, build_codex_thread_resume_params,
+    build_codex_turn_start_params, clamp_codex_reasoning_effort, codex_auto_approves_file_changes,
+    codex_overloaded_backoff_ms, codex_supports_app_server, ensure_codex_worktree_trusted,
+    map_decision_to_codex_response, translate_codex_exec_value, translate_codex_notification,
+    CodexAppServerProcess,
 };
 use gravity_remote_core::providers::ProviderEvent;
 use gravity_remote_core::win::ProcessJobObject;
@@ -139,6 +141,13 @@ pub(super) fn emit_provider_event(inner: &SessionInner, ev: ProviderEvent) {
                 "size": size,
             }));
         }
+        ProviderEvent::RateLimitsUpdated { provider, buckets } => {
+            inner.emit(json!({
+                "type": "rate_limits_updated",
+                "provider": provider.as_str(),
+                "buckets": buckets,
+            }));
+        }
         ProviderEvent::TurnComplete { finish_reason } => {
             inner.emit(json!({
                 "type": "turn_complete",
@@ -252,6 +261,13 @@ pub(super) async fn run_claude_session_loop(
     let mut saw_partial = false;
     let mut closed_explicitly = false;
     let mut cancel_deadline: Option<tokio::time::Instant> = None;
+    let mut mcp_gate = McpReadinessGate::new();
+    let mut mcp_gate_deadline: Option<tokio::time::Instant> = None;
+    let mut held_first_prompt: Option<(String, Vec<ClaudeImageInput>)> = None;
+    let mut first_prompt_sent = false;
+    let mut active_prompt: Option<(String, Vec<ClaudeImageInput>)> = None;
+    let mut first_token_seen = false;
+    let mut corpse_adopted = false;
 
     loop {
         let cancel_sleep = async {
@@ -261,8 +277,51 @@ pub(super) async fn run_claude_session_loop(
                 std::future::pending::<()>().await;
             }
         };
+        let coalesce_dl = inner
+            .next_coalesce_deadline()
+            .map(tokio::time::Instant::from_std);
+        let coalesce_sleep = async {
+            if let Some(dl) = coalesce_dl {
+                tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let mcp_poll_sleep = async {
+            if !first_prompt_sent && held_first_prompt.is_some() && !mcp_gate.is_released() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
 
         tokio::select! {
+            _ = coalesce_sleep => {
+                inner.flush_due_deltas();
+            }
+            _ = mcp_poll_sleep => {
+                let expired = mcp_gate_deadline
+                    .map(|dl| tokio::time::Instant::now() >= dl)
+                    .unwrap_or(false);
+                if expired {
+                    mcp_gate.force_timeout_release();
+                } else {
+                    mcp_gate.poll_tick();
+                }
+                if mcp_gate.is_released() {
+                    if let Some((ptxt, pimgs)) = held_first_prompt.take() {
+                        first_prompt_sent = true;
+                        active_prompt = Some((ptxt.clone(), pimgs.clone()));
+                        first_token_seen = false;
+                        corpse_adopted = false;
+                        if let Err(e) = proc.send_user_message(&ptxt, &pimgs).await {
+                            active_prompt = None;
+                            inner.emit(json!({ "type": "error", "message": e }));
+                            inner.set_status("idle");
+                        }
+                    }
+                }
+            }
             _ = cancel_sleep => {
                 // EC-50: 3s interrupt timeout fallback -> terminate and return to idle/dormant
                 inner.emit(json!({ "type": "turn_complete", "finish_reason": "cancelled" }));
@@ -281,9 +340,21 @@ pub(super) async fn run_claude_session_loop(
                             .collect();
                         saw_partial = false;
                         inner.set_status("running");
-                        if let Err(e) = proc.send_user_message(&text, &claude_imgs).await {
-                            inner.emit(json!({ "type": "error", "message": e }));
-                            inner.set_status("idle");
+                        if !first_prompt_sent && mcp_gate.pending_count() > 0 && !mcp_gate.is_released() {
+                            held_first_prompt = Some((text, claude_imgs));
+                            if mcp_gate_deadline.is_none() {
+                                mcp_gate_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+                            }
+                        } else {
+                            first_prompt_sent = true;
+                            active_prompt = Some((text.clone(), claude_imgs.clone()));
+                            first_token_seen = false;
+                            corpse_adopted = false;
+                            if let Err(e) = proc.send_user_message(&text, &claude_imgs).await {
+                                active_prompt = None;
+                                inner.emit(json!({ "type": "error", "message": e }));
+                                inner.set_status("idle");
+                            }
                         }
                     }
                     Some(SessionCommand::SetConfig { model, mode, reply }) => {
@@ -330,12 +401,26 @@ pub(super) async fn run_claude_session_loop(
             maybe_msg = claude_rx.recv() => {
                 match maybe_msg {
                     Some(ClaudeIncoming::Line(val)) => {
+                        if val.get("type").and_then(|v| v.as_str()) == Some("system") {
+                            if let Some(servers) = val.get("mcp_servers").and_then(|v| v.as_array()) {
+                                mcp_gate.observe_servers(servers);
+                            }
+                        }
                         for parsed in translate_claude_stream_value(&val, &mut saw_partial) {
                             match parsed {
                                 ClaudeParsedItem::Event(ev) => {
+                                    if matches!(
+                                        ev,
+                                        ProviderEvent::TextDelta { .. }
+                                            | ProviderEvent::ThoughtDelta { .. }
+                                            | ProviderEvent::ToolCall { .. }
+                                    ) {
+                                        first_token_seen = true;
+                                    }
                                     let is_done = matches!(ev, ProviderEvent::TurnComplete { .. });
                                     emit_provider_event(&inner, ev);
                                     if is_done {
+                                        active_prompt = None;
                                         cancel_deadline = None;
                                         inner.set_status("idle");
                                     }
@@ -465,6 +550,28 @@ pub(super) async fn run_claude_session_loop(
                         }
                     }
                     other => {
+                        // EC-82: corpse-adopt re-drive if Claude dies before emitting first token
+                        if !closed_explicitly && !first_token_seen && !corpse_adopted {
+                            if let Some((ref orig_text, ref orig_imgs)) = active_prompt.clone() {
+                                corpse_adopted = true;
+                                proc.terminate().await;
+                                let sid_resume = inner.acp_session_id.lock().unwrap().clone();
+                                if let Ok((mut new_proc, new_rx)) = ClaudeProcess::spawn(
+                                    &claude_exe,
+                                    &cwd,
+                                    model_opt,
+                                    &mode,
+                                    sid_resume.as_deref(),
+                                ) {
+                                    if new_proc.send_user_message(orig_text, orig_imgs).await.is_ok() {
+                                        proc = new_proc;
+                                        claude_rx = new_rx;
+                                        continue;
+                                    }
+                                    new_proc.terminate().await;
+                                }
+                            }
+                        }
                         let code = match other {
                             Some(ClaudeIncoming::Exited(c)) => c,
                             _ => None,
@@ -541,50 +648,58 @@ async fn run_codex_app_server_loop(
     resume_session_id: Option<String>,
     mut cmd_rx: mpsc::Receiver<SessionCommand>,
 ) {
-    let (mut proc, mut rx) = match CodexAppServerProcess::spawn(&codex_exe, &cwd) {
-        Ok(pair) => pair,
-        Err(e) => {
-            inner.emit(json!({
-                "type": "error",
-                "message": format!("Không thể khởi chạy Codex app-server ({}): {}", codex_exe, e),
-            }));
-            inner.live_loop_running.store(false, Ordering::SeqCst);
-            inner.set_status("closed");
-            return;
-        }
-    };
+    let _ = ensure_codex_worktree_trusted(&cwd);
 
-    // JSON-RPC handshake: initialize -> initialized -> thread/start (or thread/resume)
-    let init_id = match proc
-        .send_request(
-            "initialize",
-            json!({
-                "clientInfo": {
-                    "name": "gravity-remote",
-                    "version": gravity_remote_core::APP_VERSION,
+    let mut startup_attempt = 0usize;
+    let (mut proc, mut rx, mut init_id) = loop {
+        let (mut p, r) = match CodexAppServerProcess::spawn(&codex_exe, &cwd) {
+            Ok(pair) => pair,
+            Err(e) => {
+                inner.emit(json!({
+                    "type": "error",
+                    "message": format!("Không thể khởi chạy Codex app-server ({}): {}", codex_exe, e),
+                }));
+                inner.live_loop_running.store(false, Ordering::SeqCst);
+                inner.set_status("closed");
+                return;
+            }
+        };
+
+        let iid = match p
+            .send_request(
+                "initialize",
+                build_codex_initialize_params(gravity_remote_core::APP_VERSION),
+            )
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                p.terminate().await;
+                if startup_attempt == 0 {
+                    startup_attempt += 1;
+                    continue;
                 }
-            }),
-        )
-        .await
-    {
-        Ok(id) => id,
-        Err(e) => {
-            inner.emit(json!({ "type": "error", "message": e }));
-            proc.terminate().await;
-            inner.live_loop_running.store(false, Ordering::SeqCst);
-            inner.set_status("closed");
-            return;
-        }
+                inner.emit(json!({ "type": "error", "message": e }));
+                inner.live_loop_running.store(false, Ordering::SeqCst);
+                inner.set_status("closed");
+                return;
+            }
+        };
+        break (p, r, iid);
     };
 
     let mut thread_id: Option<String> = resume_session_id.clone();
     let mut thread_req_id: Option<u64> = None;
     let mut active_turn_id: Option<String> = None;
     let mut active_turn_req_id: Option<u64> = None;
+    let mut active_turn_params: Option<Value> = None;
+    let mut active_overloaded_attempt: usize = 0;
+    let mut first_token_seen = false;
+    let mut corpse_adopted = false;
     let mut closed_explicitly = false;
     let mut cancel_deadline: Option<tokio::time::Instant> = None;
 
-    // Wait briefly for initialize response and start/resume thread
+    // Wait briefly for initialize response and start/resume thread (retry once on cold exit code 1)
     let init_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < init_deadline {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
@@ -601,7 +716,7 @@ async fn run_codex_app_server_loop(
                 }
                 let _ = proc.send_notification("initialized", json!({})).await;
                 let req = if let Some(ref tid) = resume_session_id {
-                    proc.send_request("thread/resume", json!({ "threadId": tid }))
+                    proc.send_request("thread/resume", build_codex_thread_resume_params(tid))
                         .await
                 } else {
                     proc.send_request(
@@ -616,6 +731,25 @@ async fn run_codex_app_server_loop(
                 break;
             }
             Ok(Some(AcpIncoming::Exited(code))) => {
+                if code == Some(1) && startup_attempt == 0 {
+                    startup_attempt += 1;
+                    proc.terminate().await;
+                    if let Ok((mut new_p, new_r)) = CodexAppServerProcess::spawn(&codex_exe, &cwd) {
+                        if let Ok(new_iid) = new_p
+                            .send_request(
+                                "initialize",
+                                build_codex_initialize_params(gravity_remote_core::APP_VERSION),
+                            )
+                            .await
+                        {
+                            proc = new_p;
+                            rx = new_r;
+                            init_id = new_iid;
+                            continue;
+                        }
+                        new_p.terminate().await;
+                    }
+                }
                 let tail = proc.stderr_tail(10);
                 inner.emit(json!({
                     "type": "error",
@@ -642,6 +776,12 @@ async fn run_codex_app_server_loop(
     }
 
     inner.set_status("idle");
+    let supported_efforts: Vec<String> = vec![
+        "low".to_string(),
+        "medium".to_string(),
+        "high".to_string(),
+        "xhigh".to_string(),
+    ];
 
     loop {
         let cancel_sleep = async {
@@ -651,9 +791,28 @@ async fn run_codex_app_server_loop(
                 std::future::pending::<()>().await;
             }
         };
+        let coalesce_dl = inner
+            .next_coalesce_deadline()
+            .map(tokio::time::Instant::from_std);
+        let coalesce_sleep = async {
+            if let Some(dl) = coalesce_dl {
+                tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
 
         tokio::select! {
+            _ = coalesce_sleep => {
+                inner.flush_due_deltas();
+            }
             _ = cancel_sleep => {
+                // EC-81: Windows orphan-stop trick (`thread/archive` -> `thread/unarchive`)
+                if let Some(ref tid) = thread_id {
+                    let _ = proc.send_request("thread/archive", json!({ "threadId": tid })).await;
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let _ = proc.send_request("thread/unarchive", json!({ "threadId": tid })).await;
+                }
                 inner.emit(json!({ "type": "turn_complete", "finish_reason": "cancelled" }));
                 break;
             }
@@ -664,7 +823,8 @@ async fn run_codex_app_server_loop(
                         let tid = thread_id.clone().unwrap_or_else(|| inner.id.clone());
                         let model = inner.model.lock().unwrap().clone();
                         let mode = inner.mode.lock().unwrap().clone();
-                        let effort = inner.reasoning_effort.lock().unwrap().clone();
+                        let raw_effort = inner.reasoning_effort.lock().unwrap().clone();
+                        let effort = clamp_codex_reasoning_effort(raw_effort.as_deref(), &supported_efforts);
                         let params = build_codex_turn_start_params(
                             &tid,
                             &text,
@@ -674,10 +834,15 @@ async fn run_codex_app_server_loop(
                             &mode,
                             allow_danger_full_access,
                         );
+                        active_turn_params = Some(params.clone());
+                        active_overloaded_attempt = 0;
+                        first_token_seen = false;
+                        corpse_adopted = false;
                         inner.set_status("running");
                         match proc.send_request("turn/start", params).await {
                             Ok(rid) => active_turn_req_id = Some(rid),
                             Err(e) => {
+                                active_turn_params = None;
                                 inner.emit(json!({ "type": "error", "message": e }));
                                 inner.set_status("idle");
                             }
@@ -734,6 +899,20 @@ async fn run_codex_app_server_loop(
                             }
                         } else if id.as_u64() == active_turn_req_id {
                             if let Some(err) = error {
+                                let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
+                                if code == -32001 {
+                                    if let Some(backoff_ms) = codex_overloaded_backoff_ms(active_overloaded_attempt) {
+                                        if let Some(ref params) = active_turn_params {
+                                            active_overloaded_attempt += 1;
+                                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                            if let Ok(rid) = proc.send_request("turn/start", params.clone()).await {
+                                                active_turn_req_id = Some(rid);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                                active_turn_params = None;
                                 inner.emit(json!({ "type": "error", "message": format!("Codex turn error: {}", err) }));
                                 inner.set_status("idle");
                             } else if let Some(tid) = result
@@ -747,10 +926,19 @@ async fn run_codex_app_server_loop(
                     }
                     Some(AcpIncoming::Notification { method, params }) => {
                         for ev in translate_codex_notification(&method, &params) {
+                            if matches!(
+                                ev,
+                                ProviderEvent::TextDelta { .. }
+                                    | ProviderEvent::ThoughtDelta { .. }
+                                    | ProviderEvent::ToolCall { .. }
+                            ) {
+                                first_token_seen = true;
+                            }
                             let is_done = matches!(ev, ProviderEvent::TurnComplete { .. });
                             emit_provider_event(&inner, ev);
                             if is_done {
                                 active_turn_id = None;
+                                active_turn_params = None;
                                 cancel_deadline = None;
                                 inner.set_status("idle");
                             }
@@ -853,6 +1041,31 @@ async fn run_codex_app_server_loop(
                         }
                     }
                     other => {
+                        if !closed_explicitly && !first_token_seen && !corpse_adopted {
+                            if let Some(orig_params) = active_turn_params.clone() {
+                                corpse_adopted = true;
+                                proc.terminate().await;
+                                if let Ok((mut new_p, new_r)) = CodexAppServerProcess::spawn(&codex_exe, &cwd) {
+                                    if new_p
+                                        .send_request(
+                                            "initialize",
+                                            build_codex_initialize_params(gravity_remote_core::APP_VERSION),
+                                        )
+                                        .await
+                                        .is_ok()
+                                    {
+                                        let _ = new_p.send_notification("initialized", json!({})).await;
+                                        if let Ok(rid) = new_p.send_request("turn/start", orig_params).await {
+                                            active_turn_req_id = Some(rid);
+                                            proc = new_p;
+                                            rx = new_r;
+                                            continue;
+                                        }
+                                    }
+                                    new_p.terminate().await;
+                                }
+                            }
+                        }
                         let code = match other {
                             Some(AcpIncoming::Exited(c)) => c,
                             _ => None,

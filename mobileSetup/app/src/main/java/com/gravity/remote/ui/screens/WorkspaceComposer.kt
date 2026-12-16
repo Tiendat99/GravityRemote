@@ -147,6 +147,7 @@ import androidx.compose.ui.unit.sp
 import com.gravity.remote.R
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AppSettings
+import com.gravity.remote.data.model.BurnForecastDto
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.FileTreeEntryDto
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
@@ -195,6 +196,7 @@ internal fun WorkspaceComposer(
     isRunning: Boolean,
     contextUsed: Long?,
     contextSize: Long?,
+    burnForecast: BurnForecastDto? = null,
     projectFiles: List<FileTreeEntryDto>,
     projectCaps: ProjectCapabilitiesResponse?,
     settings: AppSettings,
@@ -542,6 +544,35 @@ internal fun WorkspaceComposer(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (burnForecast?.is_cold == true) {
+                val msg = if (strings.isVietnamese) {
+                    burnForecast.message_vi.ifBlank { burnForecast.message_en }
+                } else {
+                    burnForecast.message_en.ifBlank { burnForecast.message_vi }
+                }
+                if (msg.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.warn.copy(alpha = 0.14f))
+                            .border(1.dp, palette.warn.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = msg,
+                            fontSize = 11.5.sp,
+                            color = palette.warn,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

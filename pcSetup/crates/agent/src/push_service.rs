@@ -885,6 +885,40 @@ impl PushService {
                                     let _ = svc.dispatch_envelope(env).await;
                                 });
                             }
+                            "rate_limits_updated" => {
+                                if let Some(pid) = gravity_remote_core::providers::ProviderId::from_str_loose(&provider) {
+                                    if let Some(buckets) = ev.get("buckets") {
+                                        let stats = sessions.stats_engine();
+                                        stats.record_quota_buckets(pid, buckets);
+                                        let alerts = stats.check_new_near_limit_alerts();
+                                        for alert in alerts {
+                                            sessions.broadcast_pc_event(serde_json::json!({
+                                                "type": "quota_near_limit",
+                                                "provider": alert.provider,
+                                                "bucket": alert.bucket,
+                                                "plan_tier": alert.plan_tier,
+                                                "remaining_pct": alert.remaining_pct,
+                                                "threshold_pct": alert.threshold_pct,
+                                                "resets_at": alert.resets_at,
+                                                "resets_at_unix": alert.resets_at_unix,
+                                                "message": alert.message,
+                                            }));
+                                            if self.subscription_count() > 0 {
+                                                let svc = Arc::clone(&self);
+                                                tokio::spawn(async move {
+                                                    let _ = svc
+                                                        .notify_quota_near_limit(
+                                                            &alert.provider,
+                                                            &alert.bucket,
+                                                            alert.resets_at_unix,
+                                                        )
+                                                        .await;
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             "error" => {
                                 let reason = ev
                                     .get("message")

@@ -1,7 +1,11 @@
 package com.gravity.remote.data.remote
 
 import com.gravity.remote.data.model.AiProvider
+import com.gravity.remote.data.model.AsideEntryDto
+import com.gravity.remote.data.model.BurnForecastDto
 import com.gravity.remote.data.model.ChatItem
+import com.gravity.remote.data.model.CodeReviewSnapshotDto
+import com.gravity.remote.data.model.CostInsightsResponse
 import com.gravity.remote.data.model.HostUpdateInfoResponse
 import com.gravity.remote.data.model.ModelInfoDto
 import com.gravity.remote.data.model.PairedDeviceDto
@@ -10,9 +14,12 @@ import com.gravity.remote.data.model.PlanStepItem
 import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.model.ProviderStatusDto
+import com.gravity.remote.data.model.QueuedPromptEntryDto
 import com.gravity.remote.data.model.SessionSummaryDto
+import com.gravity.remote.data.model.SteerEntryDto
 import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
+import com.gravity.remote.data.model.WrapUpCardDto
 import com.gravity.remote.data.model.WsEvent
 import kotlinx.coroutines.Job
 import java.util.UUID
@@ -86,6 +93,7 @@ data class PcRuntimeState(
     val runningSessionsCount: Int = 0,
     val lastActivityAt: String? = null,
     val usage: UsageResponse? = null,
+    val costInsights: CostInsightsResponse? = null,
     val sessions: List<SessionSummaryDto> = emptyList(),
     val devices: List<PairedDeviceDto> = emptyList(),
     val tokenExpired: Boolean = false,
@@ -116,6 +124,16 @@ data class SessionLiveState(
     val worktreePath: String? = null,
     val worktreeBranch: String? = null,
     val worktreeOwnerSessionId: String? = null,
+    val burnForecast: BurnForecastDto? = null,
+    val effectiveStatus: String = "idle",
+    val statusEpoch: Long = 1L,
+    val wrapUpCard: WrapUpCardDto? = null,
+    val asides: List<AsideEntryDto> = emptyList(),
+    val steers: List<SteerEntryDto> = emptyList(),
+    val queuedPrompts: List<QueuedPromptEntryDto> = emptyList(),
+    val queuePaused: Boolean = false,
+    val unsentPromptRestore: String? = null,
+    val codeReview: CodeReviewSnapshotDto? = null,
 )
 
 internal data class PendingOutgoingPrompt(

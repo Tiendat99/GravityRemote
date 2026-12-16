@@ -9,6 +9,79 @@ import java.util.UUID
  * history replay reconstruction, and Markdown export (extracted from MultiPcCoordinator in Sprint 12).
  */
 object SessionStreamStore {
+    const val MIN_LIVE_MS: Long = 1200L
+
+    /**
+     * Splits pending streaming text at a clean word/whitespace boundary so UI renders
+     * whole words cleanly without mid-word flicker; returns (emitNow, holdBack).
+     */
+    fun smoothWordBoundarySplit(pendingText: String, flushAll: Boolean = false): Pair<String, String> {
+        if (pendingText.isEmpty() || flushAll) return pendingText to ""
+        val lastIdx = pendingText.lastIndexOfAny(charArrayOf(' ', '\n', '\t', '.', ',', ';', '!', '?'))
+        if (lastIdx < 0) return "" to pendingText
+        val cut = lastIdx + 1
+        return pendingText.substring(0, cut) to pendingText.substring(cut)
+    }
+
+    fun projectEffectiveStatus(
+        baseActivity: String,
+        hasPermissionGate: Boolean,
+        hasInputGate: Boolean,
+    ): String = when {
+        hasPermissionGate -> "awaiting_permission"
+        hasInputGate -> "awaiting_input"
+        else -> baseActivity.ifBlank { "idle" }
+    }
+
+    /**
+     * Dual echo-suppression (UUID + text multiset with 60s TTL) preventing duplicate user bubbles
+     * on WS reconnect or optimistic send.
+     */
+    class PromptMirror(private val ttlMs: Long = 60_000L) {
+        private val seenUuids = linkedMapOf<String, Long>()
+        private val seenTexts = linkedMapOf<String, Pair<Int, Long>>()
+
+        private fun prune(nowMs: Long) {
+            seenUuids.entries.removeIf { nowMs - it.value > ttlMs }
+            seenTexts.entries.removeIf { nowMs - it.value.second > ttlMs }
+        }
+
+        @Synchronized
+        fun recordOutbound(clientMsgId: String?, text: String, nowMs: Long = System.currentTimeMillis()) {
+            prune(nowMs)
+            clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { seenUuids[it] = nowMs }
+            val norm = text.trim()
+            if (norm.isNotEmpty()) {
+                val prev = seenTexts[norm]?.first ?: 0
+                seenTexts[norm] = (prev + 1) to nowMs
+            }
+        }
+
+        @Synchronized
+        fun consumeIfEcho(clientMsgId: String?, text: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+            prune(nowMs)
+            val cid = clientMsgId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cid != null && seenUuids.remove(cid) != null) {
+                val norm = text.trim()
+                val cur = seenTexts[norm]
+                if (cur != null) {
+                    if (cur.first > 1) seenTexts[norm] = (cur.first - 1) to cur.second
+                    else seenTexts.remove(norm)
+                }
+                return true
+            }
+            val norm = text.trim()
+            if (norm.isNotEmpty()) {
+                val cur = seenTexts[norm]
+                if (cur != null && cur.first > 0) {
+                    if (cur.first > 1) seenTexts[norm] = (cur.first - 1) to cur.second
+                    else seenTexts.remove(norm)
+                    return true
+                }
+            }
+            return false
+        }
+    }
     fun finalizeStreamingItems(
         items: List<ChatItem>,
         nowMs: Long = System.currentTimeMillis(),

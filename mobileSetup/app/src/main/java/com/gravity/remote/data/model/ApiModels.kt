@@ -15,6 +15,18 @@ data class ProviderCapabilitiesDto(
     val reasoning_effort: Boolean = false,
     val local_history_zero_spawn: Boolean = false,
     val inline_diff: Boolean = false,
+    val modes: List<String> = emptyList(),
+    val efforts: List<String> = emptyList(),
+    val steer_lands: Boolean = false,
+    val steer_withdrawable: Boolean = false,
+    val asides: Boolean = false,
+    val rewind: Boolean = false,
+    val fork: Boolean = false,
+    val carry_to: Boolean = false,
+    val limits: Boolean = false,
+    val schedules: Boolean = false,
+    val idle_compact: Boolean = false,
+    val in_app_mcp: Boolean = false,
 )
 
 @Serializable
@@ -418,12 +430,81 @@ data class UsageParsedDto(
 )
 
 @Serializable
+data class BurnForecastDto(
+    val is_cold: Boolean = false,
+    val reason: String? = null,
+    val idle_minutes: Long = 0L,
+    val estimated_cold_write_tokens: Long = 0L,
+    val message_vi: String = "",
+    val message_en: String = "",
+)
+
+@Serializable
+data class ProviderQuotaBucketDto(
+    val provider: String = "",
+    val bucket: String = "",
+    val plan_tier: String = "",
+    val remaining_pct: Double = 100.0,
+    val resets_at: String? = null,
+    val resets_at_unix: Long? = null,
+    val updated_at: String = "",
+)
+
+@Serializable
+data class NearLimitAlertDto(
+    val provider: String = "",
+    val bucket: String = "",
+    val plan_tier: String = "",
+    val remaining_pct: Double = 0.0,
+    val threshold_pct: Double = 0.0,
+    val resets_at: String? = null,
+    val resets_at_unix: Long = 0L,
+    val message: String = "",
+)
+
+@Serializable
+data class ProviderCostBreakdownDto(
+    val provider: String = "",
+    val warm_tokens: Long = 0L,
+    val cold_tokens: Long = 0L,
+    val output_tokens: Long = 0L,
+    val warm_usd: Double = 0.0,
+    val cold_usd: Double = 0.0,
+    val output_usd: Double = 0.0,
+)
+
+@Serializable
+data class CostInsightsResponse(
+    val warm_usd: Double = 0.0,
+    val cold_usd: Double = 0.0,
+    val output_usd: Double = 0.0,
+    val cache_hit_pct: Double = 0.0,
+    val guardrails_saved_tokens: Long = 0L,
+    val guardrails_saved_usd: Double = 0.0,
+    val total_warm_tokens: Long = 0L,
+    val total_cold_tokens: Long = 0L,
+    val total_output_tokens: Long = 0L,
+    val hourly_heatmap: List<Int> = emptyList(),
+    val by_provider: List<ProviderCostBreakdownDto> = emptyList(),
+    val updated_at: String = "",
+)
+
+@Serializable
+data class TriageStopResponse(
+    val stopped: Boolean = false,
+    val session: SessionSummaryDto? = null,
+)
+
+@Serializable
 data class UsageResponse(
     val cached_at: String = "",
     val parsed: UsageParsedDto? = null,
     val raw_text: String = "",
     val raw_json: JsonElement? = null,
     val by_provider: Map<String, JsonElement> = emptyMap(),
+    val buckets: List<ProviderQuotaBucketDto> = emptyList(),
+    val history_8d: List<ProviderQuotaBucketDto> = emptyList(),
+    val near_limit: List<NearLimitAlertDto> = emptyList(),
 )
 
 @Serializable
@@ -451,6 +532,7 @@ data class SessionSummaryDto(
     val worktree_repo_root: String? = null,
     val worktree_owner_session_id: String? = null,
     val worktree_created_at: String? = null,
+    val burn_forecast: BurnForecastDto? = null,
 )
 
 @Serializable
@@ -760,4 +842,297 @@ data class TranscribeResponse(
     val text: String = "",
     val engine: String = "",
     val language: String = "auto",
+)
+
+// ── Sprint 22 DTOs ──────────────────────────────────────────────────────────
+
+@Serializable
+data class WrapUpActionDto(
+    val label: String = "",
+    val prompt: String = "",
+    val kind: String = "prompt",
+)
+
+@Serializable
+data class WrapUpCardDto(
+    val run_id: String = "",
+    val summary: String = "",
+    val question: String? = null,
+    val actions: List<WrapUpActionDto> = emptyList(),
+)
+
+@Serializable
+data class CodeReviewFindingDto(
+    val id: String = "",
+    val severity: String = "medium",
+    val title: String = "",
+    val file: String = "",
+    val line_start: Int = 0,
+    val line_end: Int = 0,
+    val description: String = "",
+    val suggested_fix: String = "",
+    val is_fixed: Boolean = false,
+)
+
+@Serializable
+data class CodeReviewSnapshotDto(
+    val summary: String = "",
+    val branch: String? = null,
+    val base_branch: String = "main",
+    val findings: List<CodeReviewFindingDto> = emptyList(),
+    val findings_count: Int = 0,
+    val created_at: String = "",
+)
+
+@Serializable
+data class AsideEntryDto(
+    val aside_id: String = "",
+    val anchor_message_id: String? = null,
+    val anchor_snippet: String? = null,
+    val question: String = "",
+    val answer: String = "",
+    val decision_needed: String? = null,
+    val simple_mode: Boolean = true,
+    val read_only: Boolean = true,
+    val created_at: String = "",
+)
+
+@Serializable
+data class AsideQueryRequest(
+    val anchor_message_id: String? = null,
+    val anchor_snippet: String? = null,
+    val question: String,
+    val simple_mode: Boolean = true,
+    val break_down: Boolean = false,
+)
+
+@Serializable
+data class AsideQueryResponse(
+    val aside: AsideEntryDto,
+)
+
+@Serializable
+data class AsidesListResponse(
+    val asides: List<AsideEntryDto> = emptyList(),
+)
+
+@Serializable
+data class SteerEntryDto(
+    val steer_id: String = "",
+    val text: String = "",
+    val mode: String = "next_stop",
+    val status: String = "pending",
+    val created_at: String = "",
+)
+
+@Serializable
+data class QueuedPromptEntryDto(
+    val queue_id: String = "",
+    val text: String = "",
+    val client_msg_id: String? = null,
+)
+
+@Serializable
+data class SteerRequest(
+    val action: String = "steer",
+    val text: String? = null,
+    val mode: String? = null,
+    val steer_id: String? = null,
+    val queue_id: String? = null,
+    val direction: String? = null,
+)
+
+@Serializable
+data class SteerResponse(
+    val ok: Boolean = true,
+    val steer: SteerEntryDto? = null,
+    val paused: Boolean = false,
+    val queue: List<QueuedPromptEntryDto> = emptyList(),
+)
+
+@Serializable
+data class ForkSessionRequest(
+    val turn_index: Int = 0,
+    val target_provider: String? = null,
+    val model: String? = null,
+    val mode: String? = null,
+    val use_worktree: Boolean = false,
+)
+
+@Serializable
+data class ForkSessionResponse(
+    val session_id: String = "",
+    val source_session_id: String = "",
+    val turn_index: Int = 0,
+    val project_id: String = "",
+    val provider: String = "",
+    val model: String = "",
+    val mode: String = "",
+    val title: String = "",
+    val status: String = "",
+    val carry_bytes: Int = 0,
+)
+
+@Serializable
+data class ReconcileSnapshotDto(
+    val session_id: String = "",
+    val epoch: Long = 1L,
+    val seq: Long = 0L,
+    val effective_status: String = "idle",
+    val base_activity: String = "idle",
+    val cancelled_gate_ids: List<String> = emptyList(),
+    val plan_steps: List<PlanStepItem> = emptyList(),
+    val queue: List<QueuedPromptEntryDto> = emptyList(),
+    val queue_paused: Boolean = false,
+    val steers: List<SteerEntryDto> = emptyList(),
+    val asides_count: Int = 0,
+    val code_review: CodeReviewSnapshotDto? = null,
+)
+
+// ── Sprint 23 DTOs ──────────────────────────────────────────────────────────
+
+@Serializable
+data class TimelineIndexEntryDto(
+    val entry_id: String = "",
+    val session_id: String = "",
+    val turn_index: Int = 0,
+    val timestamp_unix: Long = 0L,
+    val provider: String = "",
+    val summary: String = "",
+    val gloss: String = "",
+    val files: List<String> = emptyList(),
+    val byte_offset: Long = 0L,
+    val byte_len: Int = 0,
+)
+
+@Serializable
+data class TimelineListResponse(
+    val project_id: String = "",
+    val entries: List<TimelineIndexEntryDto> = emptyList(),
+)
+
+@Serializable
+data class TimelineEntryDetailDto(
+    val entry_id: String = "",
+    val project_id: String = "",
+    val session_id: String = "",
+    val turn_index: Int = 0,
+    val timestamp_unix: Long = 0L,
+    val provider: String = "",
+    val summary: String = "",
+    val gloss: String = "",
+    val diff_preview: String = "",
+)
+
+@Serializable
+data class TimelineEntryDetailResponse(
+    val entry: TimelineEntryDetailDto,
+)
+
+@Serializable
+data class RewindFileCheckDto(
+    val path: String = "",
+    val status: String = "",
+    val recorded_sha256: String = "",
+    val current_sha256: String? = null,
+    val safe_to_restore: Boolean = true,
+)
+
+@Serializable
+data class RewindPreviewRequest(
+    val entry_id: String,
+    val tier: Int = 1,
+    val force_overwrite: Boolean = false,
+    val project_id: String? = null,
+)
+
+@Serializable
+data class RewindPreviewDto(
+    val entry_id: String = "",
+    val session_id: String = "",
+    val turn_index: Int = 0,
+    val tier: Int = 1,
+    val has_provenance_conflict: Boolean = false,
+    val blocked_files: List<RewindFileCheckDto> = emptyList(),
+    val all_files: List<RewindFileCheckDto> = emptyList(),
+    val summary: String = "",
+)
+
+@Serializable
+data class RewindExecuteResponse(
+    val entry_id: String = "",
+    val session_id: String = "",
+    val turn_index: Int = 0,
+    val tier: Int = 1,
+    val restored_files: List<String> = emptyList(),
+    val conversation_rewound: Boolean = true,
+    val message: String = "",
+)
+
+@Serializable
+data class DiffHunkDto(
+    val hunk_id: String = "",
+    val file: String = "",
+    val header: String = "",
+    val old_start: Int = 0,
+    val old_count: Int = 0,
+    val new_start: Int = 0,
+    val new_count: Int = 0,
+    val lines: List<String> = emptyList(),
+)
+
+@Serializable
+data class GitHunksResponse(
+    val project_id: String = "",
+    val hunks: List<DiffHunkDto> = emptyList(),
+)
+
+@Serializable
+data class PartialCommitRequest(
+    val hunk_ids: List<String>,
+    val message: String,
+    val ignore_warnings: Boolean = false,
+)
+
+@Serializable
+data class PartialCommitResponse(
+    val commit_oid: String = "",
+    val committed_hunks: Int = 0,
+    val warnings: List<String> = emptyList(),
+    val message: String = "",
+)
+
+@Serializable
+data class PushDiagnosisDto(
+    val kind: String = "",
+    val summary: String = "",
+    val recommended_action: String = "",
+    val actions: List<String> = emptyList(),
+    val raw_error: String = "",
+)
+
+@Serializable
+data class PushRecoverRequest(
+    val action: String,
+    val remote: String? = null,
+)
+
+@Serializable
+data class PushRecoverResponse(
+    val ok: Boolean = false,
+    val action: String = "",
+    val output: String = "",
+    val diagnosis: PushDiagnosisDto? = null,
+)
+
+@Serializable
+data class StartReviewRequest(
+    val session_id: String? = null,
+    val base_branch: String? = null,
+)
+
+@Serializable
+data class StartReviewResponse(
+    val ok: Boolean = true,
+    val review: CodeReviewSnapshotDto = CodeReviewSnapshotDto(),
 )

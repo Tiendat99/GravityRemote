@@ -7,7 +7,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
-use gravity_remote_core::acp::{AcpIncoming, AcpProcess};
+use gravity_remote_core::acp::{
+    is_false_success_verification_required, AcpIncoming, AcpProcess,
+};
 
 use super::acp_codec::{
     collect_history_update, extension_for_mime, map_decision_to_acp_outcome,
@@ -16,6 +18,10 @@ use super::acp_codec::{
 use super::{PendingApproval, PromptImageAttachment, SessionCommand, SessionInner};
 use crate::danger::{assess_approval, filter_options_for_assessment};
 
+const AGY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const AGY_STALL_CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
 struct PendingPrompt {
     text: String,
     images: Vec<PromptImageAttachment>,
@@ -155,6 +161,13 @@ pub(super) async fn run_acp_session_loop(
     let mut acp_session_id: Option<String> = None;
     let mut new_or_load_req_id: Option<u64> = None;
     let mut active_prompt_req_id: Option<u64> = None;
+    let mut active_prompt_payload: Option<PendingPrompt> = None;
+    let mut active_prompt_first_token = false;
+    let mut active_prompt_stall_retried = false;
+    let mut active_prompt_corpse_adopted = false;
+    let mut active_prompt_chars: usize = 0;
+    let mut last_update_at = tokio::time::Instant::now();
+    let mut turn_text_acc = String::new();
     let mut pending_prompt_queue: VecDeque<PendingPrompt> = VecDeque::new();
     let mut pending_config_reqs: HashMap<u64, Arc<Mutex<PendingConfigBatch>>> = HashMap::new();
     let mut replaying_history = false;
@@ -163,16 +176,81 @@ pub(super) async fn run_acp_session_loop(
     let mut closed_explicitly = false;
 
     loop {
+        let stall_deadline = if active_prompt_req_id.is_some() && !active_prompt_stall_retried {
+            Some(last_update_at + AGY_STALL_TIMEOUT)
+        } else {
+            None
+        };
+        let coalesce_deadline = inner
+            .next_coalesce_deadline()
+            .map(tokio::time::Instant::from_std);
+
+        let stall_sleep = async {
+            if let Some(dl) = stall_deadline {
+                tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let coalesce_sleep = async {
+            if let Some(dl) = coalesce_deadline {
+                tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
         tokio::select! {
+            _ = coalesce_sleep => {
+                inner.flush_due_deltas();
+            }
+            _ = stall_sleep => {
+                // EC-80: 30s silent stall -> session/cancel (wait up to 10s), then resend once
+                if let (Some(ref sid), Some(orig_prompt)) = (&acp_session_id, active_prompt_payload.clone()) {
+                    active_prompt_stall_retried = true;
+                    let _ = proc.send_notification("session/cancel", json!({ "sessionId": sid })).await;
+                    let cancel_wait_until = tokio::time::Instant::now() + AGY_STALL_CANCEL_WAIT;
+                    while tokio::time::Instant::now() < cancel_wait_until {
+                        match tokio::time::timeout(Duration::from_millis(250), acp_rx.recv()).await {
+                            Ok(Some(AcpIncoming::Response { id, .. })) if id.as_u64() == active_prompt_req_id => break,
+                            Ok(Some(AcpIncoming::Notification { method, params })) if method == "session/update" => {
+                                translate_session_update(&inner, &params);
+                            }
+                            Ok(Some(AcpIncoming::Exited(_))) | Ok(None) => break,
+                            _ => {}
+                        }
+                    }
+                    active_prompt_chars = 0;
+                    turn_text_acc.clear();
+                    last_update_at = tokio::time::Instant::now();
+                    match dispatch_prompt_to_acp(&inner, &mut proc, sid, orig_prompt).await {
+                        Ok(pid) => active_prompt_req_id = Some(pid),
+                        Err(e) => {
+                            active_prompt_req_id = None;
+                            active_prompt_payload = None;
+                            inner.emit(json!({ "type": "error", "message": e }));
+                            inner.set_status("idle");
+                        }
+                    }
+                }
+            }
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
                     SessionCommand::Prompt { text, images, client_msg_id } => {
                         let prompt = PendingPrompt { text, images, client_msg_id };
                         if let Some(ref sid) = acp_session_id {
                             if active_prompt_req_id.is_none() {
+                                active_prompt_payload = Some(prompt.clone());
+                                active_prompt_first_token = false;
+                                active_prompt_stall_retried = false;
+                                active_prompt_corpse_adopted = false;
+                                active_prompt_chars = 0;
+                                turn_text_acc.clear();
+                                last_update_at = tokio::time::Instant::now();
                                 match dispatch_prompt_to_acp(&inner, &mut proc, sid, prompt).await {
                                     Ok(pid) => active_prompt_req_id = Some(pid),
                                     Err(e) => {
+                                        active_prompt_payload = None;
                                         inner.emit(json!({ "type": "error", "message": e }));
                                         inner.set_status("idle");
                                     }
@@ -335,9 +413,17 @@ pub(super) async fn run_acp_session_loop(
                             inner.persist_meta();
 
                             if let Some(next_prompt) = pending_prompt_queue.pop_front() {
+                                active_prompt_payload = Some(next_prompt.clone());
+                                active_prompt_first_token = false;
+                                active_prompt_stall_retried = false;
+                                active_prompt_corpse_adopted = false;
+                                active_prompt_chars = 0;
+                                turn_text_acc.clear();
+                                last_update_at = tokio::time::Instant::now();
                                 match dispatch_prompt_to_acp(&inner, &mut proc, &sid, next_prompt).await {
                                     Ok(pid) => active_prompt_req_id = Some(pid),
                                     Err(e) => {
+                                        active_prompt_payload = None;
                                         inner.emit(json!({ "type": "error", "message": e }));
                                         inner.set_status("idle");
                                     }
@@ -347,8 +433,27 @@ pub(super) async fn run_acp_session_loop(
                             }
                         } else if id_num.is_some() && id_num == active_prompt_req_id {
                             active_prompt_req_id = None;
+                            active_prompt_payload = None;
                             if let Some(err) = error {
                                 inner.emit(json!({ "type": "error", "message": err.to_string() }));
+                            }
+                            if is_false_success_verification_required(&turn_text_acc) {
+                                inner.emit(json!({
+                                    "type": "error",
+                                    "code": "auth_verification",
+                                    "keep_signed_in": true,
+                                    "message": "Antigravity requires verification (check desktop/browser). Signed-in state preserved.",
+                                }));
+                            }
+                            if active_prompt_chars > 0 && inner.context_used.lock().unwrap().is_none() {
+                                let est = (active_prompt_chars / 4).max(1) as u64;
+                                *inner.context_used.lock().unwrap() = Some(est);
+                                inner.emit(json!({
+                                    "type": "context_usage",
+                                    "used": est,
+                                    "size": 200_000,
+                                    "synthetic": true,
+                                }));
                             }
                             let stop_reason = result
                                 .as_ref()
@@ -359,9 +464,17 @@ pub(super) async fn run_acp_session_loop(
 
                             if let Some(next_prompt) = pending_prompt_queue.pop_front() {
                                 if let Some(ref sid) = acp_session_id {
+                                    active_prompt_payload = Some(next_prompt.clone());
+                                    active_prompt_first_token = false;
+                                    active_prompt_stall_retried = false;
+                                    active_prompt_corpse_adopted = false;
+                                    active_prompt_chars = 0;
+                                    turn_text_acc.clear();
+                                    last_update_at = tokio::time::Instant::now();
                                     match dispatch_prompt_to_acp(&inner, &mut proc, sid, next_prompt).await {
                                         Ok(pid) => active_prompt_req_id = Some(pid),
                                         Err(e) => {
+                                            active_prompt_payload = None;
                                             inner.emit(json!({ "type": "error", "message": e }));
                                             inner.set_status("idle");
                                         }
@@ -402,10 +515,34 @@ pub(super) async fn run_acp_session_loop(
                         }
                     }
                     AcpIncoming::Notification { method, params } => {
-                        if method == "session/update" {
+                        if method == "gravity/frame_oversized" {
+                            let msg = params
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Oversized NDJSON frame dropped");
+                            inner.emit(json!({ "type": "error", "message": msg }));
+                        } else if method == "session/update" {
+                            last_update_at = tokio::time::Instant::now();
                             if replaying_history {
                                 collect_history_update(&mut history_acc, &inner, &params);
                             } else {
+                                active_prompt_first_token = true;
+                                if let Some(chunk) = params
+                                    .get("update")
+                                    .and_then(|u| u.get("content"))
+                                    .and_then(|c| c.get("text"))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    active_prompt_chars = active_prompt_chars.saturating_add(chunk.len());
+                                    if params
+                                        .get("update")
+                                        .and_then(|u| u.get("sessionUpdate"))
+                                        .and_then(|v| v.as_str())
+                                        == Some("agent_message_chunk")
+                                    {
+                                        turn_text_acc.push_str(chunk);
+                                    }
+                                }
                                 translate_session_update(&inner, &params);
                             }
                         }
@@ -513,6 +650,33 @@ pub(super) async fn run_acp_session_loop(
                         }
                     }
                     AcpIncoming::Exited(code) => {
+                        // EC-82/EC-84: corpse-adopt re-drive if warm/reused CLI dies before emitting first token
+                        if !closed_explicitly
+                            && active_prompt_req_id.is_some()
+                            && !active_prompt_first_token
+                            && !active_prompt_corpse_adopted
+                        {
+                            if let Some(orig_prompt) = active_prompt_payload.clone() {
+                                active_prompt_corpse_adopted = true;
+                                proc.terminate().await;
+                                if let Ok((new_proc, new_rx)) = AcpProcess::spawn(&agy_exe, &cwd, &extra) {
+                                    proc = new_proc;
+                                    acp_rx = new_rx;
+                                    pending_prompt_queue.push_front(orig_prompt);
+                                    active_prompt_req_id = None;
+                                    acp_session_id = None;
+                                    let _ = proc.send_request(
+                                        "initialize",
+                                        json!({
+                                            "protocolVersion": 1,
+                                            "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true } },
+                                            "clientInfo": { "name": "gravity-remote-agent", "version": env!("CARGO_PKG_VERSION") }
+                                        }),
+                                    ).await;
+                                    continue;
+                                }
+                            }
+                        }
                         let tail = proc.stderr_tail(12);
                         let msg = if tail.is_empty() {
                             format!("agy acp process exited ({:?})", code)

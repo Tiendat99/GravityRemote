@@ -4,19 +4,146 @@ use std::io::{BufRead, BufReader as StdBufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-use crate::acp::AcpConversationSummary;
+use crate::acp::{read_bounded_ndjson_line, AcpConversationSummary, MAX_NDJSON_FRAME_BYTES};
 use crate::agy::{ModelInfo, UsageResponse, AGY_QUIET_ENVS};
 use crate::providers::{ProviderCapabilities, ProviderDriver, ProviderEvent, ProviderId};
 use crate::win::ProcessJobObject;
 #[cfg(windows)]
 use crate::win::HIDDEN_BG_CREATION_FLAGS;
+
+/// Boot-time kill-switches injected into every Claude Code subprocess to disable background
+/// telemetry, autoupdater, growthbook, error reporting, and cron noise (EC-82).
+pub const CLAUDE_BOOT_KILL_SWITCH_ENVS: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("DISABLE_GROWTHBOOK", "1"),
+    ("CLAUDE_CODE_DISABLE_CRON", "1"),
+];
+
+/// Process-wide cache of MCP server names observed stuck/failed so subsequent turns/sessions
+/// do not stall waiting on them during the MCP Readiness Gate (EC-82).
+static STUCK_MCP_SERVERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn stuck_mcp_servers_map() -> &'static Mutex<HashSet<String>> {
+    STUCK_MCP_SERVERS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn record_stuck_mcp_server(name: &str) {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        stuck_mcp_servers_map()
+            .lock()
+            .unwrap()
+            .insert(trimmed.to_string());
+    }
+}
+
+pub fn is_mcp_server_known_stuck(name: &str) -> bool {
+    stuck_mcp_servers_map()
+        .lock()
+        .unwrap()
+        .contains(name.trim())
+}
+
+pub fn clear_stuck_mcp_servers_for_test() {
+    stuck_mcp_servers_map().lock().unwrap().clear();
+}
+
+/// Gate protecting Claude Code's prompt cache by holding the first prompt until external MCP
+/// servers exit `pending` status (2 consecutive stable beats, 200ms poll, 30s max hold).
+#[derive(Debug, Clone)]
+pub struct McpReadinessGate {
+    pending: HashSet<String>,
+    stable_beats: u8,
+    released: bool,
+}
+
+impl Default for McpReadinessGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McpReadinessGate {
+    pub fn new() -> Self {
+        Self {
+            pending: HashSet::new(),
+            stable_beats: 0,
+            released: false,
+        }
+    }
+
+    /// Updates readiness from a Claude `system/init` or status `mcp_servers` array.
+    pub fn observe_servers(&mut self, servers: &[Value]) {
+        self.pending.clear();
+        for s in servers {
+            let name = s
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() {
+                continue;
+            }
+            let status = s
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if status == "failed" || status == "error" {
+                record_stuck_mcp_server(name);
+            } else if (status == "pending" || status == "connecting")
+                && !is_mcp_server_known_stuck(name)
+            {
+                self.pending.insert(name.to_string());
+            }
+        }
+        if self.pending.is_empty() {
+            self.stable_beats = self.stable_beats.saturating_add(1);
+            if self.stable_beats >= 2 {
+                self.released = true;
+            }
+        } else {
+            self.stable_beats = 0;
+        }
+    }
+
+    pub fn poll_tick(&mut self) -> bool {
+        if self.pending.is_empty() {
+            self.stable_beats = self.stable_beats.saturating_add(1);
+            if self.stable_beats >= 2 {
+                self.released = true;
+            }
+        } else {
+            self.stable_beats = 0;
+        }
+        self.released
+    }
+
+    pub fn force_timeout_release(&mut self) {
+        for name in self.pending.drain() {
+            record_stuck_mcp_server(&name);
+        }
+        self.released = true;
+    }
+
+    pub fn is_released(&self) -> bool {
+        self.released
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+}
 
 pub struct ClaudeCodeDriver;
 
@@ -57,6 +184,27 @@ impl ClaudeCodeDriver {
             reasoning_effort: true,
             local_history_zero_spawn: true,
             inline_diff: true,
+            modes: vec![
+                "default".to_string(),
+                "plan".to_string(),
+                "accept-edits".to_string(),
+                "auto".to_string(),
+            ],
+            efforts: vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ],
+            steer_lands: true,
+            steer_withdrawable: true,
+            asides: true,
+            rewind: true,
+            fork: true,
+            carry_to: true,
+            limits: true,
+            schedules: true,
+            idle_compact: true,
+            in_app_mcp: true,
         }
     }
 }
@@ -129,6 +277,17 @@ impl ClaudeProcess {
         mode: &str,
         resume_session_id: Option<&str>,
     ) -> Result<(Self, mpsc::Receiver<ClaudeIncoming>), String> {
+        Self::spawn_with_mcp_config(claude_exe, cwd, model, mode, resume_session_id, None)
+    }
+
+    pub fn spawn_with_mcp_config(
+        claude_exe: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        mode: &str,
+        resume_session_id: Option<&str>,
+        mcp_config_path: Option<&Path>,
+    ) -> Result<(Self, mpsc::Receiver<ClaudeIncoming>), String> {
         let perm_mode = map_mode_to_claude_permission_mode(mode);
         let mut args: Vec<String> = vec![
             "-p".to_string(),
@@ -151,6 +310,10 @@ impl ClaudeProcess {
             args.push("--resume".to_string());
             args.push(rid.to_string());
         }
+        if let Some(mcp_path) = mcp_config_path {
+            args.push("--mcp-config".to_string());
+            args.push(mcp_path.to_string_lossy().to_string());
+        }
 
         let lower = claude_exe.to_ascii_lowercase();
         let mut cmd = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
@@ -170,7 +333,9 @@ impl ClaudeProcess {
         for (k, v) in AGY_QUIET_ENVS {
             cmd.env(k, v);
         }
-        cmd.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        for (k, v) in CLAUDE_BOOT_KILL_SWITCH_ENVS {
+            cmd.env(k, v);
+        }
 
         #[cfg(windows)]
         {
@@ -219,15 +384,19 @@ impl ClaudeProcess {
         }
 
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if tx.send(ClaudeIncoming::Line(val)).await.is_err() {
-                        break;
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(frame)) =
+                read_bounded_ndjson_line(&mut reader, MAX_NDJSON_FRAME_BYTES).await
+            {
+                if let Ok(line) = frame {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                        if tx.send(ClaudeIncoming::Line(val)).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -402,6 +571,23 @@ pub fn build_claude_control_response(
             "subtype": "success",
             "request_id": request_id,
             "response": inner,
+        }
+    })
+}
+
+/// Non-interrupting deny used for held `AskUserQuestion` / `HeldCards` during warm compact
+/// so Claude does not abort the turn while waiting on Mobile input (EC-82/EC-84).
+pub fn build_claude_held_card_deny_response(request_id: &str, reason: &str) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": {
+                "behavior": "deny",
+                "interrupt": false,
+                "message": reason,
+            }
         }
     })
 }
@@ -762,6 +948,18 @@ pub fn translate_claude_stream_value(
             out.push(ClaudeParsedItem::Event(ProviderEvent::TurnComplete {
                 finish_reason: reason,
             }));
+        }
+        "rate_limit_event" => {
+            if let Some(info) = val
+                .get("rate_limit_info")
+                .or_else(|| val.get("rateLimitInfo"))
+                .or_else(|| val.get("buckets"))
+            {
+                out.push(ClaudeParsedItem::Event(ProviderEvent::RateLimitsUpdated {
+                    provider: ProviderId::ClaudeCode,
+                    buckets: info.clone(),
+                }));
+            }
         }
         _ => {}
     }
@@ -1173,5 +1371,44 @@ mod tests {
         assert_ne!(claude_conversations_fingerprint_in(&tmp), 0);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec82_claude_kill_switches_mcp_gate_and_held_card_deny() {
+        assert_eq!(CLAUDE_BOOT_KILL_SWITCH_ENVS.len(), 6);
+        assert!(CLAUDE_BOOT_KILL_SWITCH_ENVS.iter().any(|(k, v)| *k == "DISABLE_AUTOUPDATER" && *v == "1"));
+        assert!(CLAUDE_BOOT_KILL_SWITCH_ENVS.iter().any(|(k, v)| *k == "CLAUDE_CODE_DISABLE_CRON" && *v == "1"));
+
+        clear_stuck_mcp_servers_for_test();
+        let mut gate = McpReadinessGate::new();
+        gate.observe_servers(&[
+            json!({"name": "slow_mcp", "status": "pending"}),
+            json!({"name": "broken_mcp", "status": "failed"}),
+        ]);
+        assert!(!gate.is_released());
+        assert_eq!(gate.pending_count(), 1);
+        assert!(is_mcp_server_known_stuck("broken_mcp"));
+
+        // 2 consecutive stable polls release the gate
+        gate.observe_servers(&[json!({"name": "slow_mcp", "status": "connected"})]);
+        assert!(!gate.is_released());
+        assert!(gate.poll_tick());
+
+        // Timeout records remaining pending server in STUCK_MCP_SERVERS
+        let mut gate2 = McpReadinessGate::new();
+        gate2.observe_servers(&[json!({"name": "hanging_mcp", "status": "pending"})]);
+        gate2.force_timeout_release();
+        assert!(gate2.is_released());
+        assert!(is_mcp_server_known_stuck("hanging_mcp"));
+
+        // New gate ignores known-stuck servers immediately
+        let mut gate3 = McpReadinessGate::new();
+        gate3.observe_servers(&[json!({"name": "hanging_mcp", "status": "pending"})]);
+        assert_eq!(gate3.pending_count(), 0);
+        clear_stuck_mcp_servers_for_test();
+
+        let deny = build_claude_held_card_deny_response("req_9", "Held on mobile");
+        assert_eq!(deny["response"]["response"]["behavior"], "deny");
+        assert_eq!(deny["response"]["response"]["interrupt"], false);
     }
 }

@@ -1363,6 +1363,26 @@
     clearEl($("chat-feed"));
     connectWs(state.sessionId);
     loadConversations();
+    refreshBurnForecast(state.sessionId);
+  }
+
+  async function refreshBurnForecast(sessionId) {
+    const bar = $("burn-forecast-bar");
+    if (!bar || !sessionId) return;
+    try {
+      const bf = await api("/api/sessions/" + encodeURIComponent(sessionId) + "/burn-forecast");
+      if (bf && bf.is_cold) {
+        const txt = state.lang === "vi" ? (bf.message_vi || bf.message_en) : (bf.message_en || bf.message_vi);
+        if (txt) {
+          bar.textContent = txt;
+          bar.classList.remove("hidden");
+          return;
+        }
+      }
+      bar.classList.add("hidden");
+    } catch {
+      bar.classList.add("hidden");
+    }
   }
 
   async function connectWs(sessionId) {
@@ -1434,7 +1454,12 @@
     const row = state.activityRow;
     if (!row) return;
     const tr = t();
-    row.textContent = row._steps > 0 ? tr.doneSteps(row._steps) : tr.thoughtDone;
+    if (Array.isArray(row._editFiles) && row._editFiles.length > 0) {
+      const uniqueFiles = Array.from(new Set(row._editFiles));
+      row.textContent = `Edited ${uniqueFiles.length} file(s) (${uniqueFiles.slice(0, 2).join(", ")}) · ${row._steps || 0} steps`;
+    } else {
+      row.textContent = row._steps > 0 ? tr.doneSteps(row._steps) : tr.thoughtDone;
+    }
     state.activityRow = null;
   }
 
@@ -1473,6 +1498,14 @@
       case "tool_call": {
         const row = ensureActivityRow();
         row._steps = (row._steps || 0) + 1;
+        const tName = String(ev.name || "").toLowerCase();
+        if (ev.diff || ev.kind === "edit" || tName.includes("edit") || tName.includes("write")) {
+          if (!Array.isArray(row._editFiles)) row._editFiles = [];
+          for (const loc of ev.locations || []) {
+            const base = String(loc).split(/[/\\]/).pop();
+            if (base) row._editFiles.push(base);
+          }
+        }
         row.textContent = "● " + tr.executingNow;
         scrollFeed();
         break;
@@ -1510,12 +1543,52 @@
       case "approval_resolved":
         hideApproval();
         break;
-      case "turn_complete":
+      case "plan_updated":
+        renderPlanCard(ev.steps || []);
+        break;
+      case "wrap_up_card":
+        renderWrapUpCard(ev);
+        break;
+      case "steer_updated":
+      case "queue_updated":
+        if (Array.isArray(ev.steers)) state.steers = ev.steers;
+        if (Array.isArray(ev.queue)) state.queuedPrompts = ev.queue;
+        if (typeof ev.paused === "boolean") state.queuePaused = ev.paused;
+        renderSteerQueueBar();
+        break;
+      case "state_reconcile":
+        if (Array.isArray(ev.plan_steps) && ev.plan_steps.length > 0) renderPlanCard(ev.plan_steps);
+        if (Array.isArray(ev.steers)) state.steers = ev.steers;
+        if (Array.isArray(ev.queue)) state.queuedPrompts = ev.queue;
+        state.queuePaused = Boolean(ev.queue_paused);
+        renderSteerQueueBar();
+        if (ev.effective_status) {
+          setRunning(ev.effective_status === "running" || ev.effective_status === "cancelling");
+        }
+        break;
+      case "prompt_unsent":
+        if (ev.text) {
+          $("prompt-input").value = ev.text;
+          saveComposerDraft();
+        }
+        break;
+      case "aside_reply":
+        if (ev.aside) {
+          state.asides = [...(state.asides || []), ev.aside];
+          renderAsideList();
+        }
+        break;
+      case "turn_complete": {
         setRunning(false);
         finalizeActivityRow();
+        if (state.assistantBubble && state.assistantRawText) {
+          attachTurnFooter(state.assistantBubble, state.assistantRawText);
+        }
         state.assistantBubble = null;
         state.assistantRawText = "";
+        renderSteerQueueBar();
         break;
+      }
       case "error": {
         setRunning(false);
         finalizeActivityRow();
@@ -1579,6 +1652,263 @@
     state.pendingApproval = null;
     if (state.approvalTimerId) { clearInterval(state.approvalTimerId); state.approvalTimerId = null; }
     $("approval-card").classList.add("hidden");
+  }
+
+  let planCardExpanded = false;
+  function renderPlanCard(steps) {
+    const box = $("plan-card");
+    if (!box) return;
+    if (!Array.isArray(steps) || steps.length === 0) {
+      box.classList.add("hidden");
+      clearEl(box);
+      return;
+    }
+    box.classList.remove("hidden");
+    clearEl(box);
+    const doneCount = steps.filter((s) => s.status === "done" || s.status === "completed").length;
+    const head = el("div");
+    head.style.display = "flex";
+    head.style.justifyContent = "space-between";
+    head.style.cursor = "pointer";
+    head.appendChild(el("strong", "", `Plan: ${doneCount}/${steps.length} steps`));
+    head.appendChild(el("span", "muted", planCardExpanded ? "▲" : "▼"));
+    head.onclick = () => {
+      planCardExpanded = !planCardExpanded;
+      renderPlanCard(steps);
+    };
+    box.appendChild(head);
+    if (planCardExpanded) {
+      for (const s of steps) {
+        const mark = s.status === "done" || s.status === "completed" ? "✓" : (s.status === "in_progress" ? "●" : "○");
+        box.appendChild(el("div", "muted", `${mark} ${s.title || s.step || ""}`));
+      }
+    }
+  }
+
+  function renderWrapUpCard(ev) {
+    const box = $("wrap-up-card");
+    if (!box) return;
+    clearEl(box);
+    if (!ev || !ev.summary) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    const head = el("div");
+    head.style.display = "flex";
+    head.style.justifyContent = "space-between";
+    head.appendChild(el("strong", "", "Next Step"));
+    const dis = el("button", "turn-footer-btn", "Dismiss");
+    dis.type = "button";
+    dis.onclick = () => box.classList.add("hidden");
+    head.appendChild(dis);
+    box.appendChild(head);
+    box.appendChild(el("div", "", ev.summary));
+    if (ev.question) box.appendChild(el("div", "muted", ev.question));
+    if (Array.isArray(ev.actions) && ev.actions.length > 0) {
+      const row = el("div", "row-gap-xs");
+      for (const act of ev.actions.slice(0, 2)) {
+        const btn = el("button", "btn btn-primary", act.label || "Run");
+        btn.type = "button";
+        btn.onclick = () => {
+          $("prompt-input").value = act.prompt || "";
+          $("composer").dispatchEvent(new Event("submit"));
+          box.classList.add("hidden");
+        };
+        row.appendChild(btn);
+      }
+      box.appendChild(row);
+    }
+  }
+
+  function renderSteerQueueBar() {
+    const box = $("steer-queue-bar");
+    if (!box) return;
+    clearEl(box);
+    const steers = Array.isArray(state.steers) ? state.steers : [];
+    const queue = Array.isArray(state.queuedPrompts) ? state.queuedPrompts : [];
+    if (!state.running && steers.length === 0 && queue.length === 0) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    if (state.running) {
+      const row = el("div", "row-gap-xs");
+      const inp = el("input", "drawer-search");
+      inp.type = "text";
+      inp.placeholder = "Steer next stop...";
+      inp.style.flex = "1";
+      inp.style.padding = "5px 8px";
+      const btn = el("button", "btn btn-secondary", "Steer");
+      btn.type = "button";
+      btn.onclick = async () => {
+        const txt = inp.value.trim();
+        if (!txt || !state.sessionId) return;
+        await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/steer`, {
+          method: "POST",
+          body: JSON.stringify({ action: "steer", text: txt, mode: "next_stop" })
+        });
+        inp.value = "";
+      };
+      row.appendChild(inp);
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+    for (const q of queue) {
+      const qRow = el("div", "row-gap-xs");
+      const lbl = el("span", "muted", q.text || "");
+      lbl.style.flex = "1";
+      const rmBtn = el("button", "turn-footer-btn", "✕");
+      rmBtn.type = "button";
+      rmBtn.onclick = async () => {
+        if (!state.sessionId) return;
+        await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/steer`, {
+          method: "POST",
+          body: JSON.stringify({ action: "queue_remove", queue_id: q.queue_id })
+        });
+      };
+      qRow.appendChild(lbl);
+      qRow.appendChild(rmBtn);
+      box.appendChild(qRow);
+    }
+  }
+
+  function attachTurnFooter(bubble, fullText) {
+    const footer = el("div", "turn-footer");
+    const snippet = String(fullText || "").slice(0, 220);
+    const asideBtn = el("button", "turn-footer-btn", "Aside");
+    asideBtn.type = "button";
+    asideBtn.onclick = () => openAsideModal(snippet);
+    const bdBtn = el("button", "turn-footer-btn", "Break down");
+    bdBtn.type = "button";
+    bdBtn.onclick = async () => {
+      openAsideModal(snippet);
+      await submitAsideQuery("Break down step by step", true);
+    };
+    const forkBtn = el("button", "turn-footer-btn", "Fork");
+    forkBtn.type = "button";
+    forkBtn.onclick = () => openForkModal(0);
+    footer.appendChild(asideBtn);
+    footer.appendChild(bdBtn);
+    footer.appendChild(forkBtn);
+    bubble.appendChild(footer);
+  }
+
+  let activeAsideAnchor = "";
+  function renderAsideList() {
+    const listEl = $("aside-list");
+    if (!listEl) return;
+    clearEl(listEl);
+    for (const a of state.asides || []) {
+      const card = el("div", "card");
+      card.appendChild(el("strong", "", a.question || ""));
+      card.appendChild(el("div", "", a.answer || ""));
+      if (a.decision_needed) {
+        card.appendChild(el("div", "decision-card", a.decision_needed));
+      }
+      listEl.appendChild(card);
+    }
+  }
+
+  async function openAsideModal(anchorSnippet) {
+    activeAsideAnchor = anchorSnippet || "";
+    const chip = $("aside-anchor-chip");
+    if (chip) {
+      chip.textContent = activeAsideAnchor;
+      chip.classList.toggle("hidden", !activeAsideAnchor);
+    }
+    $("aside-modal").classList.remove("hidden");
+    if (state.sessionId) {
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/asides`);
+        state.asides = res.asides || [];
+        renderAsideList();
+      } catch {}
+    }
+  }
+
+  async function submitAsideQuery(question, breakDown) {
+    if (!state.sessionId || !question) return;
+    const simpleMode = $("chk-aside-simple") ? $("chk-aside-simple").checked : true;
+    const res = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/aside`, {
+      method: "POST",
+      body: JSON.stringify({
+        anchor_snippet: activeAsideAnchor,
+        question,
+        simple_mode: simpleMode,
+        break_down: Boolean(breakDown)
+      })
+    });
+    if (res && res.aside) {
+      state.asides = [...(state.asides || []), res.aside];
+      renderAsideList();
+    }
+  }
+
+  if ($("btn-aside-close")) $("btn-aside-close").onclick = () => $("aside-modal").classList.add("hidden");
+  if ($("btn-aside-send")) {
+    $("btn-aside-send").onclick = async () => {
+      const q = ($("aside-input").value || "").trim();
+      if (!q) return;
+      $("aside-input").value = "";
+      await submitAsideQuery(q, false);
+    };
+  }
+  if ($("btn-aside-breakdown")) {
+    $("btn-aside-breakdown").onclick = async () => {
+      const q = ($("aside-input").value || "").trim() || "Break down step by step";
+      $("aside-input").value = "";
+      await submitAsideQuery(q, true);
+    };
+  }
+
+  function openForkModal(turnIndex) {
+    const container = $("fork-engine-buttons");
+    if (!container) return;
+    clearEl(container);
+    for (const eng of [
+      { id: "antigravity", label: "Antigravity" },
+      { id: "claude_code", label: "Claude Code" },
+      { id: "codex", label: "Codex" }
+    ]) {
+      const b = el("button", "btn btn-secondary full", `Fork to ${eng.label}`);
+      b.type = "button";
+      b.onclick = async () => {
+        if (!state.sessionId) return;
+        const forked = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/fork`, {
+          method: "POST",
+          body: JSON.stringify({ turn_index: turnIndex, target_provider: eng.id })
+        });
+        $("fork-modal").classList.add("hidden");
+        if (forked && forked.session_id) {
+          state.sessionId = forked.session_id;
+          connectWs(forked.session_id);
+        }
+      };
+      container.appendChild(b);
+    }
+    $("fork-modal").classList.remove("hidden");
+  }
+  if ($("btn-fork-cancel")) $("btn-fork-cancel").onclick = () => $("fork-modal").classList.add("hidden");
+
+  if ($("chat-feed")) {
+    $("chat-feed").addEventListener("scroll", () => {
+      const feed = $("chat-feed");
+      const sticky = $("turn-sticky");
+      if (!sticky) return;
+      const nearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 80;
+      const lastUser = feed.querySelectorAll(".msg.user");
+      const txt = lastUser.length > 0 ? lastUser[lastUser.length - 1].textContent : "";
+      if (!nearBottom && txt) {
+        sticky.textContent = txt;
+        sticky.classList.remove("hidden");
+      } else {
+        sticky.classList.add("hidden");
+      }
+    });
+    if ($("turn-sticky")) {
+      $("turn-sticky").onclick = () => scrollFeed();
+    }
   }
 
   $("prompt-input").addEventListener("input", saveComposerDraft);
@@ -1808,9 +2138,162 @@
       try {
         const res = await api(`/api/projects/${encodeURIComponent(pid)}/git/push`, { method: "POST", body: "{}" });
         setGitMsg(res.message || "Pushed");
-      } catch (e) { setGitMsg(e.message, true); }
+        if ($("push-recovery-bar")) $("push-recovery-bar").classList.add("hidden");
+      } catch (e) {
+        setGitMsg(e.message, true);
+        renderPushRecoveryBar(pid, e.message || "");
+      }
     };
   }
+
+  function renderPushRecoveryBar(pid, errMsg) {
+    const bar = $("push-recovery-bar");
+    if (!bar) return;
+    clearEl(bar);
+    bar.classList.remove("hidden");
+    bar.appendChild(el("div", "", `Push Recovery: ${errMsg}`));
+    const row = el("div", "row-gap-xs");
+    for (const item of [
+      { action: "pull_and_push", label: "Pull & Push" },
+      { action: "switch_https", label: "Switch HTTPS" },
+      { action: "open_draft_pr", label: "Open Draft PR" }
+    ]) {
+      const btn = el("button", "btn btn-secondary", item.label);
+      btn.type = "button";
+      btn.onclick = async () => {
+        const r = await api(`/api/projects/${encodeURIComponent(pid)}/git/push-recover`, {
+          method: "POST",
+          body: JSON.stringify({ action: item.action })
+        });
+        setGitMsg(r.output || item.action, !r.ok);
+        if (r.ok) bar.classList.add("hidden");
+      };
+      row.appendChild(btn);
+    }
+    bar.appendChild(row);
+  }
+
+  if ($("btn-git-hunks")) {
+    $("btn-git-hunks").onclick = async () => {
+      const pid = $("sel-project").value;
+      const panel = $("hunks-panel");
+      if (!pid || !panel) return;
+      if (!panel.classList.contains("hidden")) {
+        panel.classList.add("hidden");
+        return;
+      }
+      const resp = await api(`/api/projects/${encodeURIComponent(pid)}/git/hunks`);
+      const hunks = resp.hunks || [];
+      clearEl(panel);
+      panel.classList.remove("hidden");
+      panel.appendChild(el("strong", "", `Scratch GIT_INDEX_FILE Partial Hunks (${hunks.length})`));
+      const selected = new Set(hunks.map((h) => h.hunk_id));
+      for (const h of hunks.slice(0, 10)) {
+        const row = el("label", "row-gap-xs");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        cb.onchange = () => {
+          if (cb.checked) selected.add(h.hunk_id);
+          else selected.delete(h.hunk_id);
+        };
+        row.appendChild(cb);
+        row.appendChild(el("span", "mono", `${h.file} ${h.header}`));
+        panel.appendChild(row);
+      }
+      const cBtn = el("button", "btn btn-primary", "Partial Commit");
+      cBtn.type = "button";
+      cBtn.onclick = async () => {
+        const message = ($("git-commit-msg").value || "").trim() || "chore: partial hunk commit";
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(pid)}/git/partial-commit`, {
+            method: "POST",
+            body: JSON.stringify({ hunk_ids: Array.from(selected), message })
+          });
+          setGitMsg(r.message || "Partial committed");
+          panel.classList.add("hidden");
+          loadDiff();
+        } catch (err) {
+          setGitMsg(err.message, true);
+        }
+      };
+      panel.appendChild(cBtn);
+    };
+  }
+
+  if ($("btn-review-start")) {
+    $("btn-review-start").onclick = async () => {
+      const pid = $("sel-project").value;
+      const bar = $("review-findings-bar");
+      if (!pid || !bar) return;
+      const res = await api(`/api/projects/${encodeURIComponent(pid)}/review/start`, {
+        method: "POST",
+        body: JSON.stringify({ session_id: state.sessionId || null })
+      });
+      const rev = res.review || {};
+      const findings = rev.findings || [];
+      clearEl(bar);
+      bar.classList.remove("hidden");
+      bar.appendChild(el("strong", "", `Findings (${findings.length}) · ${rev.summary || ""}`));
+      if (rev.branch === "main" || rev.branch === "master") {
+        bar.appendChild(el("div", "decision-card", `Branch-Safety Guard: active branch is protected '${rev.branch}'.`));
+      }
+      for (const f of findings.slice(0, 5)) {
+        const fCard = el("div", "card");
+        fCard.appendChild(el("strong", "", `[${(f.severity || "med").toUpperCase()}] ${f.title || ""}`));
+        if (f.description) fCard.appendChild(el("div", "muted", f.description));
+        const fixBtn = el("button", "btn btn-secondary", "Fix");
+        fixBtn.type = "button";
+        fixBtn.onclick = () => {
+          fixBtn.textContent = "Fixing…";
+          $("prompt-input").value = `Fix finding '${f.title}' in ${f.file}:${f.line_start}. ${f.suggested_fix || ""}`;
+          showPanel("chat");
+        };
+        fCard.appendChild(fixBtn);
+        bar.appendChild(fCard);
+      }
+    };
+  }
+
+  if ($("btn-open-timeline")) {
+    $("btn-open-timeline").onclick = async () => {
+      const pid = $("sel-project").value;
+      const modal = $("timeline-modal");
+      const listEl = $("timeline-list");
+      if (!pid || !modal || !listEl) return;
+      const res = await api(`/api/projects/${encodeURIComponent(pid)}/timeline`);
+      clearEl(listEl);
+      for (const item of res.entries || []) {
+        const card = el("div", "card");
+        card.appendChild(el("strong", "", `T#${item.turn_index + 1} · ${item.summary}`));
+        if (item.gloss) card.appendChild(el("div", "muted", item.gloss));
+        const row = el("div", "row-gap-xs");
+        for (const tier of [1, 2]) {
+          const btn = el("button", "btn btn-secondary", tier === 1 ? "Rewind Tier 1" : "Rewind Tier 2");
+          btn.type = "button";
+          btn.onclick = async () => {
+            const sid = state.sessionId || "manual_rewind";
+            try {
+              const r = await api(`/api/sessions/${encodeURIComponent(sid)}/rewind/execute`, {
+                method: "POST",
+                body: JSON.stringify({ entry_id: item.entry_id, tier, project_id: pid })
+              });
+              setGitMsg(r.message || "Rewound");
+              modal.classList.add("hidden");
+              loadDiff();
+            } catch (err) {
+              setGitMsg(err.message, true);
+            }
+          };
+          row.appendChild(btn);
+        }
+        card.appendChild(row);
+        listEl.appendChild(card);
+      }
+      modal.classList.remove("hidden");
+    };
+  }
+  if ($("btn-timeline-close")) $("btn-timeline-close").onclick = () => $("timeline-modal").classList.add("hidden");
 
   // --- PWA Worktree Actions (EC-78) ---
   function openWorktreeModal(title, lines, confirmEnabled, onConfirm) {
@@ -1931,9 +2414,72 @@
     const btn = $("btn-refresh-usage");
     setBtnSpin(btn, true);
     try {
-      const data = await api("/api/usage?provider=all");
+      const [data, insights] = await Promise.all([
+        api("/api/usage?provider=all"),
+        api("/api/stats/insights").catch(() => null),
+      ]);
       const container = $("usage-cards");
       clearEl(container);
+
+      const nearAlerts = Array.isArray(data.near_limit) ? data.near_limit : [];
+      if (nearAlerts.length > 0) {
+        const alertCard = el("div", "triage-alert-card");
+        alertCard.appendChild(el("div", "", state.lang === "vi" ? "Cảnh báo Near-Limit Triage" : "Near-Limit Triage"));
+        for (const a of nearAlerts) {
+          alertCard.appendChild(el("div", "muted", a.message || (a.provider + " " + a.bucket)));
+        }
+        try {
+          const sessResp = await api("/api/sessions");
+          const running = (sessResp.sessions || []).filter((s) => s.status === "running" || s.status === "cancelling");
+          for (const rs of running) {
+            const row = el("div", "row-gap-xs");
+            row.appendChild(el("span", "muted", rs.title || rs.id));
+            const stopBtn = el("button", "btn btn-deny", state.lang === "vi" ? "Dừng" : "Stop");
+            stopBtn.type = "button";
+            stopBtn.addEventListener("click", async () => {
+              await api("/api/sessions/" + encodeURIComponent(rs.id) + "/triage-stop", { method: "POST", body: "{}" });
+              await loadUsage();
+            });
+            row.appendChild(stopBtn);
+            alertCard.appendChild(row);
+          }
+        } catch {}
+        container.appendChild(alertCard);
+      }
+
+      const engineBuckets = Array.isArray(data.buckets) ? data.buckets : [];
+      if (engineBuckets.length > 0) {
+        const bCard = el("div", "card");
+        bCard.appendChild(el("div", "card-title", state.lang === "vi" ? "Headroom 3 CLI Engines" : "3-CLI Engine Headroom"));
+        for (const b of engineBuckets) {
+          const pct = Math.max(0, Math.min(100, Math.round(b.remaining_pct || 0)));
+          bCard.appendChild(el("div", "muted", b.provider + " · " + b.bucket + " (" + b.plan_tier + "): " + pct + "%"));
+        }
+        container.appendChild(bCard);
+      }
+
+      if (insights) {
+        const iCard = el("div", "card");
+        iCard.appendChild(el("div", "card-title", "Warm / Cold Cost Insights"));
+        const summaryTxt = "Warm: $" + (insights.warm_usd || 0).toFixed(3) +
+          " · Cold: $" + (insights.cold_usd || 0).toFixed(3) +
+          " · Out: $" + (insights.output_usd || 0).toFixed(3) +
+          " · Cache: " + Math.round(insights.cache_hit_pct || 0) + "%";
+        iCard.appendChild(el("div", "mono", summaryTxt));
+        if (Array.isArray(insights.hourly_heatmap) && insights.hourly_heatmap.length > 0) {
+          const maxH = Math.max(1, ...insights.hourly_heatmap);
+          const hm = el("div", "insights-heatmap");
+          for (const c of insights.hourly_heatmap.slice(0, 24)) {
+            const bar = el("div", "insights-bar");
+            bar.style.height = Math.round(4 + (c / maxH) * 22) + "px";
+            if (!c) bar.style.opacity = "0.25";
+            hm.appendChild(bar);
+          }
+          iCard.appendChild(hm);
+        }
+        container.appendChild(iCard);
+      }
+
       const byProv = data.by_provider || {};
       const keys = Object.keys(byProv);
       if (keys.length > 0) {
