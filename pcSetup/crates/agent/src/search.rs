@@ -93,6 +93,7 @@ struct SearchRuntimeState {
     cursors: HashMap<String, ScanCursor>,
     lru_texts: VecDeque<CachedExtractedText>,
     negative_cache: HashMap<String, (u64, Instant)>,
+    prefilter_negative_cache: HashMap<(String, String), (u64, u64, Instant)>,
 }
 
 pub struct SearchEngine {
@@ -152,28 +153,27 @@ pub fn raw_contains_ci(haystack: &[u8], query: &str) -> bool {
         return false;
     }
     if query.is_ascii() {
-        let needle: Vec<u8> = query.bytes().map(|b| b.to_ascii_lowercase()).collect();
+        let needle = query.as_bytes();
         let nlen = needle.len();
         if haystack.len() < nlen {
             return false;
         }
-        let first = needle[0];
-        let mut i = 0usize;
+        let first_lo = needle[0].to_ascii_lowercase();
+        let first_hi = needle[0].to_ascii_uppercase();
         let limit = haystack.len() - nlen;
+        let mut i = 0usize;
         while i <= limit {
-            if haystack[i].to_ascii_lowercase() == first {
-                let mut matched = true;
-                for j in 1..nlen {
-                    if haystack[i + j].to_ascii_lowercase() != needle[j] {
-                        matched = false;
-                        break;
-                    }
-                }
-                if matched {
-                    return true;
-                }
+            let Some(rel) = haystack[i..=limit]
+                .iter()
+                .position(|&b| b == first_lo || b == first_hi)
+            else {
+                return false;
+            };
+            let pos = i + rel;
+            if haystack[pos..pos + nlen].eq_ignore_ascii_case(needle) {
+                return true;
             }
-            i += 1;
+            i = pos + 1;
         }
         false
     } else {
@@ -295,6 +295,7 @@ impl SearchEngine {
                 cursors,
                 lru_texts: VecDeque::with_capacity(LRU_TEXT_CACHE_CAP),
                 negative_cache: HashMap::new(),
+                prefilter_negative_cache: HashMap::new(),
             }),
         }
     }
@@ -324,11 +325,14 @@ impl SearchEngine {
         let path_str = path.to_string_lossy().to_string();
         let prev = self.state.lock().unwrap().cursors.get(&path_str).cloned();
 
-        let mut f = File::open(path).map_err(|e| e.to_string())?;
         if let Some(ref c) = prev {
             if c.offset == file_len && c.mtime_secs == mtime_secs {
                 return Ok((c.clone(), Vec::new(), true));
             }
+        }
+
+        let mut f = File::open(path).map_err(|e| e.to_string())?;
+        if let Some(ref c) = prev {
             if c.offset > 0 && file_len > c.offset {
                 let expected_anchor = BASE64_STD.decode(&c.anchor_b64).unwrap_or_default();
                 let anchor_len = expected_anchor.len() as u64;
@@ -451,6 +455,7 @@ impl SearchEngine {
         let mut delta_reads = 0usize;
         let mut cache_hits = 0usize;
         let mut cancelled = false;
+        let mut cursors_dirty = false;
 
         for (path, provider, file_len, mtime_secs) in files {
             if cancel_flag.load(Ordering::Relaxed) {
@@ -474,6 +479,19 @@ impl SearchEngine {
                         st.negative_cache.remove(&path_str);
                     }
                 }
+                let pkey = (path_str.clone(), lower_q.clone());
+                if let Some((cached_len, cached_mtime, ts)) =
+                    st.prefilter_negative_cache.get(&pkey).cloned()
+                {
+                    if cached_len == file_len
+                        && cached_mtime == mtime_secs
+                        && now.duration_since(ts) < Duration::from_secs(NEGATIVE_CACHE_TTL_SECS)
+                    {
+                        prefilter_skipped += 1;
+                        continue;
+                    }
+                    st.prefilter_negative_cache.remove(&pkey);
+                }
             }
 
             // Refresh/verify incremental anchor cursor
@@ -481,6 +499,9 @@ impl SearchEngine {
             if let Ok((cursor, delta_bytes, was_delta)) =
                 self.verify_or_scan_cursor(&path, provider, file_len, mtime_secs)
             {
+                if !was_delta || !delta_bytes.is_empty() {
+                    cursors_dirty = true;
+                }
                 if was_delta && !delta_bytes.is_empty() {
                     delta_reads += 1;
                     // Invalidate cached extracted text for this grown file
@@ -540,6 +561,22 @@ impl SearchEngine {
                 };
 
                 if !raw_contains_ci(&raw_buf, trimmed_q) {
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        if st.prefilter_negative_cache.len() >= MAX_CURSOR_FILES * 2 {
+                            st.prefilter_negative_cache.retain(|_, (_, _, ts)| {
+                                now.duration_since(*ts)
+                                    < Duration::from_secs(NEGATIVE_CACHE_TTL_SECS)
+                            });
+                            if st.prefilter_negative_cache.len() >= MAX_CURSOR_FILES * 2 {
+                                st.prefilter_negative_cache.clear();
+                            }
+                        }
+                        st.prefilter_negative_cache.insert(
+                            (path_str.clone(), lower_q.clone()),
+                            (file_len, mtime_secs, now),
+                        );
+                    }
                     prefilter_skipped += 1;
                     continue;
                 }
@@ -566,7 +603,10 @@ impl SearchEngine {
                         });
                     }
                     if let Some(c) = st.cursors.get_mut(&path_str) {
-                        c.title = final_title.clone();
+                        if c.title != final_title {
+                            c.title = final_title.clone();
+                            cursors_dirty = true;
+                        }
                     }
                 }
 
@@ -588,7 +628,7 @@ impl SearchEngine {
             }
         }
 
-        if self.persist {
+        if self.persist && cursors_dirty {
             let st = self.state.lock().unwrap();
             self.persist_cursors(&st.cursors);
         }
@@ -677,6 +717,10 @@ mod tests {
             "Incremental raw-prefiltered search across >50MB took {}ms",
             second.duration_ms
         );
+
+        // Verify query-scoped prefilter negative cache does not suppress hits for a different query
+        let other = engine.search("Routine build output", None, 10, &cancel);
+        assert!(!other.hits.is_empty());
 
         // Verify instant cancellation when cancel_flag flips mid-search
         let cancel_true = AtomicBool::new(true);

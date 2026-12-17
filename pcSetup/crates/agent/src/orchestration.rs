@@ -465,6 +465,7 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
         let cfg = Arc::new(RwLock::new(BridgeConfig {
             allowed_roots: vec![tmp.to_string_lossy().to_string()],
+            agy_executable: "nonexistent-agy-test".to_string(),
             ..Default::default()
         }));
         let sessions = Arc::new(SessionManager::new_with_persistence(cfg, false));
@@ -488,9 +489,12 @@ mod tests {
         .is_ok());
 
         // 3. Depth-1 nesting hard cap
+        let canon_tmp = fs::canonicalize(&tmp)
+            .map(|p| gravity_remote_core::win::clean_windows_path(&p))
+            .unwrap_or_else(|_| tmp.clone());
         let proj = resolve_project_with_config(
             &sessions.config_snapshot(),
-            &gravity_remote_core::config::project_id_for_path(&tmp),
+            &gravity_remote_core::config::project_id_for_path(&canon_tmp),
         )
         .unwrap();
         let (parent, _, _) = sessions
