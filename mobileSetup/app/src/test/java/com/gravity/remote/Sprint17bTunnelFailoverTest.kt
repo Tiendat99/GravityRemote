@@ -147,6 +147,7 @@ class Sprint17bTunnelFailoverTest {
             assertNotNull(wsUpgradeReq)
             assertEquals(expectedSecret, wsUpgradeReq!!.getHeader(NativeTunnelBridge.LOCAL_SECRET_HEADER))
             wsClient.close()
+            wsScope.cancel()
 
             // 4. Coil 3 GravityMediaLoader shares live OkHttpClient + injects X-Gravity-Local-Secret
             val ctx = ApplicationProvider.getApplicationContext<Application>()
@@ -408,10 +409,8 @@ class Sprint17bTunnelFailoverTest {
             assertEquals(TransportPathMode.IROH_P2P, rt.transportMode)
         } finally {
             coord?.cancelPairV2()
+            coord?.shutdown()
             runCatching { mockPcServer.shutdown() }
-            pairedProfile?.let { prof ->
-                coord?.forgetPc(prof.id)
-            }
             val cleanupJob = CoroutineScope(Dispatchers.IO).launch {
                 pairedProfile?.let { prof -> prefs.removeProfile(prof.id) }
                 prefs.getProfilesOnce().forEach { prefs.removeProfile(it.id) }

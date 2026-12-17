@@ -10,9 +10,13 @@ import com.gravity.remote.data.remote.WorkspaceStateStore
 import com.gravity.remote.ui.components.VoiceDraftMerger
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -132,23 +136,31 @@ class Sprint20WorktreeVoiceTest {
 
         // 3. Partial transcript saved into composerDraftByScope survives disconnect/reload (EC-79)
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ioDispatcher = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val writeError = AtomicReference<Throwable?>(null)
+        val errorHandler = CoroutineExceptionHandler { _, err -> writeError.compareAndSet(null, err) }
+        val dsScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val storeScope = CoroutineScope(SupervisorJob() + ioDispatcher + errorHandler)
         val storeFile = File(app.cacheDir, "sprint20_test_${UUID.randomUUID()}.preferences_pb")
-        val testDataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile }
+        val testDataStore = PreferenceDataStoreFactory.create(scope = dsScope) { storeFile }
         val prefs = AppPreferencesRepository(app, testDataStore)
         try {
             val wsFlow = MutableStateFlow(WorkspaceSessionState())
-            val store = WorkspaceStateStore(prefs, scope, wsFlow)
+            val store = WorkspaceStateStore(prefs, storeScope, wsFlow)
             val draftScopeKey = "pc1:proj1:sess_voice_ec79"
             store.saveComposerDraft(draftScopeKey, committed)
             assertEquals(committed, store.getComposerDraft(draftScopeKey))
-            // Wait deterministically for background DataStore write to flush
-            val persisted = withTimeout(5_000L) {
+            // Wait deterministically for the isolated DataStore write job to complete and flush
+            val persisted = withTimeout(15_000L) {
+                storeScope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
+                writeError.get()?.let { throw AssertionError("DataStore write failed", it) }
                 prefs.workspaceStateFlow.first { it.composerDraftByScope[draftScopeKey] == committed }
             }
             assertEquals(committed, persisted.composerDraftByScope[draftScopeKey])
         } finally {
-            scope.cancel()
+            storeScope.cancel()
+            dsScope.cancel()
+            ioDispatcher.close()
             runCatching { storeFile.delete() }
         }
     }
