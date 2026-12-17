@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-mobile-bridge"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "hex",
  "iroh",
@@ -1686,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-agent"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-core"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "gravity-remote-setup"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "gravity-remote-agent",

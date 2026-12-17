@@ -225,6 +225,8 @@ fun WorkspaceScreen(
     val projectFilesMap by coordinator.projectFiles.collectAsState()
     val projectCapsMap by coordinator.projectCapabilities.collectAsState()
     val pairV2State by coordinator.pairV2State.collectAsState()
+    val projectTerminals by coordinator.projectTerminals.collectAsState()
+    val conversations by coordinator.conversations.collectAsState()
 
     val activeProject = pcState?.projects?.firstOrNull { it.id == activeProjectId }
         ?: pcState?.projects?.firstOrNull()
@@ -254,6 +256,7 @@ fun WorkspaceScreen(
     }
 
     var pendingDraftText by remember { mutableStateOf<String?>(null) }
+    var showSmartRunSheet by remember { mutableStateOf(false) }
     var showControlSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var isPairingQr by remember { mutableStateOf(false) }
@@ -556,6 +559,11 @@ fun WorkspaceScreen(
                             tint = if (pcState.focusMode) palette.accent else palette.textPrimary,
                             modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+                if (pcState != null && activeProject != null) {
+                    IconButton(onClick = { showSmartRunSheet = true }) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Smart Run & Terminal", tint = palette.textPrimary)
                     }
                 }
                 if (pcState != null) {
@@ -1393,6 +1401,11 @@ fun WorkspaceScreen(
                     images = imgs,
                 )
             },
+            projectTerminals = projectTerminals,
+            siblingConversations = conversations.filter { it.projectId == activeProject?.id },
+            onFetchTerminalSnippet = { tid, cb ->
+                pcState?.profile?.id?.let { pcId -> coordinator.fetchTerminalSnippet(pcId, tid, cb) }
+            },
         )
     }
 
@@ -1846,6 +1859,18 @@ fun WorkspaceScreen(
                     }
                 }
             },
+        )
+    }
+
+    if (showSmartRunSheet && pcState != null && activeProject != null) {
+        SmartRunSheet(
+            coordinator = coordinator,
+            pcId = pcState.profile.id,
+            projectId = activeProject.id,
+            onInsertDiagnosisIntoComposer = { draft ->
+                pendingDraftText = draft
+            },
+            onDismiss = { showSmartRunSheet = false },
         )
     }
 

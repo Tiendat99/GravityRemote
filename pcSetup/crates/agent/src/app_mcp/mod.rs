@@ -24,11 +24,20 @@ pub struct McpLease {
     pub is_subagent: bool,
 }
 
+#[derive(Clone, Default)]
+pub struct McpRuntimeDeps {
+    pub smart_run: Option<Arc<crate::smart_run::SmartRunManager>>,
+    pub terminals: Option<Arc<crate::terminal::TerminalManager>>,
+    pub scheduler: Option<Arc<crate::scheduler::SchedulerEngine>>,
+    pub orchestration: Option<Arc<crate::orchestration::OrchestrationBus>>,
+}
+
 #[derive(Clone)]
 pub struct AppMcpState {
     pub expected_host: String,
     pub leases: Arc<Mutex<HashMap<String, McpLease>>>,
     pub sessions: Arc<SessionManager>,
+    pub deps: McpRuntimeDeps,
 }
 
 /// In-App Streamable-HTTP MCP Server bound strictly to `127.0.0.1:0` (EC-86):
@@ -44,6 +53,13 @@ pub struct AppMcpServer {
 
 impl AppMcpServer {
     pub async fn start(sessions: Arc<SessionManager>) -> Result<Self, String> {
+        Self::start_with_deps(sessions, McpRuntimeDeps::default()).await
+    }
+
+    pub async fn start_with_deps(
+        sessions: Arc<SessionManager>,
+        deps: McpRuntimeDeps,
+    ) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("Failed binding In-App MCP loopback listener: {}", e))?;
@@ -54,6 +70,7 @@ impl AppMcpServer {
             expected_host: format!("127.0.0.1:{}", addr.port()),
             leases: Arc::new(Mutex::new(HashMap::new())),
             sessions,
+            deps,
         };
         let router = build_mcp_router(state.clone());
         let task = tokio::spawn(async move {
@@ -213,7 +230,7 @@ async fn handle_mcp_post(
                     }
                 })
             } else {
-                let result = execute_mcp_tool(&state.sessions, &lease, tool_name, args);
+                let result = execute_mcp_tool(&state, &lease, tool_name, args).await;
                 match result {
                     Ok(payload) => json!({
                         "jsonrpc": "2.0",
@@ -244,12 +261,13 @@ async fn handle_mcp_post(
     Ok(Json(resp))
 }
 
-fn execute_mcp_tool(
-    sessions: &SessionManager,
+async fn execute_mcp_tool(
+    state: &AppMcpState,
     lease: &McpLease,
     tool_name: &str,
     args: Value,
 ) -> Result<Value, String> {
+    let sessions = &state.sessions;
     match tool_name {
         "wrap_up" => {
             let raw_summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -292,6 +310,234 @@ fn execute_mcp_tool(
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let res = validate_mermaid_syntax(source);
             serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "read_run_output" => {
+            let mgr = state
+                .deps
+                .smart_run
+                .as_ref()
+                .ok_or_else(|| "SmartRunManager not attached".to_string())?;
+            let run_id = args.get("run_id").and_then(|v| v.as_str());
+            let mut project_id = args.get("project_id").and_then(|v| v.as_str()).map(str::to_string);
+            if project_id.is_none() {
+                project_id = sessions.session_summary(&lease.session_id).map(|s| s.project_id);
+            }
+            let step_id = args.get("step_id").and_then(|v| v.as_str());
+            let max_bytes = args.get("max_bytes").and_then(|v| v.as_u64()).map(|n| n as usize);
+            mgr.read_run_output(run_id, project_id.as_deref(), step_id, max_bytes)
+        }
+        "list_terminals" => {
+            let mgr = state
+                .deps
+                .terminals
+                .as_ref()
+                .ok_or_else(|| "TerminalManager not attached".to_string())?;
+            let project_id = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| sessions.session_summary(&lease.session_id).map(|s| s.project_id));
+            Ok(json!({ "terminals": mgr.list_terminals(project_id.as_deref()) }))
+        }
+        "open_terminal" => {
+            let mgr = state
+                .deps
+                .terminals
+                .as_ref()
+                .ok_or_else(|| "TerminalManager not attached".to_string())?;
+            let sess = sessions
+                .session_summary(&lease.session_id)
+                .ok_or_else(|| "Session not found".to_string())?;
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&sess.project_id);
+            let title = args.get("title").and_then(|v| v.as_str());
+            let term = mgr.open_terminal(pid, &sess.cwd, title, 120, 32)?;
+            Ok(json!({ "terminal": term }))
+        }
+        "read_terminal" => {
+            let mgr = state
+                .deps
+                .terminals
+                .as_ref()
+                .ok_or_else(|| "TerminalManager not attached".to_string())?;
+            let tid = args
+                .get("terminal_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "read_terminal requires 'terminal_id'".to_string())?;
+            let since = args.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
+            let wait_for = args.get("wait_for").and_then(|v| v.as_str());
+            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(500);
+            mgr.read_terminal_wait(tid, since, wait_for, timeout_ms).await
+        }
+        "run_in_terminal" => {
+            let mgr = state
+                .deps
+                .terminals
+                .as_ref()
+                .ok_or_else(|| "TerminalManager not attached".to_string())?;
+            let tid = args
+                .get("terminal_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "run_in_terminal requires 'terminal_id'".to_string())?;
+            let cmd = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "run_in_terminal requires 'command'".to_string())?;
+            let mode = sessions.session_summary(&lease.session_id).map(|s| s.mode);
+            mgr.run_command(tid, cmd, false, mode.as_deref())?;
+            Ok(json!({ "ok": true, "terminal_id": tid }))
+        }
+        "send_keys" => {
+            let mgr = state
+                .deps
+                .terminals
+                .as_ref()
+                .ok_or_else(|| "TerminalManager not attached".to_string())?;
+            let tid = args
+                .get("terminal_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "send_keys requires 'terminal_id'".to_string())?;
+            let keys = args
+                .get("keys")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "send_keys requires 'keys'".to_string())?;
+            let mode = sessions.session_summary(&lease.session_id).map(|s| s.mode);
+            mgr.send_input(tid, keys, false, mode.as_deref())?;
+            Ok(json!({ "ok": true, "terminal_id": tid }))
+        }
+        "save_schedule" => {
+            let sched = state
+                .deps
+                .scheduler
+                .as_ref()
+                .ok_or_else(|| "SchedulerEngine not attached".to_string())?;
+            let sess = sessions.session_summary(&lease.session_id);
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("AI Task").to_string();
+            let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let project_id = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| sess.as_ref().map(|s| s.project_id.clone()))
+                .unwrap_or_default();
+            let kind = args.get("trigger_kind").and_then(|v| v.as_str()).unwrap_or("every");
+            let trigger = match kind.trim().to_ascii_lowercase().as_str() {
+                "cron" => crate::scheduler::ScheduleTrigger::Cron {
+                    expression: args.get("expression").and_then(|v| v.as_str()).unwrap_or("0 * * * *").to_string(),
+                },
+                "once" => crate::scheduler::ScheduleTrigger::Once {
+                    run_at: args.get("run_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                },
+                _ => crate::scheduler::ScheduleTrigger::Every {
+                    minutes: args.get("minutes").and_then(|v| v.as_u64()).unwrap_or(15),
+                },
+            };
+            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("default").to_string();
+            let task = crate::scheduler::ScheduledTask {
+                id: args.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name,
+                project_id,
+                prompt,
+                trigger,
+                provider: sess.as_ref().map(|s| s.provider),
+                model: sess.as_ref().map(|s| s.model.clone()),
+                mode,
+                use_worktree: false,
+                enabled: false,
+                created_by_ai: true,
+                pending_confirmation: true,
+                last_run_at: None,
+                last_status: None,
+                last_error: None,
+                run_history: Vec::new(),
+            };
+            let saved = sched.save_schedule(task)?;
+            Ok(json!({ "ok": true, "pending_confirmation": true, "schedule": saved }))
+        }
+        "delete_schedule" => {
+            let sched = state
+                .deps
+                .scheduler
+                .as_ref()
+                .ok_or_else(|| "SchedulerEngine not attached".to_string())?;
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "delete_schedule requires 'id'".to_string())?;
+            let proposed = sched.delete_schedule(id, true)?;
+            Ok(json!({ "ok": true, "pending_confirmation": proposed, "id": id }))
+        }
+        "send_message_to_session" => {
+            let bus = state
+                .deps
+                .orchestration
+                .as_ref()
+                .ok_or_else(|| "OrchestrationBus not attached".to_string())?;
+            let to = args
+                .get("to_session_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "send_message_to_session requires 'to_session_id'".to_string())?;
+            let msg = args
+                .get("message")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "send_message_to_session requires 'message'".to_string())?;
+            bus.send_message_to_session(sessions, &lease.session_id, to, msg, false)
+        }
+        "start_session" => {
+            let bus = state
+                .deps
+                .orchestration
+                .as_ref()
+                .ok_or_else(|| "OrchestrationBus not attached".to_string())?;
+            let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            let provider = args.get("provider").and_then(|v| v.as_str()).and_then(|p| match p.trim().to_ascii_lowercase().as_str() {
+                "claude" | "claude_code" => Some(gravity_remote_core::providers::ProviderId::ClaudeCode),
+                "codex" => Some(gravity_remote_core::providers::ProviderId::Codex),
+                "agy" | "antigravity" => Some(gravity_remote_core::providers::ProviderId::Antigravity),
+                _ => None,
+            });
+            let model = args.get("model").and_then(|v| v.as_str()).map(str::to_string);
+            let parallel = args.get("parallel_count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let child = bus
+                .start_child_session(sessions, &lease.session_id, provider, model, prompt, parallel)
+                .await?;
+            Ok(json!({ "ok": true, "child": child }))
+        }
+        "run_cross_engine_agent" => {
+            let bus = state
+                .deps
+                .orchestration
+                .as_ref()
+                .ok_or_else(|| "OrchestrationBus not attached".to_string())?;
+            let target_str = args
+                .get("target_provider")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "run_cross_engine_agent requires 'target_provider'".to_string())?;
+            let target_provider = match target_str.trim().to_ascii_lowercase().as_str() {
+                "claude" | "claude_code" => gravity_remote_core::providers::ProviderId::ClaudeCode,
+                "codex" => gravity_remote_core::providers::ProviderId::Codex,
+                _ => gravity_remote_core::providers::ProviderId::Antigravity,
+            };
+            let user_req = args
+                .get("user_request")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "run_cross_engine_agent requires 'user_request'".to_string())?;
+            let task_prompt = args
+                .get("task_prompt")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "run_cross_engine_agent requires 'task_prompt'".to_string())?;
+            let child = bus
+                .run_cross_engine_agent(
+                    sessions,
+                    &lease.session_id,
+                    target_provider,
+                    user_req,
+                    task_prompt,
+                )
+                .await?;
+            Ok(json!({ "ok": true, "child": child }))
         }
         other => Err(format!("Unknown tool '{}'", other)),
     }
@@ -369,10 +615,14 @@ mod tests {
         let (c_auth, _) = post_mcp(port, &host, None, Some("wrong_token"), &list_req).await;
         assert_eq!(c_auth, 401);
 
-        // 4. Valid main lease sees all 4 tools
+        // 4. Valid main lease sees all Stage 10 + Stage 11 tools
         let (c_ok, tools_resp) = post_mcp(port, &host, None, Some(&main_tok), &list_req).await;
         assert_eq!(c_ok, 200);
-        assert_eq!(tools_resp["result"]["tools"].as_array().unwrap().len(), 4);
+        let listed = tools_resp["result"]["tools"].as_array().unwrap();
+        assert!(listed.len() >= 15);
+        assert!(listed.iter().any(|t| t["name"] == "wrap_up"));
+        assert!(listed.iter().any(|t| t["name"] == "read_run_output"));
+        assert!(listed.iter().any(|t| t["name"] == "run_cross_engine_agent"));
 
         // 5. Sub-agent lease blocked from calling wrap_up / update_plan (-32003)
         let wrap_req = json!({

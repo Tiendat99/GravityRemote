@@ -979,6 +979,7 @@ pub fn create_worktree_in_base(
             return Err(e);
         }
     };
+    let _ = crate::smart_run::copy_smart_run_contract_to_worktree(&canon_repo, &wt_path);
 
     let mut carried_changes = false;
     if let Some(ref sref) = stash_ref {

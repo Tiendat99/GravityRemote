@@ -1062,6 +1062,177 @@ class GravityApiClient(
         return streamClient.newWebSocket(req, listener)
     }
 
+    // --- Stage 11 APIs: Smart Run, PowerShell OSC 133 Terminals, Schedules, Orchestration, 3-CLI Search & Proxy ---
+
+    suspend fun getSmartRunContract(baseUrl: String, token: String, projectId: String): SmartRunContractResponse =
+        executeJson(baseUrl, "/api/projects/${encSeg(projectId)}/smart-run/contract", "GET", token) {
+            json.decodeFromString<SmartRunContractResponse>(it)
+        }
+
+    suspend fun listSmartRunRuns(baseUrl: String, token: String, projectId: String): SmartRunRunsResponse =
+        executeJson(baseUrl, "/api/projects/${encSeg(projectId)}/smart-run/runs", "GET", token) {
+            json.decodeFromString<SmartRunRunsResponse>(it)
+        }
+
+    suspend fun startSmartRun(baseUrl: String, token: String, projectId: String, stepId: String): SmartRunStartResponse =
+        executeJson(
+            baseUrl,
+            "/api/projects/${encSeg(projectId)}/smart-run/start",
+            "POST",
+            token,
+            json.encodeToString(SmartRunStartRequest(step_id = stepId)),
+        ) { json.decodeFromString<SmartRunStartResponse>(it) }
+
+    suspend fun sendSmartRunStdin(baseUrl: String, token: String, runId: String, input: String) {
+        executeJson(
+            baseUrl,
+            "/api/smart-run/runs/${encSeg(runId)}/stdin",
+            "POST",
+            token,
+            json.encodeToString(SmartRunStdinRequest(input = input)),
+        ) {}
+    }
+
+    suspend fun stopSmartRun(baseUrl: String, token: String, runId: String): SmartRunStartResponse =
+        executeJson(baseUrl, "/api/smart-run/runs/${encSeg(runId)}/stop", "POST", token, "{}") {
+            json.decodeFromString<SmartRunStartResponse>(it)
+        }
+
+    suspend fun restartSmartRun(baseUrl: String, token: String, runId: String): SmartRunStartResponse =
+        executeJson(baseUrl, "/api/smart-run/runs/${encSeg(runId)}/restart", "POST", token, "{}") {
+            json.decodeFromString<SmartRunStartResponse>(it)
+        }
+
+    suspend fun getSmartRunOutput(baseUrl: String, token: String, runId: String): SmartRunOutputResponse =
+        executeJson(baseUrl, "/api/smart-run/runs/${encSeg(runId)}/output", "GET", token) {
+            json.decodeFromString<SmartRunOutputResponse>(it)
+        }
+
+    fun openSmartRunWebSocket(baseUrl: String, runId: String, listener: WebSocketListener): WebSocket {
+        val enc = encSeg(runId)
+        val clean = cleanBase(baseUrl)
+        val wsBase = when {
+            clean.startsWith("https://", ignoreCase = true) -> "wss://" + clean.substring(8)
+            clean.startsWith("http://", ignoreCase = true) -> "ws://" + clean.substring(7)
+            else -> "ws://$clean"
+        }
+        val streamClient = baseClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+        return streamClient.newWebSocket(Request.Builder().url("$wsBase/ws/smart-run/runs/$enc").build(), listener)
+    }
+
+    suspend fun listTerminals(baseUrl: String, token: String, projectId: String): TerminalsListResponse =
+        executeJson(baseUrl, "/api/projects/${encSeg(projectId)}/terminals", "GET", token) {
+            json.decodeFromString<TerminalsListResponse>(it)
+        }
+
+    suspend fun openTerminal(baseUrl: String, token: String, projectId: String, title: String? = null): OpenTerminalResponse =
+        executeJson(
+            baseUrl,
+            "/api/projects/${encSeg(projectId)}/terminals",
+            "POST",
+            token,
+            json.encodeToString(OpenTerminalRequest(title = title)),
+        ) { json.decodeFromString<OpenTerminalResponse>(it) }
+
+    suspend fun getTerminalBuffer(baseUrl: String, token: String, terminalId: String, sinceSeq: Long = 0L): TerminalBufferResponse =
+        executeJson(baseUrl, "/api/terminals/${encSeg(terminalId)}/buffer?since=$sinceSeq&strip_ansi=true", "GET", token) {
+            json.decodeFromString<TerminalBufferResponse>(it)
+        }
+
+    suspend fun sendTerminalInput(baseUrl: String, token: String, terminalId: String, req: TerminalInputRequest) {
+        executeJson(
+            baseUrl,
+            "/api/terminals/${encSeg(terminalId)}/input",
+            "POST",
+            token,
+            json.encodeToString(req),
+        ) {}
+    }
+
+    suspend fun closeTerminal(baseUrl: String, token: String, terminalId: String) {
+        executeJson(baseUrl, "/api/terminals/${encSeg(terminalId)}", "DELETE", token) {}
+    }
+
+    fun openTerminalWebSocket(baseUrl: String, terminalId: String, listener: WebSocketListener): WebSocket {
+        val enc = encSeg(terminalId)
+        val clean = cleanBase(baseUrl)
+        val wsBase = when {
+            clean.startsWith("https://", ignoreCase = true) -> "wss://" + clean.substring(8)
+            clean.startsWith("http://", ignoreCase = true) -> "ws://" + clean.substring(7)
+            else -> "ws://$clean"
+        }
+        val streamClient = baseClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+        return streamClient.newWebSocket(Request.Builder().url("$wsBase/ws/terminals/$enc").build(), listener)
+    }
+
+    suspend fun listSchedules(baseUrl: String, token: String): SchedulesListResponse =
+        executeJson(baseUrl, "/api/schedules", "GET", token) {
+            json.decodeFromString<SchedulesListResponse>(it)
+        }
+
+    suspend fun createSchedule(baseUrl: String, token: String, req: CreateScheduleRequest): ScheduleMutationResponse =
+        executeJson(baseUrl, "/api/schedules", "POST", token, json.encodeToString(req)) {
+            json.decodeFromString<ScheduleMutationResponse>(it)
+        }
+
+    suspend fun patchSchedule(baseUrl: String, token: String, id: String, req: PatchScheduleRequest): ScheduleMutationResponse =
+        executeJson(baseUrl, "/api/schedules/${encSeg(id)}", "PATCH", token, json.encodeToString(req)) {
+            json.decodeFromString<ScheduleMutationResponse>(it)
+        }
+
+    suspend fun deleteSchedule(baseUrl: String, token: String, id: String) {
+        executeJson(baseUrl, "/api/schedules/${encSeg(id)}", "DELETE", token) {}
+    }
+
+    suspend fun runScheduleNow(baseUrl: String, token: String, id: String) {
+        executeJson(baseUrl, "/api/schedules/${encSeg(id)}/run-now", "POST", token, "{}") {}
+    }
+
+    suspend fun clearEngineHold(baseUrl: String, token: String, provider: String) {
+        executeJson(baseUrl, "/api/schedules/holds/${encSeg(provider)}", "DELETE", token) {}
+    }
+
+    suspend fun sendPeerMessage(baseUrl: String, token: String, fromSessionId: String, req: PeerMessageRequest) {
+        executeJson(baseUrl, "/api/sessions/${encSeg(fromSessionId)}/message-peer", "POST", token, json.encodeToString(req)) {}
+    }
+
+    suspend fun startChildSession(baseUrl: String, token: String, parentSessionId: String, req: StartChildSessionRequest) {
+        executeJson(baseUrl, "/api/sessions/${encSeg(parentSessionId)}/children", "POST", token, json.encodeToString(req)) {}
+    }
+
+    suspend fun searchConversations(
+        baseUrl: String,
+        token: String,
+        query: String,
+        provider: String? = null,
+        limit: Int = 20,
+        cancelKey: String = "android",
+    ): SearchResponse {
+        val provParam = if (!provider.isNullOrBlank()) "&provider=${encSeg(provider)}" else ""
+        return executeJson(
+            baseUrl,
+            "/api/search?q=${encSeg(query)}&limit=$limit&cancel_key=${encSeg(cancelKey)}$provParam",
+            "GET",
+            token,
+        ) { json.decodeFromString<SearchResponse>(it) }
+    }
+
+    suspend fun getProviderProxy(baseUrl: String, token: String): ProviderProxyResponse =
+        executeJson(baseUrl, "/api/provider-proxy", "GET", token) {
+            json.decodeFromString<ProviderProxyResponse>(it)
+        }
+
+    suspend fun configureProviderProxy(baseUrl: String, token: String, req: ConfigureProviderProxyRequest): ProviderProxyResponse =
+        executeJson(baseUrl, "/api/provider-proxy", "POST", token, json.encodeToString(req)) {
+            json.decodeFromString<ProviderProxyResponse>(it)
+        }
+
     private suspend fun <T> executeJson(
         baseUrl: String,
         path: String,

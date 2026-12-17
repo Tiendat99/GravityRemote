@@ -591,44 +591,48 @@ pub(super) async fn run_acp_session_loop(
                                 tx,
                             });
 
-                            let deadline = tokio::time::Instant::now() + Duration::from_secs(approval_timeout_secs);
+                            let eff_timeout = inner.effective_approval_timeout_secs(approval_timeout_secs);
                             let mut decision = "deny".to_string();
-                            loop {
-                                tokio::select! {
-                                    res = &mut rx => {
-                                        if let Ok(d) = res {
-                                            decision = d;
+                            if eff_timeout > 0 {
+                                let deadline = tokio::time::Instant::now() + Duration::from_secs(eff_timeout);
+                                loop {
+                                    tokio::select! {
+                                        res = &mut rx => {
+                                            if let Ok(d) = res {
+                                                decision = d;
+                                            }
+                                            break;
                                         }
-                                        break;
-                                    }
-                                    _ = tokio::time::sleep_until(deadline) => {
-                                        decision = "deny".to_string();
-                                        break;
-                                    }
-                                    Some(cmd) = cmd_rx.recv() => {
-                                        match cmd {
-                                            SessionCommand::Prompt { text, images, client_msg_id } => {
-                                                pending_prompt_queue.push_back(PendingPrompt { text, images, client_msg_id });
-                                            }
-                                            SessionCommand::SetConfig { reply, .. } => {
-                                                let _ = reply.send(Err("Cannot change config while waiting for approval".to_string()));
-                                            }
-                                            SessionCommand::Cancel => {
-                                                if let Some(ref sid) = acp_session_id {
-                                                    let _ = proc.send_notification("session/cancel", json!({ "sessionId": sid })).await;
+                                        _ = tokio::time::sleep_until(deadline) => {
+                                            inner.trip_unattended_latch_on_timeout();
+                                            decision = "deny".to_string();
+                                            break;
+                                        }
+                                        Some(cmd) = cmd_rx.recv() => {
+                                            match cmd {
+                                                SessionCommand::Prompt { text, images, client_msg_id } => {
+                                                    pending_prompt_queue.push_back(PendingPrompt { text, images, client_msg_id });
                                                 }
-                                                inner.set_status("cancelling");
-                                                decision = "deny".to_string();
-                                                break;
-                                            }
-                                            SessionCommand::Sleep => {
-                                                decision = "deny".to_string();
-                                                break;
-                                            }
-                                            SessionCommand::Close => {
-                                                closed_explicitly = true;
-                                                decision = "deny".to_string();
-                                                break;
+                                                SessionCommand::SetConfig { reply, .. } => {
+                                                    let _ = reply.send(Err("Cannot change config while waiting for approval".to_string()));
+                                                }
+                                                SessionCommand::Cancel => {
+                                                    if let Some(ref sid) = acp_session_id {
+                                                        let _ = proc.send_notification("session/cancel", json!({ "sessionId": sid })).await;
+                                                    }
+                                                    inner.set_status("cancelling");
+                                                    decision = "deny".to_string();
+                                                    break;
+                                                }
+                                                SessionCommand::Sleep => {
+                                                    decision = "deny".to_string();
+                                                    break;
+                                                }
+                                                SessionCommand::Close => {
+                                                    closed_explicitly = true;
+                                                    decision = "deny".to_string();
+                                                    break;
+                                                }
                                             }
                                         }
                                     }

@@ -428,6 +428,488 @@ async fn handle_project_task_stream_socket(
     let _ = sender.close().await;
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct SmartRunStartReq {
+    #[serde(default)]
+    step_id: Option<String>,
+    #[serde(default)]
+    step: Option<crate::smart_run::SmartRunStep>,
+}
+
+pub(super) async fn api_smart_run_contract(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let contract = state.smart_run.fingerprint(Path::new(&proj.path));
+    Ok(Json(serde_json::to_value(contract).unwrap_or_else(|_| json!({}))))
+}
+
+pub(super) async fn api_smart_run_start(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SmartRunStartReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let proj_dir = Path::new(&proj.path);
+    let status = if let Some(step) = req.step {
+        state.smart_run.start_step(&proj.id, proj_dir, step)
+    } else if let Some(sid) = req.step_id {
+        state.smart_run.start_step_by_id(&proj.id, proj_dir, &sid)
+    } else {
+        Err("Provide step_id or step".to_string())
+    }
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "run": status })))
+}
+
+pub(super) async fn api_smart_run_runs(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let runs = state.smart_run.list_runs(Some(&id));
+    Ok(Json(json!({ "runs": runs })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SmartRunStdinReq {
+    input: String,
+}
+
+pub(super) async fn api_smart_run_stdin(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+    Json(req): Json<SmartRunStdinReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    state
+        .smart_run
+        .send_stdin(&run_id, &req.input)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "ok": true, "run_id": run_id })))
+}
+
+pub(super) async fn api_smart_run_stop(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let status = state
+        .smart_run
+        .stop_run(&run_id)
+        .await
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "run": status })))
+}
+
+pub(super) async fn api_smart_run_restart(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let status = state
+        .smart_run
+        .restart_run(&run_id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "run": status })))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct SmartRunOutputQuery {
+    max_bytes: Option<usize>,
+}
+
+pub(super) async fn api_smart_run_output(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+    Query(q): Query<SmartRunOutputQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let val = state
+        .smart_run
+        .read_run_output(Some(&run_id), None, None, q.max_bytes)
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(val))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TerminalOpenReq {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    cols: Option<i16>,
+    #[serde(default)]
+    rows: Option<i16>,
+}
+
+pub(super) async fn api_project_terminals(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    Ok(Json(json!({ "terminals": state.terminals.list_terminals(Some(&id)) })))
+}
+
+pub(super) async fn api_open_project_terminal(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<TerminalOpenReq>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let cfg = state.config_snapshot();
+    let proj = map_project_lookup(resolve_project_with_config(&cfg, &id))?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let term = state
+        .terminals
+        .open_terminal(
+            &proj.id,
+            &proj.path,
+            req.title.as_deref(),
+            req.cols.unwrap_or(120),
+            req.rows.unwrap_or(32),
+        )
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({ "terminal": term })))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TerminalBufferQuery {
+    since: Option<u64>,
+    strip_ansi: Option<bool>,
+}
+
+pub(super) async fn api_terminal_buffer(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(tid): AxumPath<String>,
+    Query(q): Query<TerminalBufferQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let (latest_seq, output, summary) = state
+        .terminals
+        .read_buffer(&tid, q.since.unwrap_or(0), q.strip_ansi.unwrap_or(true))
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({
+        "latest_seq": latest_seq,
+        "output": output,
+        "terminal": summary,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TerminalInputReq {
+    data: Option<String>,
+    command: Option<String>,
+    ack_chars: Option<usize>,
+    ack_seq: Option<u64>,
+    cols: Option<i16>,
+    rows: Option<i16>,
+}
+
+pub(super) async fn api_terminal_input(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(tid): AxumPath<String>,
+    Json(req): Json<TerminalInputReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    if let (Some(c), Some(r)) = (req.cols, req.rows) {
+        let _ = state.terminals.resize_terminal(&tid, c, r);
+    }
+    if req.ack_chars.is_some() || req.ack_seq.is_some() {
+        let _ = state
+            .terminals
+            .ack_output(&tid, req.ack_chars.unwrap_or(0), req.ack_seq);
+    }
+    if let Some(cmd) = req.command {
+        state
+            .terminals
+            .run_command(&tid, &cmd, true, None)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    } else if let Some(data) = req.data {
+        state
+            .terminals
+            .send_input(&tid, &data, true, None)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "terminal": state.terminals.get_summary(&tid),
+    })))
+}
+
+pub(super) async fn api_close_terminal(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(tid): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    let closed = state.terminals.close_terminal(&tid);
+    Ok(Json(json!({ "closed": closed, "id": tid })))
+}
+
+pub(super) async fn ws_smart_run_stream(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxumPath(run_id): AxumPath<String>,
+    Query(q): Query<TaskStreamQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ip = addr.ip().to_string();
+    if q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Long-lived ?token= in WebSocket URL is forbidden" })),
+        )
+            .into_response();
+    }
+    let already_authed = if let Some(ticket) = q.ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.auth.consume_ws_ticket(ticket) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired WebSocket ticket" })),
+            )
+                .into_response();
+        }
+        true
+    } else {
+        false
+    };
+
+    ws.on_upgrade(move |mut socket| async move {
+        if !already_authed {
+            let auth_res = tokio::time::timeout(Duration::from_secs(6), socket.next()).await;
+            let Some((token, _)) = parse_ws_auth_frame(auth_res) else {
+                let _ = socket.close().await;
+                return;
+            };
+            if !state.auth.verify_token_with_ip(&token, Some(&ip))
+                && !state.auth.consume_ws_ticket(&token)
+            {
+                let _ = socket.close().await;
+                return;
+            }
+        }
+        let Some(mut rx) = state.smart_run.subscribe(&run_id) else {
+            let _ = socket
+                .send(Message::Text(json!({ "type": "error", "message": "Smart Run not found" }).to_string().into()))
+                .await;
+            let _ = socket.close().await;
+            return;
+        };
+        if let Some(status) = state.smart_run.get_status(&run_id) {
+            let _ = socket
+                .send(Message::Text(json!({ "type": "snapshot", "run": status }).to_string().into()))
+                .await;
+        }
+        if let Ok(out) = state.smart_run.read_run_output(Some(&run_id), None, None, Some(32_768)) {
+            let txt = out.get("output").and_then(|v| v.as_str()).unwrap_or("");
+            if !txt.is_empty() {
+                let _ = socket
+                    .send(Message::Text(json!({ "type": "chunk", "run_id": run_id, "stream": "stdout", "data": txt }).to_string().into()))
+                    .await;
+            }
+        }
+        let (mut sender, mut receiver) = socket.split();
+        loop {
+            tokio::select! {
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(val) => {
+                            if sender.send(Message::Text(val.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+                msg = receiver.next() => {
+                    match msg {
+                        Some(Ok(Message::Text(t))) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                match v.get("type").and_then(|k| k.as_str()).unwrap_or("") {
+                                    "stdin" => {
+                                        let data = v.get("data").and_then(|k| k.as_str()).unwrap_or("");
+                                        let _ = state.smart_run.send_stdin(&run_id, data).await;
+                                    }
+                                    "stop" | "cancel" => {
+                                        let _ = state.smart_run.stop_run(&run_id).await;
+                                    }
+                                    "ping" => {
+                                        let _ = sender.send(Message::Text(json!({ "type": "pong" }).to_string().into())).await;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = sender.close().await;
+    })
+}
+
+pub(super) async fn ws_terminal_stream(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxumPath(tid): AxumPath<String>,
+    Query(q): Query<TaskStreamQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ip = addr.ip().to_string();
+    if q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Long-lived ?token= in WebSocket URL is forbidden" })),
+        )
+            .into_response();
+    }
+    let already_authed = if let Some(ticket) = q.ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !state.auth.consume_ws_ticket(ticket) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired WebSocket ticket" })),
+            )
+                .into_response();
+        }
+        true
+    } else {
+        false
+    };
+
+    ws.on_upgrade(move |mut socket| async move {
+        if !already_authed {
+            let auth_res = tokio::time::timeout(Duration::from_secs(6), socket.next()).await;
+            let Some((token, _)) = parse_ws_auth_frame(auth_res) else {
+                let _ = socket.close().await;
+                return;
+            };
+            if !state.auth.verify_token_with_ip(&token, Some(&ip))
+                && !state.auth.consume_ws_ticket(&token)
+            {
+                let _ = socket.close().await;
+                return;
+            }
+        }
+        let Some(mut rx) = state.terminals.subscribe(&tid) else {
+            let _ = socket
+                .send(Message::Text(json!({ "type": "error", "message": "Terminal not found" }).to_string().into()))
+                .await;
+            let _ = socket.close().await;
+            return;
+        };
+        if let Ok((seq, text, summary)) = state.terminals.read_buffer(&tid, 0, true) {
+            let _ = socket
+                .send(Message::Text(
+                    json!({
+                        "type": "snapshot",
+                        "terminal": summary,
+                        "latest_seq": seq,
+                        "output": text,
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await;
+        }
+        let (mut sender, mut receiver) = socket.split();
+        loop {
+            tokio::select! {
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(val) => {
+                            if sender.send(Message::Text(val.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+                msg = receiver.next() => {
+                    match msg {
+                        Some(Ok(Message::Text(t))) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                match v.get("type").and_then(|k| k.as_str()).unwrap_or("") {
+                                    "input" => {
+                                        let data = v.get("data").and_then(|k| k.as_str()).unwrap_or("");
+                                        let _ = state.terminals.send_input(&tid, data, true, None);
+                                    }
+                                    "command" => {
+                                        let cmd = v.get("command").and_then(|k| k.as_str()).unwrap_or("");
+                                        let _ = state.terminals.run_command(&tid, cmd, true, None);
+                                    }
+                                    "ack" => {
+                                        let chars = v.get("chars").and_then(|k| k.as_u64()).unwrap_or(0) as usize;
+                                        let seq = v.get("seq").and_then(|k| k.as_u64());
+                                        let _ = state.terminals.ack_output(&tid, chars, seq);
+                                    }
+                                    "resize" => {
+                                        let cols = v.get("cols").and_then(|k| k.as_i64()).unwrap_or(120) as i16;
+                                        let rows = v.get("rows").and_then(|k| k.as_i64()).unwrap_or(32) as i16;
+                                        let _ = state.terminals.resize_terminal(&tid, cols, rows);
+                                    }
+                                    "ping" => {
+                                        let _ = sender.send(Message::Text(json!({ "type": "pong" }).to_string().into())).await;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = sender.close().await;
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

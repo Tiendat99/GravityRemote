@@ -31,6 +31,7 @@ mod projects;
 mod providers;
 mod push;
 pub mod security;
+mod stage11;
 mod tasks;
 mod timeline;
 mod transcribe;
@@ -60,7 +61,13 @@ use security::{
     api_security_pause_remote, api_security_revoke_all, api_security_status, is_request_remote,
     security_middleware, PeerTransportContext,
 };
-use tasks::{api_project_tasks, api_run_project_task, ws_project_task_stream};
+use tasks::{
+    api_close_terminal, api_open_project_terminal, api_project_tasks, api_project_terminals,
+    api_run_project_task, api_smart_run_contract, api_smart_run_output, api_smart_run_restart,
+    api_smart_run_runs, api_smart_run_stdin, api_smart_run_stop, api_smart_run_start,
+    api_terminal_buffer, api_terminal_input, ws_project_task_stream, ws_smart_run_stream,
+    ws_terminal_stream,
+};
 use ws::{ws_events, ws_session};
 
 const WEB_INDEX_HTML: &str = include_str!("../../../../assets/web_ui/index.html");
@@ -92,6 +99,13 @@ pub struct AppState {
     pub providers: Arc<ProviderRegistry>,
     pub push: Arc<crate::push_service::PushService>,
     pub timeline: Arc<crate::timeline::TimelineStore>,
+    pub smart_run: Arc<crate::smart_run::SmartRunManager>,
+    pub terminals: Arc<crate::terminal::TerminalManager>,
+    pub scheduler: Arc<crate::scheduler::SchedulerEngine>,
+    pub orchestration: Arc<crate::orchestration::OrchestrationBus>,
+    pub search: Arc<crate::search::SearchEngine>,
+    pub provider_proxy: Arc<crate::provider_proxy::ProviderProxyService>,
+    pub search_cancels: Arc<Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     pub host_update: Arc<Mutex<HostUpdateRuntimeState>>,
     config_mtime: Arc<Mutex<Option<SystemTime>>>,
     health_cache: Arc<RwLock<HealthSnapshotCache>>,
@@ -161,6 +175,19 @@ impl AppState {
                 std::env::temp_dir().join(format!("gr_test_timelines_{}", std::process::id())),
             )
         });
+        let pc_tx = sessions.pc_events_sender();
+        let smart_run = Arc::new(crate::smart_run::SmartRunManager::new(pc_tx.clone()));
+        let terminals = Arc::new(crate::terminal::TerminalManager::new(pc_tx.clone()));
+        let scheduler = Arc::new(crate::scheduler::SchedulerEngine::new(
+            Arc::clone(&sessions),
+            pc_tx.clone(),
+            persist_state,
+        ));
+        let orchestration = Arc::new(crate::orchestration::OrchestrationBus::new(pc_tx));
+        let search = Arc::new(crate::search::SearchEngine::new(persist_state));
+        let provider_proxy = Arc::new(crate::provider_proxy::ProviderProxyService::new(
+            persist_state,
+        ));
         let state = Self {
             config: cfg,
             persist_state,
@@ -172,6 +199,13 @@ impl AppState {
             providers,
             push,
             timeline,
+            smart_run,
+            terminals,
+            scheduler,
+            orchestration,
+            search,
+            provider_proxy,
+            search_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
             host_update: Arc::new(Mutex::new(HostUpdateRuntimeState::default())),
             config_mtime: Arc::new(Mutex::new(initial_mtime)),
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
@@ -187,6 +221,9 @@ impl AppState {
             state.sessions.start_background_reaper();
             state.trigger_background_health_refresh();
             Arc::clone(&state.push).start_event_listener(Arc::clone(&state.sessions));
+            if state.persist_state {
+                Arc::clone(&state.scheduler).start_background_loop();
+            }
         }
         state
     }
@@ -319,6 +356,52 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/{id}/tasks", get(api_project_tasks))
         .route("/api/projects/{id}/tasks/run", post(api_run_project_task))
         .route("/ws/projects/{id}/tasks/stream", get(ws_project_task_stream))
+        .route("/api/projects/{id}/smart-run/contract", get(api_smart_run_contract))
+        .route("/api/projects/{id}/smart-run/start", post(api_smart_run_start))
+        .route("/api/projects/{id}/smart-run/runs", get(api_smart_run_runs))
+        .route("/api/smart-run/runs/{run_id}/stdin", post(api_smart_run_stdin))
+        .route("/api/smart-run/runs/{run_id}/stop", post(api_smart_run_stop))
+        .route("/api/smart-run/runs/{run_id}/restart", post(api_smart_run_restart))
+        .route("/api/smart-run/runs/{run_id}/output", get(api_smart_run_output))
+        .route("/ws/smart-run/runs/{run_id}", get(ws_smart_run_stream))
+        .route(
+            "/api/projects/{id}/terminals",
+            get(api_project_terminals).post(api_open_project_terminal),
+        )
+        .route("/api/terminals/{tid}/buffer", get(api_terminal_buffer))
+        .route("/api/terminals/{tid}/input", post(api_terminal_input))
+        .route("/api/terminals/{tid}", delete(api_close_terminal))
+        .route("/ws/terminals/{tid}", get(ws_terminal_stream))
+        .route(
+            "/api/schedules",
+            get(stage11::api_list_schedules).post(stage11::api_create_schedule),
+        )
+        .route(
+            "/api/schedules/{id}",
+            patch(stage11::api_patch_schedule).delete(stage11::api_delete_schedule),
+        )
+        .route("/api/schedules/{id}/run-now", post(stage11::api_run_schedule_now))
+        .route(
+            "/api/schedules/holds/{provider}",
+            delete(stage11::api_clear_engine_hold),
+        )
+        .route(
+            "/api/sessions/{id}/message-peer",
+            post(stage11::api_session_message_peer),
+        )
+        .route(
+            "/api/sessions/{id}/children",
+            post(stage11::api_session_start_child),
+        )
+        .route(
+            "/api/sessions/{id}/orchestration",
+            get(stage11::api_session_orchestration),
+        )
+        .route("/api/search", get(stage11::api_search_conversations))
+        .route(
+            "/api/provider-proxy",
+            get(stage11::api_get_provider_proxy).post(stage11::api_configure_provider_proxy),
+        )
         .route("/api/media", get(api_serve_local_media))
         .route("/api/models", get(api_models))
         .route("/api/usage", get(api_usage))
@@ -359,16 +442,25 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn run_server(state: AppState, bind_addr: SocketAddr) -> Result<(), String> {
-    let _app_mcp_guard = match crate::app_mcp::AppMcpServer::start(Arc::clone(&state.sessions)).await {
-        Ok(srv) => {
-            eprintln!("[gravity-agent] In-App Streamable-HTTP MCP listening on {}", srv.mcp_url());
-            Some(srv)
-        }
-        Err(e) => {
-            eprintln!("[gravity-agent] WARN: Failed to start In-App MCP server: {}", e);
-            None
-        }
+    let mcp_deps = crate::app_mcp::McpRuntimeDeps {
+        smart_run: Some(Arc::clone(&state.smart_run)),
+        terminals: Some(Arc::clone(&state.terminals)),
+        scheduler: Some(Arc::clone(&state.scheduler)),
+        orchestration: Some(Arc::clone(&state.orchestration)),
     };
+    let _app_mcp_guard =
+        match crate::app_mcp::AppMcpServer::start_with_deps(Arc::clone(&state.sessions), mcp_deps)
+            .await
+        {
+            Ok(srv) => {
+                eprintln!("[gravity-agent] In-App Streamable-HTTP MCP listening on {}", srv.mcp_url());
+                Some(srv)
+            }
+            Err(e) => {
+                eprintln!("[gravity-agent] WARN: Failed to start In-App MCP server: {}", e);
+                None
+            }
+        };
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed binding {}: {}", bind_addr, e))?;
@@ -1115,6 +1207,7 @@ async fn api_create_session(
                 use_worktree: body.use_worktree,
                 carry_changes: body.carry_changes,
                 worktree_from_session_id: body.worktree_from_session_id,
+                ..Default::default()
             },
         )
         .await

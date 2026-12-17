@@ -57,6 +57,16 @@ data class TaskTerminalState(
     val cancelled: Boolean = false,
     val durationMs: Long = 0L,
     val error: String? = null,
+    val runId: String? = null,
+    val serviceUrl: String? = null,
+    val stdinPromptLine: String? = null,
+    val stdinQuickReplies: List<com.gravity.remote.data.model.QuickReplyOptionDto> = emptyList(),
+    val diagnosis: com.gravity.remote.data.model.FailureDiagnosisDto? = null,
+    val terminalId: String? = null,
+    val osc133Phase: String? = null,
+    val osc133PromptState: String? = null,
+    val backpressurePaused: Boolean = false,
+    val unackedBytes: Long = 0L,
 )
 
 internal data class PcSyncVersions(

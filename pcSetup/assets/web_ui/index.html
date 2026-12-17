@@ -46,6 +46,7 @@
         <div id="provider-pills" class="provider-pills"></div>
         <button id="btn-new-chat" class="btn btn-primary full">+ Cuộc trò chuyện mới</button>
         <input id="history-search" class="drawer-search" type="search" placeholder="Tìm cuộc trò chuyện..." />
+        <div id="search-hits-box" class="search-hits-box hidden"></div>
         <div id="drawer-view-tabs" class="drawer-tabs">
           <button type="button" class="drawer-tab active" data-mode="by_project" id="tab-mode-project">Theo dự án</button>
           <button type="button" class="drawer-tab" data-mode="running" id="tab-mode-running">Đang chạy</button>
@@ -81,7 +82,11 @@
           <div class="drawer-actions">
             <button id="btn-open-diff" type="button" class="btn btn-secondary" style="flex:1;">Diff/Git</button>
             <button id="btn-open-usage" type="button" class="btn btn-secondary" style="flex:1;">Quota</button>
-            <button id="btn-open-terminal" type="button" class="btn btn-secondary" style="flex:1;">Task</button>
+            <button id="btn-open-terminal" type="button" class="btn btn-secondary" style="flex:1;">Smart Run</button>
+          </div>
+          <div class="drawer-actions">
+            <button id="btn-open-schedules" type="button" class="btn btn-secondary" style="flex:1;">⏰ Lịch</button>
+            <button id="btn-open-proxy" type="button" class="btn btn-secondary" style="flex:1;">⇄ Proxy</button>
           </div>
           <div class="drawer-actions">
             <button id="btn-web-push" type="button" class="btn btn-secondary" style="flex:1;">🔔 Push</button>
@@ -199,6 +204,21 @@
             <button id="btn-run-task" type="button" class="btn btn-primary">Run</button>
             <button id="btn-stop-task" type="button" class="btn btn-deny hidden" style="flex:0;">Stop</button>
           </div>
+          <div id="smart-run-list" class="smart-run-list"></div>
+          <div id="smart-run-banner" class="smart-run-banner hidden"></div>
+          <div id="smart-run-stdin-bar" class="smart-run-stdin hidden"></div>
+          <div id="smart-run-diag" class="smart-run-diag hidden"></div>
+          <div id="ps-term-panel" class="ps-term-panel">
+            <div class="row-gap-xs" style="align-items:center;justify-content:space-between;">
+              <span id="ps-term-status" class="mono muted" style="font-size:11.5px;">PowerShell OSC 133</span>
+              <button id="btn-open-ps-term" type="button" class="btn btn-secondary">+ Open PS</button>
+            </div>
+            <div id="ps-term-tabs" class="row-gap-xs" style="flex-wrap:wrap;margin-top:4px;"></div>
+            <div class="row-gap-xs" style="margin-top:4px;">
+              <input id="ps-term-input" type="text" class="drawer-search" placeholder="PowerShell command..." style="flex:1;padding:6px 10px;font-size:12.5px;" />
+              <button id="btn-send-ps-cmd" type="button" class="btn btn-secondary">Gửi</button>
+            </div>
+          </div>
         </div>
         <pre id="term-output" class="term-output"></pre>
       </main>
@@ -282,6 +302,57 @@
         <button id="btn-timeline-close" type="button" class="btn btn-secondary">✕</button>
       </div>
       <div id="timeline-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+
+    <div id="schedules-modal" class="modal hidden">
+      <div class="modal-bar">
+        <span class="mono" style="font-size:13px;font-weight:600;">Scheduled Tasks &amp; /loop</span>
+        <button id="btn-schedules-close" type="button" class="btn btn-secondary">✕</button>
+      </div>
+      <div id="schedules-holds-banner" class="decision-card hidden" style="margin:10px 12px 0;"></div>
+      <div class="git-bar" style="padding:10px 12px;">
+        <div class="row-gap-xs">
+          <input id="sched-name" type="text" class="drawer-search" placeholder="Tên lịch..." style="flex:1;padding:6px 8px;font-size:12.5px;" />
+          <select id="sched-kind" style="width:105px;">
+            <option value="every">Every (m)</option>
+            <option value="cron">Cron (5)</option>
+          </select>
+          <input id="sched-expr" type="text" class="drawer-search" placeholder="15 hoặc */15 * * * *" style="width:120px;padding:6px 8px;font-size:12.5px;" />
+        </div>
+        <div class="row-gap-xs" style="margin-top:6px;">
+          <input id="sched-prompt" type="text" class="drawer-search" placeholder="Prompt thực thi..." style="flex:1;padding:6px 8px;font-size:12.5px;" />
+          <label style="font-size:11.5px;display:flex;align-items:center;gap:4px;"><input id="sched-wt" type="checkbox" /> Worktree</label>
+          <button id="btn-sched-create" type="button" class="btn btn-primary">Tạo</button>
+        </div>
+      </div>
+      <div id="schedules-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+
+    <div id="proxy-modal" class="modal hidden">
+      <div class="modal-bar">
+        <span class="mono" style="font-size:13px;font-weight:600;">Local Provider Proxy (DPAPI)</span>
+        <button id="btn-proxy-close" type="button" class="btn btn-secondary">✕</button>
+      </div>
+      <div class="pair-card" style="margin:16px auto;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+          <input id="chk-proxy-enabled" type="checkbox" />
+          <span>Bật Local Anthropic &lt;-&gt; OpenAI Loopback Proxy</span>
+        </label>
+        <label class="field">
+          <span>Upstream URL (HTTPS hoặc 127.0.0.1)</span>
+          <input id="proxy-upstream-url" type="url" placeholder="http://127.0.0.1:11434/v1" />
+        </label>
+        <label class="field">
+          <span>Model Override (tùy chọn)</span>
+          <input id="proxy-model-override" type="text" placeholder="qwen2.5-coder" />
+        </label>
+        <label class="field">
+          <span>API Key (mã hóa Windows DPAPI, để trống để giữ nguyên)</span>
+          <input id="proxy-api-key" type="password" placeholder="sk-..." autocomplete="off" />
+        </label>
+        <div id="proxy-status-msg" class="muted" style="font-size:12px;"></div>
+        <button id="btn-proxy-save" type="button" class="btn btn-primary full">Lưu cấu hình Proxy</button>
+      </div>
     </div>
   </div>
   <script src="/app.js"></script>

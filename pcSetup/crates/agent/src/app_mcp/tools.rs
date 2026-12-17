@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const MAIN_SESSION_ONLY_TOOLS: &[&str] = &["wrap_up", "update_plan"];
+pub const MAIN_SESSION_ONLY_TOOLS: &[&str] =
+    &["wrap_up", "update_plan", "save_schedule", "delete_schedule"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MermaidLintError {
@@ -241,6 +242,144 @@ pub fn mcp_tools_list() -> Vec<Value> {
                     "source": { "type": "string" }
                 },
                 "required": ["source"]
+            }
+        }),
+        json!({
+            "name": "read_run_output",
+            "description": "Read ANSI-stripped Smart Run build/test/service output (<= 64 KB).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "step_id": { "type": "string" },
+                    "max_bytes": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_terminals",
+            "description": "List open PowerShell OSC 133 terminals for the project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "open_terminal",
+            "description": "Open a new hidden Windows PowerShell OSC 133 terminal (max 6 per project).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "title": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "read_terminal",
+            "description": "Read terminal output since seq with optional wait_for pattern/prompt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal_id": { "type": "string" },
+                    "since": { "type": "integer" },
+                    "wait_for": { "type": "string" },
+                    "timeout_ms": { "type": "integer" }
+                },
+                "required": ["terminal_id"]
+            }
+        }),
+        json!({
+            "name": "run_in_terminal",
+            "description": "Run a shell command in an open terminal (enforces typing-guard and plan mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal_id": { "type": "string" },
+                    "command": { "type": "string" }
+                },
+                "required": ["terminal_id", "command"]
+            }
+        }),
+        json!({
+            "name": "send_keys",
+            "description": "Send raw keys to an open terminal (enforces typing-guard and plan mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal_id": { "type": "string" },
+                    "keys": { "type": "string" }
+                },
+                "required": ["terminal_id", "keys"]
+            }
+        }),
+        json!({
+            "name": "save_schedule",
+            "description": "Propose a scheduled task (requires user confirmation; forbids auto/bypass mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "trigger_kind": { "type": "string" },
+                    "expression": { "type": "string" },
+                    "minutes": { "type": "integer" },
+                    "mode": { "type": "string" }
+                },
+                "required": ["name", "prompt", "trigger_kind"]
+            }
+        }),
+        json!({
+            "name": "delete_schedule",
+            "description": "Propose deleting a scheduled task (requires user confirmation).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }
+        }),
+        json!({
+            "name": "send_message_to_session",
+            "description": "Send a message to another session in the same/linked project (PeerLoopGuard enforced).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to_session_id": { "type": "string" },
+                    "message": { "type": "string" }
+                },
+                "required": ["to_session_id", "message"]
+            }
+        }),
+        json!({
+            "name": "start_session",
+            "description": "Start a child session (enforces hard nesting depth <= 1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string" },
+                    "model": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "parallel_count": { "type": "integer" }
+                },
+                "required": ["prompt"]
+            }
+        }),
+        json!({
+            "name": "run_cross_engine_agent",
+            "description": "Delegate a sub-task to another CLI engine (enforces anti-hallucination ask-gate and depth <= 1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target_provider": { "type": "string" },
+                    "user_request": { "type": "string" },
+                    "task_prompt": { "type": "string" }
+                },
+                "required": ["target_provider", "user_request", "task_prompt"]
             }
         }),
     ]

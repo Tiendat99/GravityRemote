@@ -38,6 +38,7 @@ import com.gravity.remote.data.model.PushTestResponse
 import com.gravity.remote.data.model.RunTaskResponse
 import com.gravity.remote.data.model.SessionSummaryDto
 import com.gravity.remote.data.model.SteerRequest
+import com.gravity.remote.data.model.*
 import com.gravity.remote.data.model.ThemePreference
 import com.gravity.remote.data.model.TransportPathMode
 import com.gravity.remote.data.model.UsageResponse
@@ -216,6 +217,32 @@ class MultiPcCoordinator(
         fallbackRestRunner = { pcId, projectId, taskId -> runProjectTask(pcId, projectId, taskId) },
     )
     val taskTerminalState: StateFlow<TaskTerminalState?> = taskTerminalController.state
+
+    private val _smartRunContract = MutableStateFlow<SmartRunContractResponse?>(null)
+    val smartRunContract: StateFlow<SmartRunContractResponse?> = _smartRunContract.asStateFlow()
+
+    private val _smartRunRuns = MutableStateFlow<List<SmartRunStatusDto>>(emptyList())
+    val smartRunRuns: StateFlow<List<SmartRunStatusDto>> = _smartRunRuns.asStateFlow()
+
+    private val _projectTerminals = MutableStateFlow<List<TerminalSummaryDto>>(emptyList())
+    val projectTerminals: StateFlow<List<TerminalSummaryDto>> = _projectTerminals.asStateFlow()
+
+    private val _schedules = MutableStateFlow<List<ScheduledTaskDto>>(emptyList())
+    val schedules: StateFlow<List<ScheduledTaskDto>> = _schedules.asStateFlow()
+
+    private val _engineHolds = MutableStateFlow<List<EngineHoldDto>>(emptyList())
+    val engineHolds: StateFlow<List<EngineHoldDto>> = _engineHolds.asStateFlow()
+
+    private val _searchHits = MutableStateFlow<List<SearchHitDto>>(emptyList())
+    val searchHits: StateFlow<List<SearchHitDto>> = _searchHits.asStateFlow()
+
+    private val _searchDurationMs = MutableStateFlow(0L)
+    val searchDurationMs: StateFlow<Long> = _searchDurationMs.asStateFlow()
+
+    private val _providerProxyStatus = MutableStateFlow<ProviderProxyStatusDto?>(null)
+    val providerProxyStatus: StateFlow<ProviderProxyStatusDto?> = _providerProxyStatus.asStateFlow()
+
+    private var searchJob: Job? = null
 
     private val wsClients = ConcurrentHashMap<SessionKey, WsSessionClient>()
     private val wsJobs = ConcurrentHashMap<SessionKey, Job>()
@@ -4238,6 +4265,7 @@ class MultiPcCoordinator(
     }
 
     fun shutdown() {
+        searchJob?.cancel()
         scanJob?.cancel()
         nsdJob?.cancel()
         networkJob?.cancel()
@@ -4247,6 +4275,259 @@ class MultiPcCoordinator(
         pcEventClients.values.forEach { runCatching { it.close() } }
         pcEventClients.clear()
         scope.cancel()
+    }
+
+    fun refreshSmartRun(pcId: String, projectId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.getSmartRunContract(base, profile.accessToken, projectId) }
+                .onSuccess { _smartRunContract.value = it }
+            runCatching { apiClient.listSmartRunRuns(base, profile.accessToken, projectId) }
+                .onSuccess { _smartRunRuns.value = it.runs }
+        }
+    }
+
+    fun startSmartRun(pcId: String, projectId: String, stepId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.startSmartRun(base, profile.accessToken, projectId, stepId) }
+                .onSuccess { res ->
+                    taskTerminalController.startSmartRunStream(base, profile.accessToken, res.run)
+                    runCatching { apiClient.listSmartRunRuns(base, profile.accessToken, projectId) }
+                        .onSuccess { _smartRunRuns.value = it.runs }
+                }
+                .onFailure { _toastMessage.value = it.message ?: "Smart Run failed" }
+        }
+    }
+
+    fun stopSmartRun(pcId: String, runId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.stopSmartRun(base, profile.accessToken, runId) }
+                .onSuccess { _toastMessage.value = "Stopped ${it.run.label}" }
+        }
+    }
+
+    fun restartSmartRun(pcId: String, runId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.restartSmartRun(base, profile.accessToken, runId) }
+                .onSuccess { res ->
+                    taskTerminalController.startSmartRunStream(base, profile.accessToken, res.run)
+                }
+        }
+    }
+
+    fun sendSmartRunStdin(pcId: String, runId: String, input: String) {
+        taskTerminalController.sendSmartRunStdin(input)
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.sendSmartRunStdin(base, profile.accessToken, runId, input) }
+        }
+    }
+
+    fun refreshTerminals(pcId: String, projectId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.listTerminals(base, profile.accessToken, projectId) }
+                .onSuccess { _projectTerminals.value = it.terminals }
+        }
+    }
+
+    fun openTerminal(pcId: String, projectId: String, title: String? = null) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.openTerminal(base, profile.accessToken, projectId, title) }
+                .onSuccess { res ->
+                    _projectTerminals.update { it + res.terminal }
+                    taskTerminalController.connectTerminalStream(base, profile.accessToken, res.terminal)
+                }
+                .onFailure { _toastMessage.value = it.message ?: "Failed opening terminal" }
+        }
+    }
+
+    fun connectTerminal(pcId: String, terminal: TerminalSummaryDto) {
+        val profile = _pcStates.value[pcId]?.profile ?: return
+        val base = resolveReachableBaseUrl(profile)
+        taskTerminalController.connectTerminalStream(base, profile.accessToken, terminal)
+    }
+
+    fun sendTerminalCommand(pcId: String, terminalId: String, command: String) {
+        taskTerminalController.sendTerminalCommand(command)
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching {
+                apiClient.sendTerminalInput(base, profile.accessToken, terminalId, TerminalInputRequest(command = command))
+            }
+        }
+    }
+
+    fun closeTerminal(pcId: String, projectId: String, terminalId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.closeTerminal(base, profile.accessToken, terminalId) }
+                .onSuccess { refreshTerminals(pcId, projectId) }
+        }
+    }
+
+    fun fetchTerminalSnippet(pcId: String, terminalId: String, onLoaded: (String) -> Unit) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.getTerminalBuffer(base, profile.accessToken, terminalId, 0L) }
+                .onSuccess { buf ->
+                    val clipped = buf.output.takeLast(1800).trim()
+                    onLoaded(clipped)
+                }
+        }
+    }
+
+    fun refreshSchedules(pcId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.listSchedules(base, profile.accessToken) }
+                .onSuccess {
+                    _schedules.value = it.schedules
+                    _engineHolds.value = it.holds
+                }
+        }
+    }
+
+    fun createSchedule(pcId: String, req: CreateScheduleRequest) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.createSchedule(base, profile.accessToken, req) }
+                .onSuccess { refreshSchedules(pcId) }
+                .onFailure { _toastMessage.value = it.message ?: "Failed creating schedule" }
+        }
+    }
+
+    fun toggleSchedule(pcId: String, id: String, enabled: Boolean) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.patchSchedule(base, profile.accessToken, id, PatchScheduleRequest(enabled = enabled)) }
+                .onSuccess { refreshSchedules(pcId) }
+        }
+    }
+
+    fun runScheduleNow(pcId: String, id: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.runScheduleNow(base, profile.accessToken, id) }
+                .onSuccess {
+                    _toastMessage.value = "Triggered schedule"
+                    refreshSchedules(pcId)
+                }
+                .onFailure { _toastMessage.value = it.message ?: "Failed running schedule" }
+        }
+    }
+
+    fun deleteSchedule(pcId: String, id: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.deleteSchedule(base, profile.accessToken, id) }
+                .onSuccess { refreshSchedules(pcId) }
+        }
+    }
+
+    fun clearEngineHold(pcId: String, provider: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.clearEngineHold(base, profile.accessToken, provider) }
+                .onSuccess { refreshSchedules(pcId) }
+        }
+    }
+
+    fun sendPeerMessage(pcId: String, fromSessionId: String, toSessionId: String, message: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching {
+                apiClient.sendPeerMessage(base, profile.accessToken, fromSessionId, PeerMessageRequest(toSessionId, message))
+            }.onSuccess {
+                _toastMessage.value = "Sent message to $toSessionId"
+            }.onFailure {
+                _toastMessage.value = it.message ?: "Peer message blocked"
+            }
+        }
+    }
+
+    fun searchHistoryAcrossClis(pcId: String?, query: String, providerFilter: String? = null) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (pcId == null || trimmed.length < 2) {
+            _searchHits.value = emptyList()
+            _searchDurationMs.value = 0L
+            return
+        }
+        searchJob = scope.launch {
+            delay(100)
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching {
+                apiClient.searchConversations(base, profile.accessToken, trimmed, providerFilter, 25, "android_$pcId")
+            }.onSuccess { resp ->
+                if (!resp.cancelled) {
+                    _searchHits.value = resp.hits
+                    _searchDurationMs.value = resp.duration_ms
+                }
+            }
+        }
+    }
+
+    fun refreshProviderProxy(pcId: String) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching { apiClient.getProviderProxy(base, profile.accessToken) }
+                .onSuccess { _providerProxyStatus.value = it.proxy }
+        }
+    }
+
+    fun configureProviderProxy(
+        pcId: String,
+        enabled: Boolean,
+        upstreamUrl: String,
+        modelOverride: String?,
+        apiKey: String?,
+    ) {
+        scope.launch {
+            val profile = _pcStates.value[pcId]?.profile ?: return@launch
+            val base = resolveReachableBaseUrl(profile)
+            runCatching {
+                apiClient.configureProviderProxy(
+                    base,
+                    profile.accessToken,
+                    ConfigureProviderProxyRequest(
+                        enabled = enabled,
+                        upstream_url = upstreamUrl,
+                        model_override = modelOverride?.ifBlank { null },
+                        api_key = apiKey?.ifBlank { null },
+                        allow_insecure_http_remote = false,
+                    ),
+                )
+            }.onSuccess {
+                _providerProxyStatus.value = it.proxy
+                _toastMessage.value = if (it.proxy.enabled) "Proxy enabled" else "Proxy disabled"
+            }.onFailure {
+                _toastMessage.value = it.message ?: "Proxy config rejected"
+            }
+        }
     }
 
     private fun resolveReachableBaseUrl(profile: PcProfile): String =

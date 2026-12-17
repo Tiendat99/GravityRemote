@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod agy;
 pub mod config;
+pub mod conpty;
 pub mod diagnostics;
 pub mod dpapi;
 pub mod error_scrub;

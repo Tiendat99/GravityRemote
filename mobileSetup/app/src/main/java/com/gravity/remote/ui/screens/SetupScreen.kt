@@ -22,7 +22,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -764,6 +766,78 @@ fun SetupScreen(
                         }
                     } else {
                         Text(strings.noPcSelected, fontSize = 12.sp, color = palette.textMuted)
+                    }
+                }
+            }
+        }
+
+        // Optional Local Provider Translation Proxy (EC-98 · DPAPI + HTTPS-only)
+        activePc?.takeIf { it.isOnline }?.let { onlinePc ->
+            item {
+                val proxyStatus by coordinator.providerProxyStatus.collectAsState()
+                var proxyEnabled by remember(proxyStatus) { mutableStateOf(proxyStatus?.enabled ?: false) }
+                var upstreamUrl by remember(proxyStatus) { mutableStateOf(proxyStatus?.upstream_url ?: "http://127.0.0.1:11434/v1") }
+                var modelOverride by remember(proxyStatus) { mutableStateOf(proxyStatus?.model_override.orEmpty()) }
+                var apiKeyInput by remember { mutableStateOf("") }
+
+                LaunchedEffect(onlinePc.profile.id) {
+                    coordinator.refreshProviderProxy(onlinePc.profile.id)
+                }
+
+                SettingsCard(
+                    title = "Local Provider Proxy (DPAPI)",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (strings.isVietnamese) "Chuyển dịch Anthropic <-> OpenAI/Ollama cục bộ, bảo vệ API key bằng DPAPI." else "Translate Anthropic <-> OpenAI/Ollama locally with DPAPI-encrypted API key.",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                        ToggleRow(
+                            label = if (strings.isVietnamese) "Bật Proxy cho Claude Code" else "Enable Proxy for Claude Code",
+                            checked = proxyEnabled,
+                            onToggle = { proxyEnabled = it },
+                        )
+                        OutlinedTextField(
+                            value = upstreamUrl,
+                            onValueChange = { upstreamUrl = it },
+                            label = { Text("Upstream URL (HTTPS / 127.0.0.1)") },
+                            singleLine = true,
+                            colors = GravityTheme.textFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = modelOverride,
+                            onValueChange = { modelOverride = it },
+                            label = { Text("Model Override") },
+                            singleLine = true,
+                            colors = GravityTheme.textFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text(proxyStatus?.masked_api_key?.let { "API Key ($it)" } ?: "API Key") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = GravityTheme.textFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        GravityPrimaryButton(
+                            onClick = {
+                                coordinator.configureProviderProxy(
+                                    pcId = onlinePc.profile.id,
+                                    enabled = proxyEnabled,
+                                    upstreamUrl = upstreamUrl.trim(),
+                                    modelOverride = modelOverride.trim().ifBlank { null },
+                                    apiKey = apiKeyInput.trim().ifBlank { null },
+                                )
+                                apiKeyInput = ""
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (strings.isVietnamese) "Lưu cấu hình Proxy" else "Save Proxy Config", maxLines = 1)
+                        }
                     }
                 }
             }

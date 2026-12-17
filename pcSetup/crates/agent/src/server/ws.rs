@@ -170,10 +170,32 @@ async fn handle_ws_socket(
                                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                                     .unwrap_or_default();
                                 if !text.is_empty() || !images.is_empty() {
-                                    let _ = state_in
-                                        .sessions
-                                        .send_prompt_rich(&sid_in, text, images, client_msg_id)
-                                        .await;
+                                    state_in.orchestration.notify_user_turn(&sid_in);
+                                    if let Some((mins, loop_prompt)) =
+                                        crate::scheduler::parse_loop_slash_command(&text)
+                                    {
+                                        let proj_id = state_in
+                                            .sessions
+                                            .session_summary(&sid_in)
+                                            .map(|s| s.project_id)
+                                            .unwrap_or_default();
+                                        let _ = state_in.scheduler.create_session_loop(
+                                            &proj_id,
+                                            &sid_in,
+                                            mins,
+                                            &loop_prompt,
+                                            chrono::Utc::now(),
+                                        );
+                                        let _ = state_in
+                                            .sessions
+                                            .send_prompt_rich(&sid_in, loop_prompt, images, client_msg_id)
+                                            .await;
+                                    } else {
+                                        let _ = state_in
+                                            .sessions
+                                            .send_prompt_rich(&sid_in, text, images, client_msg_id)
+                                            .await;
+                                    }
                                 }
                             }
                             "approval_response" => {

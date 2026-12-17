@@ -288,6 +288,18 @@ impl ClaudeProcess {
         resume_session_id: Option<&str>,
         mcp_config_path: Option<&Path>,
     ) -> Result<(Self, mpsc::Receiver<ClaudeIncoming>), String> {
+        Self::spawn_with_mcp_and_env(claude_exe, cwd, model, mode, resume_session_id, mcp_config_path, &[])
+    }
+
+    pub fn spawn_with_mcp_and_env(
+        claude_exe: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        mode: &str,
+        resume_session_id: Option<&str>,
+        mcp_config_path: Option<&Path>,
+        extra_env: &[(String, String)],
+    ) -> Result<(Self, mpsc::Receiver<ClaudeIncoming>), String> {
         let perm_mode = map_mode_to_claude_permission_mode(mode);
         let mut args: Vec<String> = vec![
             "-p".to_string(),
@@ -334,6 +346,9 @@ impl ClaudeProcess {
             cmd.env(k, v);
         }
         for (k, v) in CLAUDE_BOOT_KILL_SWITCH_ENVS {
+            cmd.env(k, v);
+        }
+        for (k, v) in extra_env {
             cmd.env(k, v);
         }
 

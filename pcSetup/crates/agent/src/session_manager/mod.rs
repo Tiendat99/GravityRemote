@@ -91,6 +91,14 @@ pub struct SessionSummary {
     pub worktree_created_at: Option<String>,
     #[serde(default)]
     pub burn_forecast: Option<BurnForecast>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub nesting_depth: u8,
+    #[serde(default)]
+    pub unattended: bool,
+    #[serde(default)]
+    pub unattended_latch_tripped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +180,12 @@ struct PersistedSessionMeta {
     worktree_owner_session_id: Option<String>,
     #[serde(default)]
     worktree_created_at: Option<String>,
+    #[serde(default)]
+    parent_session_id: Option<String>,
+    #[serde(default)]
+    nesting_depth: u8,
+    #[serde(default)]
+    unattended: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,6 +197,10 @@ pub struct CreateSessionOptions {
     pub use_worktree: bool,
     pub carry_changes: bool,
     pub worktree_from_session_id: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub nesting_depth: u8,
+    pub unattended: bool,
+    pub approval_timeout_override_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +343,12 @@ struct SessionInner {
     reopened: AtomicBool,
     model_changed: AtomicBool,
     turn_state: Mutex<SessionTurnState>,
+    parent_session_id: Option<String>,
+    nesting_depth: u8,
+    unattended: AtomicBool,
+    unattended_latch_tripped: AtomicBool,
+    approval_timeout_override_secs: Option<u64>,
+    recent_user_messages: Mutex<VecDeque<String>>,
 }
 
 impl SessionInner {
@@ -652,7 +676,58 @@ impl SessionInner {
             worktree_owner_session_id,
             worktree_created_at,
             burn_forecast,
+            parent_session_id: self.parent_session_id.clone(),
+            nesting_depth: self.nesting_depth,
+            unattended: self.unattended.load(Ordering::Relaxed),
+            unattended_latch_tripped: self.unattended_latch_tripped.load(Ordering::Acquire),
         }
+    }
+
+    pub(crate) fn effective_approval_timeout_secs(&self, cfg_default_secs: u64) -> u64 {
+        if self.unattended.load(Ordering::Relaxed)
+            && self.unattended_latch_tripped.load(Ordering::Acquire)
+        {
+            return 0;
+        }
+        if let Some(ovr) = self.approval_timeout_override_secs {
+            return ovr;
+        }
+        if self.unattended.load(Ordering::Relaxed) {
+            return 45 * 60;
+        }
+        cfg_default_secs
+    }
+
+    pub(crate) fn is_unattended_latched(&self) -> bool {
+        self.unattended.load(Ordering::Relaxed)
+            && self.unattended_latch_tripped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn trip_unattended_latch_on_timeout(&self) -> bool {
+        if !self.unattended.load(Ordering::Relaxed) {
+            return false;
+        }
+        let prev = self.unattended_latch_tripped.swap(true, Ordering::AcqRel);
+        if !prev {
+            self.emit(json!({
+                "type": "approval_unattended_latched",
+                "session_id": self.id,
+                "reason": "Unattended 45m gate deadline expired; subsequent gates auto-deny with delay=0",
+            }));
+        }
+        true
+    }
+
+    pub(crate) fn record_human_user_message(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut q = self.recent_user_messages.lock().unwrap();
+        if q.len() >= 10 {
+            q.pop_front();
+        }
+        q.push_back(trimmed.to_string());
     }
 
     fn compute_burn_forecast_now(&self) -> BurnForecast {
@@ -699,6 +774,9 @@ impl SessionInner {
             worktree_repo_root: self.worktree_repo_root.lock().unwrap().clone(),
             worktree_owner_session_id: self.worktree_owner_session_id.lock().unwrap().clone(),
             worktree_created_at: self.worktree_created_at.lock().unwrap().clone(),
+            parent_session_id: self.parent_session_id.clone(),
+            nesting_depth: self.nesting_depth,
+            unattended: self.unattended.load(Ordering::Relaxed),
         };
         let path = dir.join(format!("{}.meta.json", safe_file_stem(&self.id)));
         let tmp = dir.join(format!("{}.meta.json.tmp", safe_file_stem(&self.id)));
@@ -802,6 +880,7 @@ pub struct SessionManager {
     crash_loops: Mutex<CrashLoopBreaker>,
     warm_pool: Mutex<WarmPoolManager>,
     held_cards: Mutex<HeldCardsStore>,
+    claude_proxy_env: Mutex<Vec<(String, String)>>,
 }
 
 impl SessionManager {
@@ -833,11 +912,24 @@ impl SessionManager {
             crash_loops: Mutex::new(CrashLoopBreaker::default()),
             warm_pool: Mutex::new(WarmPoolManager::default()),
             held_cards: Mutex::new(HeldCardsStore::default()),
+            claude_proxy_env: Mutex::new(Vec::new()),
         };
         if persist_sessions {
             mgr.load_persisted_sessions();
         }
         mgr
+    }
+
+    pub fn config_snapshot(&self) -> BridgeConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    pub fn pc_events_sender(&self) -> broadcast::Sender<Value> {
+        self.pc_events_tx.clone()
+    }
+
+    pub fn set_claude_proxy_env(&self, envs: Vec<(String, String)>) {
+        *self.claude_proxy_env.lock().unwrap() = envs;
     }
 
     pub fn sync_clock_snapshot(&self) -> SyncClockSnapshot {
@@ -1026,6 +1118,7 @@ impl SessionManager {
                     use_worktree: false,
                     carry_changes: false,
                     worktree_from_session_id: wt_from,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -1394,6 +1487,12 @@ impl SessionManager {
                 reopened: AtomicBool::new(true),
                 model_changed: AtomicBool::new(false),
                 turn_state: Mutex::new(SessionTurnState::default()),
+                parent_session_id: meta.parent_session_id,
+                nesting_depth: meta.nesting_depth,
+                unattended: AtomicBool::new(meta.unattended),
+                unattended_latch_tripped: AtomicBool::new(false),
+                approval_timeout_override_secs: None,
+                recent_user_messages: Mutex::new(VecDeque::new()),
             });
             self.sessions.lock().unwrap().insert(meta.id, inner);
         }
@@ -1553,6 +1652,7 @@ impl SessionManager {
                 use_worktree: false,
                 carry_changes: false,
                 worktree_from_session_id: None,
+                ..Default::default()
             },
             None,
         )
@@ -1659,6 +1759,7 @@ impl SessionManager {
             use_worktree: true,
             carry_changes: true,
             worktree_from_session_id: None,
+            ..Default::default()
         };
         self.create_session_with_options(proj, opts).await
     }
@@ -1757,6 +1858,10 @@ impl SessionManager {
             model,
             mode,
             reasoning_effort,
+            parent_session_id,
+            nesting_depth,
+            unattended,
+            approval_timeout_override_secs,
             ..
         } = opts;
         let cfg_snap = self.config.read().unwrap().clone();
@@ -1873,6 +1978,12 @@ impl SessionManager {
             reopened: AtomicBool::new(false),
             model_changed: AtomicBool::new(false),
             turn_state: Mutex::new(SessionTurnState::default()),
+            parent_session_id,
+            nesting_depth,
+            unattended: AtomicBool::new(unattended),
+            unattended_latch_tripped: AtomicBool::new(false),
+            approval_timeout_override_secs,
+            recent_user_messages: Mutex::new(VecDeque::new()),
         });
         inner.persist_meta();
         self.enforce_live_session_cap(&session_id);
@@ -1940,6 +2051,7 @@ impl SessionManager {
                         .clone()
                         .unwrap_or_else(|| "claude".to_string())
                 });
+                let claude_env = self.claude_proxy_env.lock().unwrap().clone();
                 tokio::spawn(async move {
                     run_claude_session_loop(
                         inner,
@@ -1947,6 +2059,7 @@ impl SessionManager {
                         cwd,
                         approval_timeout,
                         resume_id,
+                        claude_env,
                         cmd_rx,
                     )
                     .await;
@@ -2343,6 +2456,12 @@ impl SessionManager {
             reopened: AtomicBool::new(true),
             model_changed: AtomicBool::new(false),
             turn_state: Mutex::new(SessionTurnState::default()),
+            parent_session_id: None,
+            nesting_depth: 0,
+            unattended: AtomicBool::new(false),
+            unattended_latch_tripped: AtomicBool::new(false),
+            approval_timeout_override_secs: None,
+            recent_user_messages: Mutex::new(VecDeque::new()),
         });
         inner.persist_meta();
 
@@ -2425,6 +2544,12 @@ impl SessionManager {
             reopened: AtomicBool::new(false),
             model_changed: AtomicBool::new(false),
             turn_state: Mutex::new(SessionTurnState::default()),
+            parent_session_id: None,
+            nesting_depth: 0,
+            unattended: AtomicBool::new(false),
+            unattended_latch_tripped: AtomicBool::new(false),
+            approval_timeout_override_secs: Some(approval_timeout_secs),
+            recent_user_messages: Mutex::new(VecDeque::new()),
         });
 
         let inner_clone = Arc::clone(&inner);
@@ -2476,14 +2601,22 @@ impl SessionManager {
                                 assessment: assess,
                                 tx,
                             });
-                            let decision = match tokio::time::timeout(
-                                Duration::from_secs(approval_timeout_secs),
-                                rx,
-                            )
-                            .await
-                            {
-                                Ok(Ok(d)) => d,
-                                _ => "deny".to_string(),
+                            let decision = if inner_clone.is_unattended_latched() {
+                                "deny".to_string()
+                            } else {
+                                let eff_secs = inner_clone.effective_approval_timeout_secs(approval_timeout_secs);
+                                match tokio::time::timeout(
+                                    Duration::from_secs(eff_secs),
+                                    rx,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(d)) => d,
+                                    _ => {
+                                        inner_clone.trip_unattended_latch_on_timeout();
+                                        "deny".to_string()
+                                    }
+                                }
                             };
                             *inner_clone.pending_approval.lock().unwrap() = None;
                             inner_clone.emit(json!({
@@ -2599,6 +2732,7 @@ impl SessionManager {
         let s = self
             .find_session(session_id)
             .ok_or_else(|| "Session not found".to_string())?;
+        s.record_human_user_message(&text);
         if s.turn_state
             .lock()
             .unwrap()
@@ -2784,6 +2918,54 @@ impl SessionManager {
     ) -> Result<(), String> {
         self.resolve_approval_clamped(session_id, request_id, decision)
             .map(|_| ())
+    }
+
+    pub fn set_session_unattended(&self, session_id: &str, unattended: bool) -> bool {
+        let Some(s) = self.find_session(session_id) else {
+            return false;
+        };
+        s.unattended.store(unattended, Ordering::Release);
+        true
+    }
+
+    pub fn is_session_unattended_latched(&self, session_id: &str) -> bool {
+        self.find_session(session_id)
+            .is_some_and(|s| s.is_unattended_latched())
+    }
+
+    pub fn effective_session_approval_timeout_secs(&self, session_id: &str) -> Option<u64> {
+        let cfg_default = self.config.read().unwrap().approval_timeout_seconds;
+        self.find_session(session_id)
+            .map(|s| s.effective_approval_timeout_secs(cfg_default))
+    }
+
+    pub fn record_session_gate_timeout(&self, session_id: &str) -> bool {
+        self.find_session(session_id)
+            .is_some_and(|s| s.trip_unattended_latch_on_timeout())
+    }
+
+    pub fn recent_user_messages(&self, session_id: &str) -> Vec<String> {
+        self.find_session(session_id)
+            .map(|s| s.recent_user_messages.lock().unwrap().iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn session_summary(&self, session_id: &str) -> Option<SessionSummary> {
+        self.find_session(session_id).map(|s| s.to_summary())
+    }
+
+    pub fn deliver_peer_message(&self, to_session_id: &str, from_session_id: &str, message: &str) -> Result<(), String> {
+        let target = self
+            .find_session(to_session_id)
+            .ok_or_else(|| format!("Target session '{}' not found", to_session_id))?;
+        target.emit(json!({
+            "type": "peer_message",
+            "from_session_id": from_session_id,
+            "to_session_id": to_session_id,
+            "message": message,
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+        }));
+        Ok(())
     }
 
     /// Resolves a pending approval while enforcing server-side Danger Clamp (14 `DangerKind`s +
@@ -3696,6 +3878,12 @@ mod tests {
                 reopened: AtomicBool::new(false),
                 model_changed: AtomicBool::new(false),
                 turn_state: Mutex::new(SessionTurnState::default()),
+                parent_session_id: None,
+                nesting_depth: 0,
+                unattended: AtomicBool::new(false),
+                unattended_latch_tripped: AtomicBool::new(false),
+                approval_timeout_override_secs: None,
+                recent_user_messages: Mutex::new(VecDeque::new()),
             })
         };
 

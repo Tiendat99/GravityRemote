@@ -149,10 +149,12 @@ import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AppSettings
 import com.gravity.remote.data.model.BurnForecastDto
 import com.gravity.remote.data.model.ChatItem
+import com.gravity.remote.data.model.ConversationRecord
 import com.gravity.remote.data.model.FileTreeEntryDto
 import com.gravity.remote.data.model.ProjectCapabilitiesResponse
 import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
+import com.gravity.remote.data.model.TerminalSummaryDto
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PcRuntimeState
 import com.gravity.remote.data.remote.WsConnectionState
@@ -211,6 +213,9 @@ internal fun WorkspaceComposer(
     onCancelTurn: () -> Unit,
     onToast: (String) -> Unit,
     onSend: (String, List<PromptImageAttachment>) -> Unit,
+    projectTerminals: List<TerminalSummaryDto> = emptyList(),
+    siblingConversations: List<ConversationRecord> = emptyList(),
+    onFetchTerminalSnippet: ((String, (String) -> Unit) -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -441,6 +446,34 @@ internal fun WorkspaceComposer(
         }
     }
 
+    val dollarToken = remember(promptText) {
+        val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+        val token = promptText.substring(lastSpace + 1)
+        if (token.startsWith("$")) token.drop(1) else null
+    }
+
+    val terminalMatches = remember(dollarToken, projectTerminals) {
+        if (dollarToken == null || projectTerminals.isEmpty()) emptyList()
+        else {
+            val q = dollarToken.lowercase()
+            projectTerminals.filter { q.isEmpty() || it.title.lowercase().contains(q) || it.id.lowercase().contains(q) }.take(6)
+        }
+    }
+
+    val hashToken = remember(promptText) {
+        val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+        val token = promptText.substring(lastSpace + 1)
+        if (token.startsWith("#")) token.drop(1) else null
+    }
+
+    val sessionMatches = remember(hashToken, siblingConversations) {
+        if (hashToken == null || siblingConversations.isEmpty()) emptyList()
+        else {
+            val q = hashToken.lowercase()
+            siblingConversations.filter { q.isEmpty() || it.title.lowercase().contains(q) || it.id.lowercase().contains(q) }.take(6)
+        }
+    }
+
     if (slashMatches.isNotEmpty()) {
         AutocompleteCard {
             slashMatches.forEach { (cmd, desc, tpl) ->
@@ -474,6 +507,52 @@ internal fun WorkspaceComposer(
                 ) {
                     Icon(Icons.Outlined.AttachFile, null, tint = palette.accent, modifier = Modifier.size(15.dp))
                     Text(entry.path, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } else if (terminalMatches.isNotEmpty()) {
+        AutocompleteCard {
+            terminalMatches.forEach { term ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+                            val prefix = if (lastSpace >= 0) promptText.substring(0, lastSpace + 1) else ""
+                            if (onFetchTerminalSnippet != null) {
+                                onFetchTerminalSnippet(term.id) { snippet ->
+                                    promptText = "$prefix\$terminal(${term.id})\n```\n$snippet\n```\n"
+                                }
+                            } else {
+                                promptText = "$prefix\$terminal(${term.id}) "
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("\$terminal", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                    Text("${term.title} (${term.prompt_state})", fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } else if (sessionMatches.isNotEmpty()) {
+        AutocompleteCard {
+            sessionMatches.forEach { conv ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val lastSpace = promptText.lastIndexOfAny(charArrayOf(' ', '\n'))
+                            val prefix = if (lastSpace >= 0) promptText.substring(0, lastSpace + 1) else ""
+                            promptText = "$prefix#session:${conv.activeSessionId ?: conv.id} "
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("#session", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                    Text(conv.title.ifBlank { conv.id }, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

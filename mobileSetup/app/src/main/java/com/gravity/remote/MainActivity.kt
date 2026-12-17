@@ -84,6 +84,7 @@ import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.screens.DiffScreen
 import com.gravity.remote.ui.screens.PcFleetScreen
 import com.gravity.remote.ui.screens.QuotaSessionsScreen
+import com.gravity.remote.ui.screens.SchedulesScreen
 import com.gravity.remote.ui.screens.SetupScreen
 import com.gravity.remote.ui.screens.WorkspaceScreen
 import com.gravity.remote.ui.theme.GravityRemoteTheme
@@ -95,6 +96,7 @@ private enum class SecondaryView {
     PCS,
     DIFF,
     USAGE,
+    SCHEDULES,
     SETTINGS,
 }
 
@@ -276,6 +278,8 @@ private fun GravityMainShell(
     val conversations by coordinator.conversations.collectAsState()
     val settings by coordinator.settings.collectAsState()
     val workspaceState by coordinator.workspaceState.collectAsState()
+    val searchHits by coordinator.searchHits.collectAsState()
+    val searchDurationMs by coordinator.searchDurationMs.collectAsState()
     val busyActions by coordinator.busyActions.collectAsState()
     val pendingNav by coordinator.pendingNavigationEvent.collectAsState()
     val toastMsg by coordinator.toastMessage.collectAsState()
@@ -318,6 +322,7 @@ private fun GravityMainShell(
         SecondaryView.PCS -> strings.viewPcs
         SecondaryView.DIFF -> strings.viewDiff
         SecondaryView.USAGE -> strings.viewUsage
+        SecondaryView.SCHEDULES -> if (strings.isVietnamese) "Lịch & /loop" else "Schedules & /loop"
         SecondaryView.SETTINGS -> strings.viewSettings
     }
 
@@ -459,6 +464,10 @@ private fun GravityMainShell(
                             coordinator = coordinator,
                             onJumpToChat = { currentView = SecondaryView.CHAT },
                             onJumpToPcs = { currentView = SecondaryView.PCS },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        SecondaryView.SCHEDULES -> SchedulesScreen(
+                            coordinator = coordinator,
                             modifier = Modifier.fillMaxSize(),
                         )
                         SecondaryView.SETTINGS -> SetupScreen(
@@ -606,6 +615,13 @@ private fun GravityMainShell(
                         val targetPc = activePcId ?: pcStates.keys.firstOrNull()
                         if (targetPc != null) projectManagerPcId = targetPc
                         else currentView = SecondaryView.PCS
+                    },
+                    fullTextSearchHits = searchHits,
+                    searchDurationMs = searchDurationMs,
+                    onSearchQueryChanged = { q, prov -> coordinator.searchHistoryAcrossClis(activePcId, q, prov) },
+                    onOpenSchedules = {
+                        currentView = SecondaryView.SCHEDULES
+                        drawerOpen = false
                     },
                 )
             }

@@ -1136,3 +1136,295 @@ data class StartReviewResponse(
     val ok: Boolean = true,
     val review: CodeReviewSnapshotDto = CodeReviewSnapshotDto(),
 )
+
+// --- Stage 11 (Sprint 24-25 · v2.4.0 · EC-92..EC-98) ---
+
+@Serializable
+data class SmartRunStepDto(
+    val id: String = "",
+    val label: String = "",
+    val kind: String = "task",
+    val command: String = "",
+    val program: String = "",
+    val args: List<String> = emptyList(),
+    val cwd_rel: String = "",
+    val stop_command: String? = null,
+    val risk_tags: List<String> = emptyList(),
+    val source: String = "",
+)
+
+@Serializable
+data class SmartRunContractResponse(
+    val project_dir: String = "",
+    val package_manager: String? = null,
+    val steps: List<SmartRunStepDto> = emptyList(),
+    val fingerprint_notes: List<String> = emptyList(),
+)
+
+@Serializable
+data class QuickReplyOptionDto(
+    val label: String = "",
+    val input: String = "",
+)
+
+@Serializable
+data class InteractiveStdinPromptDto(
+    val prompt_line: String = "",
+    val quick_replies: List<QuickReplyOptionDto> = emptyList(),
+    val masked: Boolean = false,
+)
+
+@Serializable
+data class FailureDiagnosisDto(
+    val exit_code: Int = 1,
+    val cache_key: String = "",
+    val cached: Boolean = false,
+    val summary: String = "",
+    val likely_cause: String = "",
+    val suggested_fix: String = "",
+    val chat_prompt_draft: String = "",
+)
+
+@Serializable
+data class SmartRunStatusDto(
+    val run_id: String = "",
+    val project_id: String = "",
+    val step_id: String = "",
+    val label: String = "",
+    val kind: String = "task",
+    val command: String = "",
+    val state: String = "starting",
+    val service_url: String? = null,
+    val exit_code: Int? = null,
+    val stdin_prompt: InteractiveStdinPromptDto? = null,
+    val diagnosis: FailureDiagnosisDto? = null,
+    val risk_tags: List<String> = emptyList(),
+    val output_bytes: Long = 0L,
+    val duration_ms: Long = 0L,
+)
+
+@Serializable
+data class SmartRunStartRequest(
+    val step_id: String? = null,
+)
+
+@Serializable
+data class SmartRunStartResponse(
+    val run: SmartRunStatusDto = SmartRunStatusDto(),
+)
+
+@Serializable
+data class SmartRunRunsResponse(
+    val runs: List<SmartRunStatusDto> = emptyList(),
+)
+
+@Serializable
+data class SmartRunStdinRequest(
+    val input: String,
+)
+
+@Serializable
+data class SmartRunOutputResponse(
+    val run_id: String = "",
+    val step_id: String = "",
+    val state: String = "",
+    val exit_code: Int? = null,
+    val service_url: String? = null,
+    val truncated: Boolean = false,
+    val output: String = "",
+    val diagnosis: FailureDiagnosisDto? = null,
+)
+
+@Serializable
+data class TerminalSummaryDto(
+    val id: String = "",
+    val project_id: String = "",
+    val cwd: String = "",
+    val title: String = "",
+    val shell: String = "powershell-osc133",
+    val prompt_state: String = "starting",
+    val last_exit_code: Int? = null,
+    val backpressure_paused: Boolean = false,
+    val unacked_bytes: Long = 0L,
+    val backlog_bytes: Long = 0L,
+    val latest_seq: Long = 0L,
+    val alive: Boolean = true,
+    val pid: Long = 0L,
+)
+
+@Serializable
+data class TerminalsListResponse(
+    val terminals: List<TerminalSummaryDto> = emptyList(),
+)
+
+@Serializable
+data class OpenTerminalRequest(
+    val title: String? = null,
+    val cols: Int = 120,
+    val rows: Int = 32,
+)
+
+@Serializable
+data class OpenTerminalResponse(
+    val terminal: TerminalSummaryDto = TerminalSummaryDto(),
+)
+
+@Serializable
+data class TerminalBufferResponse(
+    val latest_seq: Long = 0L,
+    val output: String = "",
+    val terminal: TerminalSummaryDto = TerminalSummaryDto(),
+)
+
+@Serializable
+data class TerminalInputRequest(
+    val data: String? = null,
+    val command: String? = null,
+    val ack_chars: Int? = null,
+    val ack_seq: Long? = null,
+)
+
+@Serializable
+data class ScheduleTriggerDto(
+    val kind: String = "every",
+    val expression: String? = null,
+    val minutes: Long? = null,
+    val run_at: String? = null,
+    val session_id: String? = null,
+    val interval_minutes: Long? = null,
+    val expires_at: String? = null,
+)
+
+@Serializable
+data class ScheduleRunRecordDto(
+    val run_id: String = "",
+    val ran_at: String = "",
+    val session_id: String? = null,
+    val status: String = "",
+    val summary: String = "",
+    val worktree_cleaned: Boolean = false,
+)
+
+@Serializable
+data class ScheduledTaskDto(
+    val id: String = "",
+    val name: String = "",
+    val project_id: String = "",
+    val prompt: String = "",
+    val trigger: ScheduleTriggerDto = ScheduleTriggerDto(),
+    val provider: String? = null,
+    val model: String? = null,
+    val mode: String = "default",
+    val use_worktree: Boolean = false,
+    val enabled: Boolean = true,
+    val created_by_ai: Boolean = false,
+    val pending_confirmation: Boolean = false,
+    val last_run_at: String? = null,
+    val last_status: String? = null,
+    val last_error: String? = null,
+    val run_history: List<ScheduleRunRecordDto> = emptyList(),
+)
+
+@Serializable
+data class EngineHoldDto(
+    val provider: String = "",
+    val reason: String = "",
+    val resets_at: String? = null,
+    val recorded_at: String = "",
+)
+
+@Serializable
+data class SchedulesListResponse(
+    val schedules: List<ScheduledTaskDto> = emptyList(),
+    val holds: List<EngineHoldDto> = emptyList(),
+)
+
+@Serializable
+data class CreateScheduleRequest(
+    val name: String,
+    val project_id: String,
+    val prompt: String,
+    val trigger_kind: String,
+    val expression: String? = null,
+    val minutes: Long? = null,
+    val run_at: String? = null,
+    val session_id: String? = null,
+    val provider: String? = null,
+    val mode: String = "default",
+    val use_worktree: Boolean = false,
+)
+
+@Serializable
+data class ScheduleMutationResponse(
+    val schedule: ScheduledTaskDto? = null,
+)
+
+@Serializable
+data class PatchScheduleRequest(
+    val enabled: Boolean? = null,
+    val confirm: Boolean? = null,
+)
+
+@Serializable
+data class PeerMessageRequest(
+    val to_session_id: String,
+    val message: String,
+    val confirmed_by_user: Boolean = false,
+)
+
+@Serializable
+data class StartChildSessionRequest(
+    val provider: String? = null,
+    val model: String? = null,
+    val prompt: String = "",
+    val parallel_count: Int = 1,
+)
+
+@Serializable
+data class SearchHitDto(
+    val session_id: String = "",
+    val provider: String = "antigravity",
+    val title: String = "",
+    val project_path: String = "",
+    val updated_at: String = "",
+    val snippet: String = "",
+    val match_count: Int = 0,
+    val path: String = "",
+)
+
+@Serializable
+data class SearchResponse(
+    val query: String = "",
+    val hits: List<SearchHitDto> = emptyList(),
+    val files_scanned: Int = 0,
+    val prefilter_skipped: Int = 0,
+    val delta_reads: Int = 0,
+    val cache_hits: Int = 0,
+    val cancelled: Boolean = false,
+    val duration_ms: Long = 0L,
+)
+
+@Serializable
+data class ProviderProxyStatusDto(
+    val enabled: Boolean = false,
+    val listening_url: String? = null,
+    val upstream_url: String = "http://127.0.0.1:11434/v1",
+    val model_override: String? = null,
+    val allow_insecure_http_remote: Boolean = false,
+    val has_api_key: Boolean = false,
+    val masked_api_key: String? = null,
+)
+
+@Serializable
+data class ProviderProxyResponse(
+    val proxy: ProviderProxyStatusDto = ProviderProxyStatusDto(),
+)
+
+@Serializable
+data class ConfigureProviderProxyRequest(
+    val enabled: Boolean,
+    val upstream_url: String,
+    val model_override: String? = null,
+    val api_key: String? = null,
+    val allow_insecure_http_remote: Boolean = false,
+)

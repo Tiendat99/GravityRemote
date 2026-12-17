@@ -172,6 +172,11 @@
     ws: null,
     eventsWs: null,
     taskWs: null,
+    smartRunWs: null,
+    psTermWs: null,
+    activeSmartRunId: "",
+    activeTerminalId: "",
+    searchAbort: null,
     lastEventId: 0,
     reconnectDelay: 1000,
     running: false,
@@ -861,7 +866,50 @@
       }
     }
   }
-  $("history-search").addEventListener("input", renderConversations);
+  let searchDebounce = null;
+  $("history-search").addEventListener("input", () => {
+    renderConversations();
+    const rawQ = $("history-search").value.trim();
+    const box = $("search-hits-box");
+    if (!box) return;
+    if (rawQ.length < 2) {
+      if (state.searchAbort) { state.searchAbort.abort(); state.searchAbort = null; }
+      clearEl(box);
+      box.classList.add("hidden");
+      return;
+    }
+    if (searchDebounce) clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(async () => {
+      if (state.searchAbort) state.searchAbort.abort();
+      const ctrl = new AbortController();
+      state.searchAbort = ctrl;
+      try {
+        const res = await fetch(`${state.baseUrl}/api/search?q=${encodeURIComponent(rawQ)}&limit=12&cancel_key=pwa`, {
+          headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+          signal: ctrl.signal
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        clearEl(box);
+        const hits = data.hits || [];
+        if (hits.length === 0) {
+          box.classList.add("hidden");
+          return;
+        }
+        for (const h of hits) {
+          const row = el("div", "search-hit-row");
+          const top = el("div", "row-gap-xs");
+          const pmeta = providerMeta(h.provider);
+          top.appendChild(el("span", "prov-chip " + pmeta.cls, pmeta.badge));
+          top.appendChild(el("strong", "", h.title || h.session_id));
+          row.appendChild(top);
+          row.appendChild(el("div", "muted", h.snippet || ""));
+          box.appendChild(row);
+        }
+        box.classList.remove("hidden");
+      } catch {}
+    }, 120);
+  });
 
   // --- DOM-Safe Math & Pure-SVG Mermaid ---
   const MATH_SYMS = {
@@ -2545,15 +2593,324 @@
       const tasks = data.tasks || [];
       if (tasks.length === 0) {
         sel.appendChild(el("option", "", t().noTasks));
-        return;
-      }
-      for (const tk of tasks) {
-        const opt = document.createElement("option");
-        opt.value = tk.id;
-        opt.textContent = `${tk.label} (${tk.command})`;
-        sel.appendChild(opt);
+      } else {
+        for (const tk of tasks) {
+          const opt = document.createElement("option");
+          opt.value = tk.id;
+          opt.textContent = `${tk.label} (${tk.command})`;
+          sel.appendChild(opt);
+        }
       }
     } catch {}
+    loadSmartRunContract(pid).catch(() => {});
+    loadProjectTerminals(pid).catch(() => {});
+  }
+
+  async function loadSmartRunContract(pid) {
+    const listEl = $("smart-run-list");
+    if (!listEl) return;
+    try {
+      const contract = await api(`/api/projects/${encodeURIComponent(pid)}/smart-run/contract`);
+      clearEl(listEl);
+      for (const st of (contract.steps || []).slice(0, 8)) {
+        const card = el("div", "smart-run-card");
+        const top = el("div", "row-gap-xs");
+        top.style.justifyContent = "space-between";
+        const kindBadge = st.kind === "service" ? "SERVICE" : "TASK";
+        top.appendChild(el("strong", "", `[${kindBadge}] ${st.label}`));
+        const runBtn = el("button", "btn btn-primary", "Chạy");
+        runBtn.type = "button";
+        runBtn.onclick = () => startSmartRunStep(pid, st.id);
+        top.appendChild(runBtn);
+        card.appendChild(top);
+        card.appendChild(el("span", "mono muted", st.command));
+        if (st.risk_tags && st.risk_tags.length > 0) {
+          card.appendChild(el("span", "decision-card", `Risk: ${st.risk_tags.join(", ")}`));
+        }
+        listEl.appendChild(card);
+      }
+    } catch {}
+  }
+
+  async function startSmartRunStep(pid, stepId) {
+    const out = $("term-output");
+    clearEl($("smart-run-banner"));
+    $("smart-run-banner").classList.add("hidden");
+    clearEl($("smart-run-stdin-bar"));
+    $("smart-run-stdin-bar").classList.add("hidden");
+    clearEl($("smart-run-diag"));
+    $("smart-run-diag").classList.add("hidden");
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(pid)}/smart-run/start`, {
+        method: "POST",
+        body: JSON.stringify({ step_id: stepId })
+      });
+      const run = res.run;
+      if (!run) return;
+      state.activeSmartRunId = run.run_id;
+      appendAnsiText(out, `\x1b[36m[Smart Run ${run.step_id}] ${run.command}\x1b[0m\n`);
+      if (state.smartRunWs) { try { state.smartRunWs.close(); } catch {} }
+      const ticket = await requestWsTicket();
+      const wsBase = state.baseUrl.replace(/^http/i, "ws");
+      const url = ticket
+        ? `${wsBase}/ws/smart-run/runs/${encodeURIComponent(run.run_id)}?ticket=${encodeURIComponent(ticket)}`
+        : `${wsBase}/ws/smart-run/runs/${encodeURIComponent(run.run_id)}`;
+      const ws = new WebSocket(url);
+      state.smartRunWs = ws;
+      ws.onopen = () => {
+        if (!ticket) ws.send(JSON.stringify({ type: "auth", token: state.token }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "chunk" && msg.data) appendAnsiText(out, msg.data);
+          if (msg.type === "ready" && msg.service_url) {
+            const ban = $("smart-run-banner");
+            clearEl(ban);
+            ban.appendChild(el("span", "", `Service ready: ${msg.service_url}`));
+            const row = el("div", "row-gap-xs");
+            if (isSafeHttpUrl(msg.service_url)) {
+              const link = document.createElement("a");
+              link.href = msg.service_url;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              link.className = "btn btn-secondary";
+              link.textContent = "Mở";
+              row.appendChild(link);
+            }
+            const restBtn = el("button", "btn btn-secondary", "Restart");
+            restBtn.type = "button";
+            restBtn.onclick = () => api(`/api/smart-run/runs/${encodeURIComponent(run.run_id)}/restart`, { method: "POST", body: "{}" });
+            const stopBtn = el("button", "btn btn-deny", "Stop");
+            stopBtn.type = "button";
+            stopBtn.onclick = () => api(`/api/smart-run/runs/${encodeURIComponent(run.run_id)}/stop`, { method: "POST", body: "{}" });
+            row.appendChild(restBtn);
+            row.appendChild(stopBtn);
+            ban.appendChild(row);
+            ban.classList.remove("hidden");
+          }
+          if (msg.type === "stdin_prompt" && msg.prompt) {
+            const sbar = $("smart-run-stdin-bar");
+            clearEl(sbar);
+            sbar.appendChild(el("span", "", msg.prompt.prompt_line || "Stdin:"));
+            for (const opt of msg.prompt.quick_replies || []) {
+              const qb = el("button", "btn btn-primary", opt.label);
+              qb.type = "button";
+              qb.onclick = async () => {
+                await api(`/api/smart-run/runs/${encodeURIComponent(run.run_id)}/stdin`, {
+                  method: "POST",
+                  body: JSON.stringify({ input: opt.input })
+                });
+                sbar.classList.add("hidden");
+              };
+              sbar.appendChild(qb);
+            }
+            sbar.classList.remove("hidden");
+          }
+          if (msg.type === "diagnosis" && msg.diagnosis) {
+            const diagEl = $("smart-run-diag");
+            clearEl(diagEl);
+            diagEl.appendChild(el("strong", "", msg.diagnosis.summary));
+            diagEl.appendChild(el("div", "muted", `${msg.diagnosis.likely_cause} · ${msg.diagnosis.suggested_fix}`));
+            const sendBtn = el("button", "btn btn-secondary", "Đưa lỗi vào Chat");
+            sendBtn.type = "button";
+            sendBtn.onclick = () => {
+              $("prompt-input").value = msg.diagnosis.chat_prompt_draft || msg.diagnosis.summary;
+              showPanel("chat");
+              $("prompt-input").focus();
+            };
+            diagEl.appendChild(sendBtn);
+            diagEl.classList.remove("hidden");
+          }
+        } catch {}
+      };
+    } catch (e) {
+      appendAnsiText(out, `\x1b[31m${e.message}\x1b[0m\n`);
+    }
+  }
+
+  async function loadProjectTerminals(pid) {
+    const tabs = $("ps-term-tabs");
+    if (!tabs) return;
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(pid)}/terminals`);
+      clearEl(tabs);
+      for (const tm of data.terminals || []) {
+        const b = el("button", "btn btn-secondary", `${tm.title} (${tm.prompt_state})`);
+        b.type = "button";
+        b.onclick = () => connectPsTerminal(tm.id);
+        tabs.appendChild(b);
+      }
+    } catch {}
+  }
+
+  async function connectPsTerminal(tid) {
+    state.activeTerminalId = tid;
+    const out = $("term-output");
+    if (state.psTermWs) { try { state.psTermWs.close(); } catch {} }
+    const ticket = await requestWsTicket();
+    const wsBase = state.baseUrl.replace(/^http/i, "ws");
+    const url = ticket
+      ? `${wsBase}/ws/terminals/${encodeURIComponent(tid)}?ticket=${encodeURIComponent(ticket)}`
+      : `${wsBase}/ws/terminals/${encodeURIComponent(tid)}`;
+    const ws = new WebSocket(url);
+    state.psTermWs = ws;
+    ws.onopen = () => {
+      if (!ticket) ws.send(JSON.stringify({ type: "auth", token: state.token }));
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "snapshot") {
+          clearEl(out);
+          if (msg.output) appendAnsiText(out, msg.output);
+          if ($("ps-term-status") && msg.terminal) {
+            $("ps-term-status").textContent = `PS OSC 133 · ${msg.terminal.prompt_state}`;
+          }
+        } else if (msg.type === "output") {
+          const txt = msg.clean_data || msg.data || "";
+          if (txt) appendAnsiText(out, txt);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ack", chars: (msg.data || "").length, seq: msg.seq }));
+          }
+        } else if (msg.type === "osc133" && $("ps-term-status")) {
+          const ecTxt = msg.exit_code !== undefined ? ` · exit=${msg.exit_code}` : "";
+          $("ps-term-status").textContent = `PS OSC 133 (${msg.phase}) · ${msg.prompt_state}${ecTxt}`;
+        }
+      } catch {}
+    };
+  }
+
+  if ($("btn-open-ps-term")) {
+    $("btn-open-ps-term").onclick = async () => {
+      const pid = $("sel-project").value;
+      if (!pid) return;
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(pid)}/terminals`, {
+          method: "POST",
+          body: JSON.stringify({})
+        });
+        await loadProjectTerminals(pid);
+        if (res.terminal && res.terminal.id) connectPsTerminal(res.terminal.id);
+      } catch {}
+    };
+  }
+
+  if ($("btn-send-ps-cmd")) {
+    $("btn-send-ps-cmd").onclick = async () => {
+      const inp = $("ps-term-input");
+      const cmd = (inp && inp.value ? inp.value : "").trim();
+      if (!cmd || !state.activeTerminalId) return;
+      await api(`/api/terminals/${encodeURIComponent(state.activeTerminalId)}/input`, {
+        method: "POST",
+        body: JSON.stringify({ command: cmd })
+      });
+      inp.value = "";
+    };
+  }
+
+  // --- Schedules & EngineHolds Modal ---
+  async function loadSchedulesModal() {
+    const modal = $("schedules-modal");
+    const listEl = $("schedules-list");
+    const holdsEl = $("schedules-holds-banner");
+    if (!modal || !listEl) return;
+    try {
+      const data = await api("/api/schedules");
+      if (holdsEl) {
+        clearEl(holdsEl);
+        const holds = data.holds || [];
+        if (holds.length > 0) {
+          holdsEl.textContent = "Engine Holds: " + holds.map((h) => `${h.provider} (${h.reason})`).join(", ");
+          holdsEl.classList.remove("hidden");
+        } else {
+          holdsEl.classList.add("hidden");
+        }
+      }
+      clearEl(listEl);
+      for (const s of data.schedules || []) {
+        const card = el("div", "smart-run-card");
+        const top = el("div", "row-gap-xs");
+        top.style.justifyContent = "space-between";
+        top.appendChild(el("strong", "", `${s.name} · [${s.enabled ? "ON" : "OFF"}]`));
+        const actions = el("div", "row-gap-xs");
+        const runBtn = el("button", "btn btn-secondary", "Run");
+        runBtn.type = "button";
+        runBtn.onclick = async () => { await api(`/api/schedules/${encodeURIComponent(s.id)}/run-now`, { method: "POST", body: "{}" }); loadSchedulesModal(); };
+        const togBtn = el("button", "btn btn-secondary", s.enabled ? "Tắt" : "Bật");
+        togBtn.type = "button";
+        togBtn.onclick = async () => { await api(`/api/schedules/${encodeURIComponent(s.id)}`, { method: "PATCH", body: JSON.stringify({ enabled: !s.enabled }) }); loadSchedulesModal(); };
+        const delBtn = el("button", "btn btn-deny", "Xóa");
+        delBtn.type = "button";
+        delBtn.onclick = async () => { await api(`/api/schedules/${encodeURIComponent(s.id)}`, { method: "DELETE" }); loadSchedulesModal(); };
+        actions.appendChild(runBtn); actions.appendChild(togBtn); actions.appendChild(delBtn);
+        top.appendChild(actions);
+        card.appendChild(top);
+        card.appendChild(el("div", "muted", s.prompt));
+        if (s.last_error) card.appendChild(el("div", "decision-card", s.last_error));
+        listEl.appendChild(card);
+      }
+      modal.classList.remove("hidden");
+    } catch {}
+  }
+
+  if ($("btn-open-schedules")) $("btn-open-schedules").onclick = loadSchedulesModal;
+  if ($("btn-schedules-close")) $("btn-schedules-close").onclick = () => $("schedules-modal").classList.add("hidden");
+  if ($("btn-sched-create")) {
+    $("btn-sched-create").onclick = async () => {
+      const pid = $("sel-project").value;
+      const name = $("sched-name").value.trim() || "Scheduled Task";
+      const kind = $("sched-kind").value;
+      const expr = $("sched-expr").value.trim() || "15";
+      const prompt = $("sched-prompt").value.trim();
+      const useWt = !!($("sched-wt") && $("sched-wt").checked);
+      if (!pid || !prompt) return;
+      const body = kind === "cron"
+        ? { name, project_id: pid, prompt, trigger_kind: "cron", expression: expr, use_worktree: useWt }
+        : { name, project_id: pid, prompt, trigger_kind: "every", minutes: parseInt(expr, 10) || 15, use_worktree: useWt };
+      await api("/api/schedules", { method: "POST", body: JSON.stringify(body) });
+      $("sched-prompt").value = "";
+      loadSchedulesModal();
+    };
+  }
+
+  // --- Local Provider Proxy Modal ---
+  if ($("btn-open-proxy")) {
+    $("btn-open-proxy").onclick = async () => {
+      const modal = $("proxy-modal");
+      if (!modal) return;
+      try {
+        const res = await api("/api/provider-proxy");
+        const p = res.proxy || {};
+        $("chk-proxy-enabled").checked = !!p.enabled;
+        $("proxy-upstream-url").value = p.upstream_url || "http://127.0.0.1:11434/v1";
+        $("proxy-model-override").value = p.model_override || "";
+        $("proxy-api-key").value = "";
+        $("proxy-status-msg").textContent = p.has_api_key ? `API key đã lưu (${p.masked_api_key || "***"})` : "Chưa có API key";
+      } catch {}
+      modal.classList.remove("hidden");
+    };
+  }
+  if ($("btn-proxy-close")) $("btn-proxy-close").onclick = () => $("proxy-modal").classList.add("hidden");
+  if ($("btn-proxy-save")) {
+    $("btn-proxy-save").onclick = async () => {
+      try {
+        const body = {
+          enabled: !!$("chk-proxy-enabled").checked,
+          upstream_url: $("proxy-upstream-url").value.trim(),
+          model_override: $("proxy-model-override").value.trim() || null,
+          allow_insecure_http_remote: false
+        };
+        const rawKey = $("proxy-api-key").value.trim();
+        if (rawKey) body.api_key = rawKey;
+        const res = await api("/api/provider-proxy", { method: "POST", body: JSON.stringify(body) });
+        const p = res.proxy || {};
+        $("proxy-status-msg").textContent = `Đã lưu · ${p.enabled ? ("Đang bật @ " + (p.listening_url || "127.0.0.1")) : "Đã tắt"}`;
+        $("proxy-api-key").value = "";
+      } catch (e) {
+        $("proxy-status-msg").textContent = e.message || "Lỗi cấu hình Proxy";
+      }
+    };
   }
 
   if ($("btn-term-clear")) $("btn-term-clear").onclick = () => clearEl($("term-output"));

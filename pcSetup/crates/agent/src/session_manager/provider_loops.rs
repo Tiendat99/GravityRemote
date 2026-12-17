@@ -228,6 +228,7 @@ pub(super) async fn run_claude_session_loop(
     cwd: PathBuf,
     approval_timeout_secs: u64,
     resume_session_id: Option<String>,
+    extra_env: Vec<(String, String)>,
     mut cmd_rx: mpsc::Receiver<SessionCommand>,
 ) {
     let model = inner.model.lock().unwrap().clone();
@@ -238,12 +239,14 @@ pub(super) async fn run_claude_session_loop(
         Some(model.as_str())
     };
 
-    let (mut proc, mut claude_rx) = match ClaudeProcess::spawn(
+    let (mut proc, mut claude_rx) = match ClaudeProcess::spawn_with_mcp_and_env(
         &claude_exe,
         &cwd,
         model_opt,
         &mode,
         resume_session_id.as_deref(),
+        None,
+        &extra_env,
     ) {
         Ok(pair) => pair,
         Err(e) => {
@@ -483,39 +486,43 @@ pub(super) async fn run_claude_session_loop(
                                         assessment: assess,
                                         tx,
                                     });
-                                    let deadline = tokio::time::Instant::now()
-                                        + Duration::from_secs(approval_timeout_secs);
-                                    let decision: String;
+                                    let eff_timeout = inner.effective_approval_timeout_secs(approval_timeout_secs);
+                                    let mut decision = "deny".to_string();
                                     let mut abort_session = false;
-                                    loop {
-                                        tokio::select! {
-                                            res = &mut rx => {
-                                                decision = res.unwrap_or_else(|_| "deny".to_string());
-                                                break;
-                                            }
-                                            _ = tokio::time::sleep_until(deadline) => {
-                                                decision = "deny".to_string();
-                                                break;
-                                            }
-                                            cmd = cmd_rx.recv() => {
-                                                match cmd {
-                                                    Some(SessionCommand::Cancel) => {
-                                                        decision = "deny".to_string();
-                                                        let _ = proc.send_interrupt().await;
-                                                        break;
+                                    if eff_timeout > 0 {
+                                        let deadline = tokio::time::Instant::now()
+                                            + Duration::from_secs(eff_timeout);
+                                        loop {
+                                            tokio::select! {
+                                                res = &mut rx => {
+                                                    decision = res.unwrap_or_else(|_| "deny".to_string());
+                                                    break;
+                                                }
+                                                _ = tokio::time::sleep_until(deadline) => {
+                                                    inner.trip_unattended_latch_on_timeout();
+                                                    decision = "deny".to_string();
+                                                    break;
+                                                }
+                                                cmd = cmd_rx.recv() => {
+                                                    match cmd {
+                                                        Some(SessionCommand::Cancel) => {
+                                                            decision = "deny".to_string();
+                                                            let _ = proc.send_interrupt().await;
+                                                            break;
+                                                        }
+                                                        Some(SessionCommand::Sleep) => {
+                                                            decision = "deny".to_string();
+                                                            abort_session = true;
+                                                            break;
+                                                        }
+                                                        Some(SessionCommand::Close) | None => {
+                                                            decision = "deny".to_string();
+                                                            closed_explicitly = true;
+                                                            abort_session = true;
+                                                            break;
+                                                        }
+                                                        _ => {}
                                                     }
-                                                    Some(SessionCommand::Sleep) => {
-                                                        decision = "deny".to_string();
-                                                        abort_session = true;
-                                                        break;
-                                                    }
-                                                    Some(SessionCommand::Close) | None => {
-                                                        decision = "deny".to_string();
-                                                        closed_explicitly = true;
-                                                        abort_session = true;
-                                                        break;
-                                                    }
-                                                    _ => {}
                                                 }
                                             }
                                         }
@@ -556,12 +563,14 @@ pub(super) async fn run_claude_session_loop(
                                 corpse_adopted = true;
                                 proc.terminate().await;
                                 let sid_resume = inner.acp_session_id.lock().unwrap().clone();
-                                if let Ok((mut new_proc, new_rx)) = ClaudeProcess::spawn(
+                                if let Ok((mut new_proc, new_rx)) = ClaudeProcess::spawn_with_mcp_and_env(
                                     &claude_exe,
                                     &cwd,
                                     model_opt,
                                     &mode,
                                     sid_resume.as_deref(),
+                                    None,
+                                    &extra_env,
                                 ) {
                                     if new_proc.send_user_message(orig_text, orig_imgs).await.is_ok() {
                                         proc = new_proc;
@@ -990,38 +999,42 @@ async fn run_codex_app_server_loop(
                                 assessment: assess,
                                 tx,
                             });
-                            let deadline = tokio::time::Instant::now()
-                                + Duration::from_secs(approval_timeout_secs);
-                            let decision: String;
+                            let eff_timeout = inner.effective_approval_timeout_secs(approval_timeout_secs);
+                            let mut decision = "deny".to_string();
                             let mut abort_session = false;
-                            loop {
-                                tokio::select! {
-                                    res = &mut arx => {
-                                        decision = res.unwrap_or_else(|_| "deny".to_string());
-                                        break;
-                                    }
-                                    _ = tokio::time::sleep_until(deadline) => {
-                                        decision = "deny".to_string();
-                                        break;
-                                    }
-                                    cmd = cmd_rx.recv() => {
-                                        match cmd {
-                                            Some(SessionCommand::Cancel) => {
-                                                decision = "deny".to_string();
-                                                break;
+                            if eff_timeout > 0 {
+                                let deadline = tokio::time::Instant::now()
+                                    + Duration::from_secs(eff_timeout);
+                                loop {
+                                    tokio::select! {
+                                        res = &mut arx => {
+                                            decision = res.unwrap_or_else(|_| "deny".to_string());
+                                            break;
+                                        }
+                                        _ = tokio::time::sleep_until(deadline) => {
+                                            inner.trip_unattended_latch_on_timeout();
+                                            decision = "deny".to_string();
+                                            break;
+                                        }
+                                        cmd = cmd_rx.recv() => {
+                                            match cmd {
+                                                Some(SessionCommand::Cancel) => {
+                                                    decision = "deny".to_string();
+                                                    break;
+                                                }
+                                                Some(SessionCommand::Sleep) => {
+                                                    decision = "deny".to_string();
+                                                    abort_session = true;
+                                                    break;
+                                                }
+                                                Some(SessionCommand::Close) | None => {
+                                                    decision = "deny".to_string();
+                                                    closed_explicitly = true;
+                                                    abort_session = true;
+                                                    break;
+                                                }
+                                                _ => {}
                                             }
-                                            Some(SessionCommand::Sleep) => {
-                                                decision = "deny".to_string();
-                                                abort_session = true;
-                                                break;
-                                            }
-                                            Some(SessionCommand::Close) | None => {
-                                                decision = "deny".to_string();
-                                                closed_explicitly = true;
-                                                abort_session = true;
-                                                break;
-                                            }
-                                            _ => {}
                                         }
                                     }
                                 }

@@ -1,7 +1,13 @@
 package com.gravity.remote.data.remote
 
+import com.gravity.remote.data.model.FailureDiagnosisDto
 import com.gravity.remote.data.model.ProjectTaskDto
+import com.gravity.remote.data.model.QuickReplyOptionDto
 import com.gravity.remote.data.model.RunTaskResponse
+import com.gravity.remote.data.model.SmartRunStatusDto
+import com.gravity.remote.data.model.TerminalSummaryDto
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,5 +184,192 @@ internal class TaskTerminalController(
         activeWs?.close(1000, "clear")
         activeWs = null
         _state.value = null
+    }
+
+    fun startSmartRunStream(
+        baseUrl: String,
+        accessToken: String,
+        initial: SmartRunStatusDto,
+    ) {
+        stop()
+        _state.value = TaskTerminalState(
+            taskId = initial.step_id,
+            taskLabel = initial.label,
+            command = initial.command,
+            output = "",
+            isRunning = true,
+            runId = initial.run_id,
+            serviceUrl = initial.service_url,
+            stdinPromptLine = initial.stdin_prompt?.prompt_line,
+            stdinQuickReplies = initial.stdin_prompt?.quick_replies.orEmpty(),
+            diagnosis = initial.diagnosis,
+        )
+        activeWs = apiClient.openSmartRunWebSocket(
+            baseUrl = baseUrl,
+            runId = initial.run_id,
+            listener = object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(buildJsonObject {
+                        put("type", "auth")
+                        put("token", accessToken)
+                    }.toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val obj = runCatching { taskJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+                    when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+                        "chunk" -> {
+                            val data = obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (data.isNotEmpty()) {
+                                _state.update { cur ->
+                                    cur?.copy(output = (cur.output + data).takeLast(40_000))
+                                }
+                            }
+                        }
+                        "ready" -> {
+                            val url = obj["service_url"]?.jsonPrimitive?.contentOrNull
+                            _state.update { cur -> cur?.copy(serviceUrl = url, isRunning = true) }
+                        }
+                        "stdin_prompt" -> {
+                            val p = obj["prompt"]?.jsonObject ?: return
+                            val line = p["prompt_line"]?.jsonPrimitive?.contentOrNull
+                            val replies = runCatching {
+                                p["quick_replies"]?.jsonArray?.map {
+                                    taskJson.decodeFromJsonElement<QuickReplyOptionDto>(it)
+                                }.orEmpty()
+                            }.getOrDefault(emptyList())
+                            _state.update { cur -> cur?.copy(stdinPromptLine = line, stdinQuickReplies = replies) }
+                        }
+                        "diagnosis" -> {
+                            val d = obj["diagnosis"]?.let {
+                                runCatching { taskJson.decodeFromJsonElement<FailureDiagnosisDto>(it) }.getOrNull()
+                            }
+                            _state.update { cur -> cur?.copy(diagnosis = d) }
+                        }
+                        "done" -> {
+                            val exitCode = obj["exit_code"]?.jsonPrimitive?.intOrNull ?: -1
+                            val success = obj["success"]?.jsonPrimitive?.booleanOrNull ?: (exitCode == 0)
+                            val cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull ?: false
+                            val diag = obj["diagnosis"]?.let {
+                                runCatching { taskJson.decodeFromJsonElement<FailureDiagnosisDto>(it) }.getOrNull()
+                            }
+                            _state.update { cur ->
+                                cur?.copy(
+                                    isRunning = false,
+                                    exitCode = exitCode,
+                                    success = success,
+                                    cancelled = cancelled,
+                                    stdinPromptLine = null,
+                                    stdinQuickReplies = emptyList(),
+                                    diagnosis = diag ?: cur.diagnosis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fun connectTerminalStream(
+        baseUrl: String,
+        accessToken: String,
+        terminal: TerminalSummaryDto,
+    ) {
+        stop()
+        _state.value = TaskTerminalState(
+            taskId = terminal.id,
+            taskLabel = terminal.title,
+            command = terminal.shell,
+            output = "",
+            isRunning = terminal.alive,
+            exitCode = terminal.last_exit_code,
+            terminalId = terminal.id,
+            osc133PromptState = terminal.prompt_state,
+            backpressurePaused = terminal.backpressure_paused,
+            unackedBytes = terminal.unacked_bytes,
+        )
+        activeWs = apiClient.openTerminalWebSocket(
+            baseUrl = baseUrl,
+            terminalId = terminal.id,
+            listener = object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(buildJsonObject {
+                        put("type", "auth")
+                        put("token", accessToken)
+                    }.toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val obj = runCatching { taskJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+                    when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+                        "snapshot" -> {
+                            val out = obj["output"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            _state.update { cur -> cur?.copy(output = out.takeLast(40_000)) }
+                        }
+                        "output" -> {
+                            val clean = obj["clean_data"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val rawLen = obj["data"]?.jsonPrimitive?.contentOrNull?.length ?: clean.length
+                            val seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: 0L
+                            val unacked = obj["unacked_bytes"]?.jsonPrimitive?.longOrNull ?: 0L
+                            val paused = obj["backpressure_paused"]?.jsonPrimitive?.booleanOrNull ?: false
+                            _state.update { cur ->
+                                cur?.copy(
+                                    output = (cur.output + clean).takeLast(40_000),
+                                    unackedBytes = unacked,
+                                    backpressurePaused = paused,
+                                )
+                            }
+                            if (rawLen > 0) {
+                                webSocket.send(buildJsonObject {
+                                    put("type", "ack")
+                                    put("chars", rawLen)
+                                    put("seq", seq)
+                                }.toString())
+                            }
+                        }
+                        "osc133" -> {
+                            val phase = obj["phase"]?.jsonPrimitive?.contentOrNull
+                            val pstate = obj["prompt_state"]?.jsonPrimitive?.contentOrNull
+                            val ec = obj["exit_code"]?.jsonPrimitive?.intOrNull
+                            _state.update { cur ->
+                                cur?.copy(
+                                    osc133Phase = phase,
+                                    osc133PromptState = pstate ?: cur.osc133PromptState,
+                                    exitCode = ec ?: cur.exitCode,
+                                )
+                            }
+                        }
+                        "backpressure" -> {
+                            val paused = obj["paused"]?.jsonPrimitive?.booleanOrNull ?: false
+                            val unacked = obj["unacked_bytes"]?.jsonPrimitive?.longOrNull ?: 0L
+                            _state.update { cur ->
+                                cur?.copy(backpressurePaused = paused, unackedBytes = unacked)
+                            }
+                        }
+                        "exited" -> {
+                            val ec = obj["exit_code"]?.jsonPrimitive?.intOrNull
+                            _state.update { cur -> cur?.copy(isRunning = false, exitCode = ec, osc133PromptState = "exited") }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fun sendSmartRunStdin(input: String) {
+        activeWs?.send(buildJsonObject {
+            put("type", "stdin")
+            put("data", input)
+        }.toString())
+        _state.update { cur -> cur?.copy(stdinPromptLine = null, stdinQuickReplies = emptyList()) }
+    }
+
+    fun sendTerminalCommand(command: String) {
+        activeWs?.send(buildJsonObject {
+            put("type", "command")
+            put("command", command)
+        }.toString())
     }
 }

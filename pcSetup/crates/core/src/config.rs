@@ -28,6 +28,8 @@ pub struct ManagedProjectConfig {
     pub default_provider: Option<ProviderId>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub linked_project_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -644,6 +646,7 @@ pub fn add_or_update_managed_project(
             default_mode: cleaned_mode,
             default_provider: None,
             pinned: pinned.unwrap_or(false),
+            linked_project_ids: Vec::new(),
         });
     }
 
@@ -744,6 +747,7 @@ pub fn edit_managed_project(
                 .filter(|s| !s.is_empty()),
             default_provider: cur.default_provider,
             pinned: pinned.unwrap_or(cur.pinned),
+            linked_project_ids: Vec::new(),
         });
     }
 

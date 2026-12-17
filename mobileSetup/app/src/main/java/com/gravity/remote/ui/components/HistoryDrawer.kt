@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
@@ -62,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import com.gravity.remote.data.model.SearchHitDto
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -133,6 +135,10 @@ fun HistoryDrawerContent(
     onToggleProjectCollapsed: (String) -> Unit = {},
     onToggleAllProjectsCollapsed: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onNewChatInProject: ((String) -> Unit)? = null,
+    fullTextSearchHits: List<SearchHitDto> = emptyList(),
+    searchDurationMs: Long = 0L,
+    onSearchQueryChanged: ((String, String?) -> Unit)? = null,
+    onOpenSchedules: (() -> Unit)? = null,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
@@ -595,7 +601,10 @@ fun HistoryDrawerContent(
                     }
                     BasicTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = {
+                            searchQuery = it
+                            onSearchQueryChanged?.invoke(it, if (drawerScopeAllProviders) null else activeProviderId)
+                        },
                         singleLine = true,
                         textStyle = TextStyle(fontSize = 13.sp, color = palette.textPrimary),
                         cursorBrush = SolidColor(palette.accent),
@@ -698,6 +707,43 @@ fun HistoryDrawerContent(
                 contentPadding = PaddingValues(vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                if (searchQuery.trim().length >= 2 && fullTextSearchHits.isNotEmpty()) {
+                    item(key = "fulltext_search_hdr") {
+                        Text(
+                            text = if (isVi) "Tìm toàn văn 3 CLI (${fullTextSearchHits.size} · ${searchDurationMs}ms)" else "3-CLI Full Search (${fullTextSearchHits.size} · ${searchDurationMs}ms)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    items(fullTextSearchHits.take(10), key = { "fts_${it.provider}:${it.session_id}:${it.path}" }) { hit ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.panelElevated)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "[${hit.provider}] ${hit.title.ifBlank { hit.session_id }}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = hit.snippet,
+                                fontSize = 11.sp,
+                                color = palette.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 if (needsYouConversations.isNotEmpty()) {
                     item(key = "needs_you_header") {
                         Row(
@@ -958,12 +1004,31 @@ fun HistoryDrawerContent(
                 testTag = "drawer_nav_diff",
                 onClick = onOpenDiff,
             )
-            DrawerFooterItem(
-                icon = Icons.Outlined.DataUsage,
-                title = strings.navUsage,
-                testTag = "drawer_nav_usage",
-                onClick = onOpenUsage,
-            )
+            if (onOpenSchedules != null) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    DrawerFooterItem(
+                        icon = Icons.Outlined.DataUsage,
+                        title = strings.navUsage,
+                        testTag = "drawer_nav_usage",
+                        onClick = onOpenUsage,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DrawerFooterItem(
+                        icon = Icons.Outlined.Schedule,
+                        title = if (isVi) "Lịch /loop" else "Schedules",
+                        testTag = "drawer_nav_schedules",
+                        onClick = onOpenSchedules,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                DrawerFooterItem(
+                    icon = Icons.Outlined.DataUsage,
+                    title = strings.navUsage,
+                    testTag = "drawer_nav_usage",
+                    onClick = onOpenUsage,
+                )
+            }
             DrawerFooterItem(
                 icon = Icons.Outlined.Settings,
                 title = strings.navSettings,
@@ -1121,11 +1186,11 @@ private fun DrawerFooterItem(
     badgeText: String? = null,
     testTag: String = "",
     onClick: () -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     val palette = GravityTheme.colors
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .let { if (testTag.isNotEmpty()) it.testTag(testTag) else it }
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)

@@ -20,6 +20,8 @@ pub const ENTROPY_PC_IDENTITY: &[u8] = b"GravityRemote::PcIdentity::v1";
 pub const ENTROPY_TOKEN_STORE: &[u8] = b"GravityRemote::TokenStore::v1";
 /// Domain separation entropy for DPAPI-stored Zero-Payload Push subscriptions.
 pub const ENTROPY_PUSH_STORE: &[u8] = b"GravityRemote::PushStore::v1";
+/// Domain separation entropy for DPAPI-stored Local Provider Proxy upstream API keys.
+pub const ENTROPY_PROVIDER_PROXY: &[u8] = b"GravityRemote::ProviderProxy::v1";
 
 /// Protects `plaintext` with Windows DPAPI scoped to the current Windows user (`CurrentUser`).
 #[cfg(windows)]
