@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
