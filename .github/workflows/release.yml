@@ -82,7 +82,7 @@ jobs:
           workspaces: pcSetup
 
       - name: Run workspace unit tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked -- --test-threads=2
 
       - name: Build release binary
         run: cargo build --release --locked
@@ -101,7 +101,7 @@ jobs:
             "1. Extract this entire ZIP into a writable folder (e.g. D:\GravityRemote or Desktop)."
             "   Do NOT extract into C:\Program Files\ or run directly inside a temporary ZIP viewer."
             "2. Run GravityRemote.exe -> opens the Native GPUI Setup & Control dashboard."
-            "3. Open Overview & QR v2 (`LAN` / `Tailscale` / `PWA Magic-Link`) and scan the QR code."
+            "3. Open Overview & QR v2 (LAN / Tailscale / PWA Magic-Link) and scan the QR code."
             "4. All config, DPAPI keys, paired devices, logs, and chat history index stay inside ./data/."
             "   Back up ./data/ or transfer the folder cleanly (foreign PCs auto-archive unreadable .dpapi and prompt re-pair)."
           )

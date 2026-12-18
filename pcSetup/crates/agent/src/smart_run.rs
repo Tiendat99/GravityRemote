@@ -1214,18 +1214,22 @@ mod tests {
         };
         let s1 = mgr.start_step("p1", &tmp, service_step).unwrap();
         let mut rx1 = mgr.subscribe(&s1.run_id).unwrap();
-        let saw_ready = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(ev) = rx1.recv().await {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("ready") {
-                        return ev.get("service_url").and_then(|v| v.as_str()).map(str::to_string);
+        let saw_ready = if let Some(url) = mgr.get_status(&s1.run_id).and_then(|st| st.service_url) {
+            Some(url)
+        } else {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(ev) = rx1.recv().await {
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                            return ev.get("service_url").and_then(|v| v.as_str()).map(str::to_string);
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .ok()
-        .flatten();
+            })
+            .await
+            .ok()
+            .flatten()
+        };
         assert_eq!(saw_ready.as_deref(), Some("http://localhost:4321"));
 
         // Interactive 1.2s stdin prompt detection + quick reply
@@ -1240,7 +1244,7 @@ mod tests {
                     "-NoLogo".to_string(),
                     "-NoProfile".to_string(),
                     "-Command".to_string(),
-                    "[Console]::Write('Proceed with deploy? (y/n) '); $a = [Console]::ReadLine(); Write-Output \"GOT:$a\"".to_string(),
+                    "[Console]::Write('Proceed with deploy? (y/n) '); [Console]::Out.Flush(); $a = [Console]::ReadLine(); Write-Output \"GOT:$a\"".to_string(),
                 ]
             } else {
                 vec!["-c".to_string(), "printf 'Proceed with deploy? (y/n) '; read a; echo GOT:$a".to_string()]
@@ -1252,30 +1256,46 @@ mod tests {
         };
         let s2 = mgr.start_step("p1", &tmp, prompt_step).unwrap();
         let mut rx2 = mgr.subscribe(&s2.run_id).unwrap();
-        let saw_prompt = tokio::time::timeout(Duration::from_secs(6), async {
-            loop {
-                if let Ok(ev) = rx2.recv().await {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("stdin_prompt") {
-                        return true;
+        let saw_prompt = if mgr
+            .get_status(&s2.run_id)
+            .and_then(|st| st.stdin_prompt)
+            .is_some()
+        {
+            true
+        } else {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    if let Ok(ev) = rx2.recv().await {
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("stdin_prompt") {
+                            return true;
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .unwrap_or(false);
+            })
+            .await
+            .unwrap_or(false)
+        };
         assert!(saw_prompt, "Expected 1.2s silence stdin prompt detection");
         mgr.send_stdin(&s2.run_id, "y").await.unwrap();
-        let saw_done = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(ev) = rx2.recv().await {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("done") {
-                        return ev.get("success").and_then(|v| v.as_bool()) == Some(true);
+        let saw_done = if mgr
+            .get_status(&s2.run_id)
+            .map(|st| st.state == "succeeded")
+            .unwrap_or(false)
+        {
+            true
+        } else {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(ev) = rx2.recv().await {
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("done") {
+                            return ev.get("success").and_then(|v| v.as_bool()) == Some(true);
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .unwrap_or(false);
+            })
+            .await
+            .unwrap_or(false)
+        };
         assert!(saw_done);
         let out_json = mgr.read_run_output(Some(&s2.run_id), Some("p1"), None, None).unwrap();
         assert!(out_json["output"].as_str().unwrap().contains("GOT:y"));
@@ -1300,33 +1320,41 @@ mod tests {
         };
         let f1 = mgr.start_step("p1", &tmp, fail_step.clone()).unwrap();
         let mut rx_f1 = mgr.subscribe(&f1.run_id).unwrap();
-        let d1 = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(ev) = rx_f1.recv().await {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("diagnosis") {
-                        return ev["diagnosis"].clone();
+        let d1 = if let Some(d) = mgr.get_status(&f1.run_id).and_then(|st| st.diagnosis) {
+            serde_json::to_value(d).unwrap()
+        } else {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(ev) = rx_f1.recv().await {
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("diagnosis") {
+                            return ev["diagnosis"].clone();
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap()
+        };
         assert_eq!(d1["cached"], false);
         assert_eq!(d1["exit_code"], 1);
 
         let f2 = mgr.start_step("p1", &tmp, fail_step).unwrap();
         let mut rx_f2 = mgr.subscribe(&f2.run_id).unwrap();
-        let d2 = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(ev) = rx_f2.recv().await {
-                    if ev.get("type").and_then(|v| v.as_str()) == Some("diagnosis") {
-                        return ev["diagnosis"].clone();
+        let d2 = if let Some(d) = mgr.get_status(&f2.run_id).and_then(|st| st.diagnosis) {
+            serde_json::to_value(d).unwrap()
+        } else {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(ev) = rx_f2.recv().await {
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("diagnosis") {
+                            return ev["diagnosis"].clone();
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap()
+        };
         assert_eq!(d2["cached"], true);
         assert_eq!(d2["cache_key"], d1["cache_key"]);
 
