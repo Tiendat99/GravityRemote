@@ -95,16 +95,17 @@ jobs:
           $stageDir = Join-Path ../dist $pkgName
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item target/release/gravity-remote-setup.exe (Join-Path $stageDir "GravityRemote.exe") -Force
-          @"
-Gravity Remote Portable v$ver (Windows 10/11 x64 — Native GPUI)
-===============================================================
-1. Extract this entire ZIP into a writable folder (e.g. D:\GravityRemote or Desktop).
-   Do NOT extract into C:\Program Files\ or run directly inside a temporary ZIP viewer.
-2. Run GravityRemote.exe -> opens the Native GPUI Setup & Control dashboard.
-3. Click "Add Android (QR 120s)" or "Add iPhone / Web PWA (QR 120s)" and scan the QR code.
-4. All config, DPAPI keys, paired devices, logs, and chat history index stay inside ./data/.
-   Back up ./data/ or transfer the folder cleanly (foreign PCs auto-archive unreadable .dpapi and prompt re-pair).
-"@ | Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Encoding UTF8
+          $readmeLines = @(
+            "Gravity Remote Portable v$ver (Windows 10/11 x64 - Native GPUI)"
+            "==============================================================="
+            "1. Extract this entire ZIP into a writable folder (e.g. D:\GravityRemote or Desktop)."
+            "   Do NOT extract into C:\Program Files\ or run directly inside a temporary ZIP viewer."
+            "2. Run GravityRemote.exe -> opens the Native GPUI Setup & Control dashboard."
+            "3. Open Overview & QR v2 (`LAN` / `Tailscale` / `PWA Magic-Link`) and scan the QR code."
+            "4. All config, DPAPI keys, paired devices, logs, and chat history index stay inside ./data/."
+            "   Back up ./data/ or transfer the folder cleanly (foreign PCs auto-archive unreadable .dpapi and prompt re-pair)."
+          )
+          ($readmeLines -join "`r`n") | Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Encoding UTF8
           Compress-Archive -Path "$stageDir\*" -DestinationPath "../dist/$pkgName.zip" -Force
 
       - name: Upload PC artifact
@@ -273,6 +274,7 @@ Gravity Remote Portable v$ver (Windows 10/11 x64 — Native GPUI)
           name: Gravity Remote ${{ needs.verify-version.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ contains(needs.verify-version.outputs.tag, '-') }}
+          fail_on_unmatched_files: false
           files: |
             release-assets/GravityRemote-PC-v*-win64-portable.zip
             release-assets/GravityRemote-PC-v*-win64-portable.zip.sig
