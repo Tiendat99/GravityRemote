@@ -264,35 +264,325 @@ pub fn set_current_process_priority(idle_mode: bool) {
     });
 }
 
-/// Turns off the host monitor(s) via non-blocking Win32 `SendNotifyMessageW(SC_MONITORPOWER, 2)`.
-/// Windows natively wakes the monitor back on immediately upon any physical keyboard or mouse input.
-#[cfg(windows)]
-pub fn turn_off_monitor_now() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SendNotifyMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND,
-    };
-    unsafe { SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2) != 0 }
-}
-
-#[cfg(not(windows))]
+/// Deprecated hardware DPMS blanking stub kept only as a non-hardware-sleep guard.
+/// Hardware `SC_MONITORPOWER` triggers Windows Modern Standby (S0ix) and kills network/Iroh.
+/// Focus Mode uses `FocusPowerGuard` (`PowerCreateRequest`) + optional pure-black Win32 overlay instead.
 pub fn turn_off_monitor_now() -> bool {
     false
 }
 
+#[derive(Debug, Clone, serde::Serialize, Default)]
+pub struct PowerTelemetry {
+    pub on_ac_power: bool,
+    pub battery_percent: Option<u8>,
+    pub modern_standby_aoac: bool,
+    pub power_warnings: Vec<String>,
+}
+
+/// Inspects Windows AC/battery status and Modern Standby (`AoAc`) capabilities to surface
+/// battery/Wi-Fi sleep warnings without disturbing active connections (`EC-101`).
+#[cfg(windows)]
+pub fn collect_power_telemetry() -> PowerTelemetry {
+    use windows_sys::Win32::System::Power::{
+        GetPwrCapabilities, GetSystemPowerStatus, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
+    };
+
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    let mut on_ac_power = true;
+    let mut battery_percent: Option<u8> = None;
+    if unsafe { GetSystemPowerStatus(&mut status) } != 0 {
+        // ACLineStatus: 0 = offline (battery), 1 = online (AC), 255 = unknown
+        on_ac_power = status.ACLineStatus != 0;
+        if status.BatteryLifePercent <= 100 && status.BatteryFlag != 128 && status.BatteryFlag != 255 {
+            battery_percent = Some(status.BatteryLifePercent);
+        }
+    }
+
+    let mut caps: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    let modern_standby_aoac = if unsafe { GetPwrCapabilities(&mut caps) } != 0 {
+        caps.AoAc != 0
+    } else {
+        false
+    };
+
+    let mut power_warnings = Vec::new();
+    if !on_ac_power {
+        if let Some(pct) = battery_percent {
+            if pct < 20 {
+                power_warnings.push(format!(
+                    "Pin laptop còn thấp ({}%) — nên cắm sạc để tránh Windows ép ngủ giữa chừng.",
+                    pct
+                ));
+            } else if modern_standby_aoac {
+                power_warnings.push(
+                    "Máy hỗ trợ Modern Standby (S0ix) đang chạy pin — cắm sạc AC để giữ Wi-Fi/Iroh ổn định nhất."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    PowerTelemetry {
+        on_ac_power,
+        battery_percent,
+        modern_standby_aoac,
+        power_warnings,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn collect_power_telemetry() -> PowerTelemetry {
+    PowerTelemetry {
+        on_ac_power: true,
+        battery_percent: None,
+        modern_standby_aoac: false,
+        power_warnings: Vec::new(),
+    }
+}
+
+#[cfg(windows)]
+mod focus_overlay {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Instant;
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterClassExW,
+        ShowCursor, TranslateMessage, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+        WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+
+    struct OverlayState {
+        opened_at: Instant,
+        initial_cursor: POINT,
+        dismissed_by_input: bool,
+    }
+
+    static OVERLAY_STATE: Mutex<Option<OverlayState>> = Mutex::new(None);
+    static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn overlay_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEMOVE => {
+                let should_close = if let Ok(mut g) = OVERLAY_STATE.lock() {
+                    if let Some(st) = g.as_mut() {
+                        if st.opened_at.elapsed().as_millis() >= 500 {
+                            if msg == WM_MOUSEMOVE {
+                                let mut pt = POINT { x: 0, y: 0 };
+                                if GetCursorPos(&mut pt) != 0 {
+                                    let dx = (pt.x - st.initial_cursor.x).abs();
+                                    let dy = (pt.y - st.initial_cursor.y).abs();
+                                    if dx > 12 || dy > 12 {
+                                        st.dismissed_by_input = true;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                st.dismissed_by_input = true;
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_close {
+                    let _ = DestroyWindow(hwnd);
+                    return 0;
+                }
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                return 0;
+            }
+            WM_DESTROY => {
+                ShowCursor(1);
+                PostQuitMessage(0);
+                return 0;
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    pub type OverlayDismissCallback = Arc<dyn Fn() + Send + Sync>;
+
+    pub struct BlackOverlayController {
+        active: Arc<AtomicBool>,
+        hwnd: Arc<Mutex<Option<isize>>>,
+        on_dismissed: Arc<Mutex<Option<OverlayDismissCallback>>>,
+    }
+
+    impl BlackOverlayController {
+        pub fn new(active: Arc<AtomicBool>) -> Self {
+            Self {
+                active,
+                hwnd: Arc::new(Mutex::new(None)),
+                on_dismissed: Arc::new(Mutex::new(None)),
+            }
+        }
+
+        pub fn set_on_dismissed(&self, cb: OverlayDismissCallback) {
+            if let Ok(mut g) = self.on_dismissed.lock() {
+                *g = Some(cb);
+            }
+        }
+
+        pub fn enable(&self) {
+            if self.active.load(Ordering::SeqCst) {
+                return;
+            }
+            self.active.store(true, Ordering::SeqCst);
+            let active = Arc::clone(&self.active);
+            let hwnd_holder = Arc::clone(&self.hwnd);
+            let cb_holder = Arc::clone(&self.on_dismissed);
+
+            let _ = thread::Builder::new()
+                .name("gravity-focus-overlay".to_string())
+                .spawn(move || unsafe {
+                    use std::os::windows::ffi::OsStrExt;
+                    let class_name: Vec<u16> = std::ffi::OsStr::new("GravityFocusOverlayClass")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let hinstance = GetModuleHandleW(std::ptr::null());
+                    if !CLASS_REGISTERED.swap(true, Ordering::SeqCst) {
+                        let wc = WNDCLASSEXW {
+                            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                            style: 0,
+                            lpfnWndProc: Some(overlay_wnd_proc),
+                            cbClsExtra: 0,
+                            cbWndExtra: 0,
+                            hInstance: hinstance,
+                            hIcon: std::ptr::null_mut(),
+                            hCursor: std::ptr::null_mut(),
+                            hbrBackground: GetStockObject(BLACK_BRUSH),
+                            lpszMenuName: std::ptr::null(),
+                            lpszClassName: class_name.as_ptr(),
+                            hIconSm: std::ptr::null_mut(),
+                        };
+                        let _ = RegisterClassExW(&wc);
+                    }
+
+                    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+                    let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let _ = GetCursorPos(&mut pt);
+                    if let Ok(mut g) = OVERLAY_STATE.lock() {
+                        *g = Some(OverlayState {
+                            opened_at: Instant::now(),
+                            initial_cursor: pt,
+                            dismissed_by_input: false,
+                        });
+                    }
+
+                    let title: Vec<u16> = std::ffi::OsStr::new("Gravity Focus Overlay")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let hwnd = CreateWindowExW(
+                        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                        class_name.as_ptr(),
+                        title.as_ptr(),
+                        WS_POPUP | WS_VISIBLE,
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        hinstance,
+                        std::ptr::null(),
+                    );
+                    if hwnd.is_null() {
+                        active.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    if let Ok(mut g) = hwnd_holder.lock() {
+                        *g = Some(hwnd as isize);
+                    }
+                    ShowCursor(0);
+
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+
+                    if let Ok(mut g) = hwnd_holder.lock() {
+                        *g = None;
+                    }
+                    let was_input_dismissed = OVERLAY_STATE
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| g.take())
+                        .map(|s| s.dismissed_by_input)
+                        .unwrap_or(false);
+                    active.store(false, Ordering::SeqCst);
+                    if was_input_dismissed {
+                        if let Ok(g) = cb_holder.lock() {
+                            if let Some(ref cb) = *g {
+                                cb();
+                            }
+                        }
+                    }
+                });
+        }
+
+        pub fn disable(&self) {
+            if let Ok(g) = self.hwnd.lock() {
+                if let Some(raw_hwnd) = *g {
+                    unsafe {
+                        let _ = PostMessageW(raw_hwnd as HWND, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            self.active.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 enum FocusPowerCmd {
-    Enable { turn_off_display: bool },
-    TurnOffDisplay,
+    Enable { black_overlay: bool },
+    SetOverlay { enabled: bool },
     Disable,
     Shutdown,
 }
 
-/// Thread-affine Windows power guard for Focus Mode.
-/// Keeps a dedicated lightweight OS thread so `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
-/// stays pinned to the same thread (never leaking or getting dropped by a Tokio worker pool)
-/// while deliberately omitting `ES_DISPLAY_REQUIRED` so the monitor can stay off.
+/// Thread-affine Windows power guard for Focus Mode (v2 — anti-S0ix Modern Standby).
+/// Uses Win32 `PowerCreateRequest` (`SystemRequired` + `ExecutionRequired` + `DisplayRequired`)
+/// alongside `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)`
+/// refreshed every 45s on a dedicated OS thread, avoiding hardware `SC_MONITORPOWER` sleep traps.
+/// Optional pure-black topmost Win32 overlay blanks monitors without triggering S0ix.
 pub struct FocusPowerGuard {
     tx: mpsc::Sender<FocusPowerCmd>,
     active: Arc<AtomicBool>,
+    overlay_active: Arc<AtomicBool>,
+    #[cfg(windows)]
+    overlay: Arc<focus_overlay::BlackOverlayController>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -306,48 +596,142 @@ impl FocusPowerGuard {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel::<FocusPowerCmd>();
         let active = Arc::new(AtomicBool::new(false));
+        let overlay_active = Arc::new(AtomicBool::new(false));
         let active_bg = Arc::clone(&active);
+        #[cfg(windows)]
+        let overlay = Arc::new(focus_overlay::BlackOverlayController::new(Arc::clone(
+            &overlay_active,
+        )));
+        #[cfg(windows)]
+        let overlay_bg = Arc::clone(&overlay);
+        #[cfg(not(windows))]
+        let overlay_active_bg = Arc::clone(&overlay_active);
 
         let handle = thread::Builder::new()
             .name("gravity-focus-power".to_string())
             .spawn(move || {
                 #[cfg(windows)]
+                use std::os::windows::ffi::OsStrExt;
+                #[cfg(windows)]
+                use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+                #[cfg(windows)]
                 use windows_sys::Win32::System::Power::{
-                    SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+                    PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
+                    PowerRequestExecutionRequired, PowerRequestSystemRequired, PowerSetRequest,
+                    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+                    ES_SYSTEM_REQUIRED,
+                };
+                #[cfg(windows)]
+                use windows_sys::Win32::System::Threading::{
+                    POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
                 };
 
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        FocusPowerCmd::Enable { turn_off_display } => {
-                            #[cfg(windows)]
-                            unsafe {
-                                let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+                #[cfg(windows)]
+                let mut power_req_handle: HANDLE = std::ptr::null_mut();
+
+                #[cfg(windows)]
+                let assert_power_requests = |req_handle: &mut HANDLE| unsafe {
+                    if (*req_handle).is_null() {
+                        let mut reason: Vec<u16> =
+                            std::ffi::OsStr::new("Gravity Remote Focus Mode active session")
+                                .encode_wide()
+                                .chain(std::iter::once(0))
+                                .collect();
+                        let ctx = REASON_CONTEXT {
+                            Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+                            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                            Reason: REASON_CONTEXT_0 {
+                                SimpleReasonString: reason.as_mut_ptr(),
+                            },
+                        };
+                        let h = PowerCreateRequest(&ctx);
+                        if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                            *req_handle = h;
+                        }
+                    }
+                    if !(*req_handle).is_null() && *req_handle != INVALID_HANDLE_VALUE {
+                        let _ = PowerSetRequest(*req_handle, PowerRequestSystemRequired);
+                        let _ = PowerSetRequest(*req_handle, PowerRequestExecutionRequired);
+                        let _ = PowerSetRequest(*req_handle, PowerRequestDisplayRequired);
+                    }
+                    let _ = SetThreadExecutionState(
+                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+                    );
+                };
+
+                #[cfg(windows)]
+                let clear_power_requests = |req_handle: &mut HANDLE| unsafe {
+                    if !(*req_handle).is_null() && *req_handle != INVALID_HANDLE_VALUE {
+                        let _ = PowerClearRequest(*req_handle, PowerRequestExecutionRequired);
+                        let _ = PowerClearRequest(*req_handle, PowerRequestDisplayRequired);
+                        let _ = PowerClearRequest(*req_handle, PowerRequestSystemRequired);
+                        let _ = CloseHandle(*req_handle);
+                    }
+                    *req_handle = std::ptr::null_mut();
+                    let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                };
+
+                loop {
+                    let cmd = if active_bg.load(Ordering::Relaxed) {
+                        match rx.recv_timeout(Duration::from_secs(45)) {
+                            Ok(c) => c,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // 45s heartbeat refresh prevents S0ix DAM drop after lock/scheme change.
+                                #[cfg(windows)]
+                                assert_power_requests(&mut power_req_handle);
+                                continue;
                             }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(c) => c,
+                            Err(_) => break,
+                        }
+                    };
+
+                    match cmd {
+                        FocusPowerCmd::Enable { black_overlay } => {
+                            #[cfg(windows)]
+                            assert_power_requests(&mut power_req_handle);
                             active_bg.store(true, Ordering::SeqCst);
-                            if turn_off_display {
-                                // Brief grace delay so HTTP response / local input finishes before blanking.
-                                thread::sleep(Duration::from_millis(350));
-                                if active_bg.load(Ordering::Relaxed) {
-                                    let _ = turn_off_monitor_now();
-                                }
+                            if black_overlay {
+                                #[cfg(windows)]
+                                overlay_bg.enable();
+                            } else {
+                                #[cfg(windows)]
+                                overlay_bg.disable();
+                                #[cfg(not(windows))]
+                                overlay_active_bg.store(false, Ordering::SeqCst);
                             }
                         }
-                        FocusPowerCmd::TurnOffDisplay => {
-                            thread::sleep(Duration::from_millis(250));
-                            let _ = turn_off_monitor_now();
+                        FocusPowerCmd::SetOverlay { enabled } => {
+                            if enabled {
+                                #[cfg(windows)]
+                                overlay_bg.enable();
+                            } else {
+                                #[cfg(windows)]
+                                overlay_bg.disable();
+                                #[cfg(not(windows))]
+                                overlay_active_bg.store(false, Ordering::SeqCst);
+                            }
                         }
                         FocusPowerCmd::Disable => {
                             #[cfg(windows)]
-                            unsafe {
-                                let _ = SetThreadExecutionState(ES_CONTINUOUS);
-                            }
+                            overlay_bg.disable();
+                            #[cfg(not(windows))]
+                            overlay_active_bg.store(false, Ordering::SeqCst);
+                            #[cfg(windows)]
+                            clear_power_requests(&mut power_req_handle);
                             active_bg.store(false, Ordering::SeqCst);
                         }
                         FocusPowerCmd::Shutdown => {
                             #[cfg(windows)]
-                            unsafe {
-                                let _ = SetThreadExecutionState(ES_CONTINUOUS);
-                            }
+                            overlay_bg.disable();
+                            #[cfg(not(windows))]
+                            overlay_active_bg.store(false, Ordering::SeqCst);
+                            #[cfg(windows)]
+                            clear_power_requests(&mut power_req_handle);
                             active_bg.store(false, Ordering::SeqCst);
                             break;
                         }
@@ -359,16 +743,30 @@ impl FocusPowerGuard {
         Self {
             tx,
             active,
+            overlay_active,
+            #[cfg(windows)]
+            overlay,
             join: handle,
         }
     }
 
-    pub fn enable(&self, turn_off_display: bool) {
-        let _ = self.tx.send(FocusPowerCmd::Enable { turn_off_display });
+    pub fn set_on_overlay_dismissed(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(windows)]
+        self.overlay.set_on_dismissed(cb);
+        #[cfg(not(windows))]
+        let _ = cb;
+    }
+
+    pub fn enable(&self, black_overlay: bool) {
+        let _ = self.tx.send(FocusPowerCmd::Enable { black_overlay });
+    }
+
+    pub fn set_black_overlay(&self, enabled: bool) {
+        let _ = self.tx.send(FocusPowerCmd::SetOverlay { enabled });
     }
 
     pub fn turn_off_display(&self) {
-        let _ = self.tx.send(FocusPowerCmd::TurnOffDisplay);
+        self.set_black_overlay(true);
     }
 
     pub fn disable(&self) {
@@ -377,6 +775,10 @@ impl FocusPowerGuard {
 
     pub fn is_awake_held(&self) -> bool {
         self.active.load(Ordering::Relaxed)
+    }
+
+    pub fn is_overlay_active(&self) -> bool {
+        self.overlay_active.load(Ordering::Relaxed)
     }
 }
 
@@ -905,7 +1307,9 @@ mod tests {
     fn test_focus_power_guard_enable_disable_cleanly() {
         let guard = FocusPowerGuard::new();
         assert!(!guard.is_awake_held());
-        // Pass turn_off_display = false so automated tests never blank the developer monitor.
+        assert!(!guard.is_overlay_active());
+        assert!(!turn_off_monitor_now());
+        // Pass black_overlay = false so automated tests never open an overlay window.
         guard.enable(false);
         for _ in 0..20 {
             if guard.is_awake_held() {
@@ -914,6 +1318,7 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(guard.is_awake_held());
+        assert!(!guard.is_overlay_active());
         guard.disable();
         for _ in 0..20 {
             if !guard.is_awake_held() {
@@ -923,5 +1328,13 @@ mod tests {
         }
         assert!(!guard.is_awake_held());
         drop(guard);
+    }
+
+    #[test]
+    fn test_collect_power_telemetry_returns_valid_shape() {
+        let tel = collect_power_telemetry();
+        if let Some(pct) = tel.battery_percent {
+            assert!(pct <= 100);
+        }
     }
 }

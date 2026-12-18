@@ -952,6 +952,160 @@ pub fn list_local_codex_conversations_in(sessions_dir: &Path) -> Vec<AcpConversa
     out
 }
 
+/// Finds an OpenAI Codex rollout `.jsonl` file under `~/.codex/sessions` matching `session_id` (`EC-107`).
+pub fn find_codex_rollout_path(session_id: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let sessions_dir = PathBuf::from(home).join(".codex").join("sessions");
+    find_codex_rollout_path_in(&sessions_dir, session_id)
+}
+
+pub fn find_codex_rollout_path_in(sessions_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    let target = session_id.trim();
+    if target.is_empty() || !sessions_dir.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    collect_codex_rollout_files(sessions_dir, 0, &mut files);
+    for f in &files {
+        if let Some(stem) = f.file_stem().and_then(|s| s.to_str()) {
+            if stem == target || stem.ends_with(target) {
+                return Some(f.clone());
+            }
+        }
+    }
+    for f in files {
+        if let Some(summary) = parse_codex_rollout_summary(&f) {
+            if summary.session_id == target {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// Parses a full OpenAI Codex rollout JSONL file into normalized Gravity Remote WS events (`EC-107`).
+pub fn load_codex_jsonl_messages_from_path(path: &Path) -> Result<Vec<Value>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Failed opening Codex rollout JSONL: {}", e))?;
+    let reader = StdBufReader::new(file);
+    let mut events = Vec::new();
+    let mut turn_open = false;
+
+    for raw_line in reader.lines() {
+        let Ok(line) = raw_line else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let payload = val.get("payload").unwrap_or(&val);
+
+        match kind {
+            "event_msg" => {
+                let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match ptype {
+                    "user_message" => {
+                        if let Some(txt) = payload
+                            .get("message")
+                            .or_else(|| payload.get("text"))
+                            .and_then(|v| v.as_str())
+                        {
+                            if !txt.trim().is_empty() {
+                                if turn_open {
+                                    events.push(json!({ "type": "turn_complete", "finish_reason": "end_turn" }));
+                                    turn_open = false;
+                                }
+                                events.push(json!({ "type": "user_message", "text": txt }));
+                            }
+                        }
+                    }
+                    "agent_reasoning" => {
+                        if let Some(txt) = payload.get("text").and_then(|v| v.as_str()) {
+                            if !txt.is_empty() {
+                                events.push(json!({ "type": "thought_delta", "text": txt }));
+                                turn_open = true;
+                            }
+                        }
+                    }
+                    "agent_message" => {
+                        if let Some(txt) = payload.get("message").or_else(|| payload.get("text")).and_then(|v| v.as_str()) {
+                            if !txt.is_empty() {
+                                events.push(json!({ "type": "text_delta", "text": txt }));
+                                turn_open = true;
+                            }
+                        }
+                    }
+                    "turn_complete" if turn_open => {
+                        events.push(json!({ "type": "turn_complete", "finish_reason": "end_turn" }));
+                        turn_open = false;
+                    }
+                    _ => {}
+                }
+            }
+            "response_item" => {
+                let item_type = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                if item_type == "function_call" || item_type == "custom_tool_call" {
+                    let call_id = payload.get("call_id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
+                    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+                    let args_val = payload
+                        .get("arguments")
+                        .and_then(|a| a.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).or_else(|| Some(a.clone())))
+                        .unwrap_or(Value::Null);
+                    events.push(json!({
+                        "type": "tool_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "args": args_val,
+                        "status": "completed",
+                    }));
+                    turn_open = true;
+                } else if item_type == "function_call_output" {
+                    let call_id = payload.get("call_id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
+                    let out = payload.get("output").and_then(|v| v.as_str()).unwrap_or("").chars().take(600).collect::<String>();
+                    events.push(json!({
+                        "type": "tool_call_update",
+                        "call_id": call_id,
+                        "status": "completed",
+                        "output_preview": out,
+                    }));
+                } else if role == "user" {
+                    if let Some(arr) = payload.get("content").and_then(|v| v.as_array()) {
+                        let txt = arr.iter().filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n");
+                        if !txt.trim().is_empty() {
+                            events.push(json!({ "type": "user_message", "text": txt }));
+                        }
+                    }
+                } else if role == "assistant" {
+                    if let Some(arr) = payload.get("content").and_then(|v| v.as_array()) {
+                        let txt = arr.iter().filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("");
+                        if !txt.is_empty() {
+                            events.push(json!({ "type": "text_delta", "text": txt }));
+                            turn_open = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if turn_open {
+        events.push(json!({ "type": "turn_complete", "finish_reason": "end_turn" }));
+    }
+    Ok(events)
+}
+
+pub fn load_codex_jsonl_messages(session_id: &str) -> Result<Vec<Value>, String> {
+    let path = find_codex_rollout_path(session_id)
+        .ok_or_else(|| format!("Codex rollout JSONL not found for '{}'", session_id))?;
+    load_codex_jsonl_messages_from_path(&path)
+}
+
 fn parse_codex_rollout_summary(path: &Path) -> Option<AcpConversationSummary> {
     let file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok();
@@ -1253,5 +1407,34 @@ mod tests {
         assert!(saved.contains("trust_level = \"trusted\""));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec107_load_codex_jsonl_messages_full_replay() {
+        let dir = std::env::temp_dir().join(format!("gr_codex_full_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rollout-2026-12-18-cdx1.jsonl");
+        let lines = [
+            json!({"type":"session_meta","payload":{"id":"cdx1","cwd":"D:\\App"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"Inspect cargo clippy"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_reasoning","text":"Checking workspace lints"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"fc_1","name":"shell","arguments":"{\"cmd\":\"cargo clippy\"}"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"fc_1","output":"0 warnings"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"All clean."}}),
+            json!({"type":"event_msg","payload":{"type":"turn_complete"}}),
+        ];
+        let body = lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n");
+        fs::write(&file, body).unwrap();
+
+        let events = load_codex_jsonl_messages_from_path(&file).unwrap();
+        assert!(events.iter().any(|e| e["type"] == "user_message" && e["text"] == "Inspect cargo clippy"));
+        assert!(events.iter().any(|e| e["type"] == "thought_delta" && e["text"] == "Checking workspace lints"));
+        assert!(events.iter().any(|e| e["type"] == "tool_call" && e["call_id"] == "fc_1"));
+        assert!(events.iter().any(|e| e["type"] == "tool_call_update" && e["output_preview"] == "0 warnings"));
+        assert!(events.iter().any(|e| e["type"] == "text_delta" && e["text"] == "All clean."));
+        assert!(events.iter().any(|e| e["type"] == "turn_complete"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

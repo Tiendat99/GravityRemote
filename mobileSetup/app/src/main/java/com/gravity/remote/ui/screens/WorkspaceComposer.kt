@@ -561,7 +561,8 @@ internal fun WorkspaceComposer(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .border(0.5.dp, palette.border.copy(alpha = 0.4f), RoundedCornerShape(28.dp)),
         shape = RoundedCornerShape(28.dp),
         color = palette.panelSurface,
         tonalElevation = 0.dp,
@@ -750,7 +751,7 @@ internal fun WorkspaceComposer(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(palette.panelElevated)
                             .clickable { showToolsSheet = true },

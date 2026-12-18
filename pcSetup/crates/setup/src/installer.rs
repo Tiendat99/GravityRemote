@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use gravity_remote_core::agy;
 use gravity_remote_core::config::{
-    app_data_dir, install_dir, installed_agent_exe, load_or_default_config, save_config,
-    BridgeConfig,
+    app_data_dir, check_portable_write_access, install_dir, installed_agent_exe,
+    load_or_default_config, portable_root_dir, save_config, BridgeConfig,
 };
 use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::network;
 use gravity_remote_core::startup;
 use gravity_remote_core::system_check;
 use gravity_remote_core::updater;
-use gravity_remote_core::win::{clean_windows_path, run_hidden_powershell};
+use gravity_remote_core::win::{clean_windows_path, rename_retrying, run_hidden_powershell};
 use gravity_remote_core::APP_VERSION;
 
 #[derive(Debug, Clone)]
@@ -151,6 +151,10 @@ where
     // Step 1: System check
     emit(&mut on_step, "system", t_sys, "running", "");
     if let Err(e) = system_check::check_windows_os() {
+        emit(&mut on_step, "system", t_sys, "error", &e);
+        return Err(e);
+    }
+    if let Err(e) = check_portable_write_access() {
         emit(&mut on_step, "system", t_sys, "error", &e);
         return Err(e);
     }
@@ -330,6 +334,77 @@ where
     })
 }
 
+pub fn perform_portable_zip_update<F>(
+    target_dir: &Path,
+    wait_pid: Option<u32>,
+    mut log: F,
+) -> Result<UpgradeOutcome, String>
+where
+    F: FnMut(&str),
+{
+    let previous_version = startup::read_installed_version();
+    let cfg = load_or_default_config();
+    let lang = Lang::from_code(&cfg.language);
+    if let Some(pid) = wait_pid {
+        log(&match lang {
+            Lang::Vi => format!("Đang chờ tiến trình cũ (PID {}) thoát...", pid),
+            Lang::En => format!("Waiting for previous process (PID {}) to exit...", pid),
+        });
+        startup::wait_for_pid_exit(pid, Duration::from_secs(12));
+    }
+    let _ = startup::stop_all_running_services_and_listeners(Some(cfg.port), true);
+
+    let current_exe = env::current_exe().map_err(|e| format!("Failed locating staged exe: {}", e))?;
+    let target_exe = {
+        let primary = target_dir.join("GravityRemote.exe");
+        if primary.is_file() || target_dir.join("data").is_dir() {
+            primary
+        } else {
+            target_dir.join("Gravity Remote Setup.exe")
+        }
+    };
+    let backup_exe = target_exe.with_extension("exe.bak");
+    let _ = fs::remove_file(&backup_exe);
+
+    let had_existing = target_exe.is_file();
+    if had_existing {
+        rename_retrying(&target_exe, &backup_exe)?;
+    }
+
+    if let Err(err) = copy_with_retry(&current_exe, &target_exe) {
+        if had_existing && backup_exe.is_file() {
+            let _ = rename_retrying(&backup_exe, &target_exe);
+        }
+        return Err(err);
+    }
+
+    if backup_exe.is_file() {
+        let _ = fs::remove_file(&backup_exe);
+    }
+
+    if cfg.auto_start {
+        let _ = startup::register_startup_task(&target_exe);
+    }
+
+    log(&match lang {
+        Lang::Vi => format!(
+            "Đã cập nhật Portable v{} thành công tại {} (giữ nguyên 100% thư mục data/).",
+            APP_VERSION,
+            target_dir.display()
+        ),
+        Lang::En => format!(
+            "Updated Portable v{} at {} (100% of data/ preserved).",
+            APP_VERSION,
+            target_dir.display()
+        ),
+    });
+
+    Ok(UpgradeOutcome {
+        previous_version,
+        new_version: APP_VERSION.to_string(),
+    })
+}
+
 fn install_binaries_and_task<F>(
     cfg: &BridgeConfig,
     include_installed_setup_stop: bool,
@@ -340,19 +415,12 @@ fn install_binaries_and_task<F>(
 where
     F: FnMut(&str),
 {
-    if cfg.pairing_pin.len() != 6 || !cfg.pairing_pin.chars().all(|c| c.is_ascii_digit()) {
-        return Err(lang
-            .tr(
-                "Mã PIN ghép đôi phải gồm đúng 6 chữ số.",
-                "Pairing PIN must be exactly 6 digits.",
-            )
-            .to_string());
-    }
     if cfg.port == 0 {
         return Err(lang
             .tr("Cổng kết nối phải nằm trong khoảng 1..=65535.", "Port must be in 1..=65535.")
             .to_string());
     }
+    check_portable_write_access()?;
 
     if let Some(pid) = wait_pid {
         log(&match lang {
@@ -364,13 +432,11 @@ where
 
     let cfg_path = save_config(cfg)?;
     log(&match lang {
-        Lang::Vi => format!("Đã lưu cấu hình tại {}", cfg_path.display()),
-        Lang::En => format!("Saved configuration at {}", cfg_path.display()),
+        Lang::Vi => format!("Đã lưu cấu hình Portable tại {}", cfg_path.display()),
+        Lang::En => format!("Saved Portable configuration at {}", cfg_path.display()),
     });
 
-    let dir = install_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating install dir: {}", e))?;
-
+    let dir = portable_root_dir();
     let current_exe = env::current_exe().map_err(|e| format!("Failed locating current exe: {}", e))?;
     let agent_dst = installed_agent_exe();
     let setup_dst = startup::installed_setup_exe();
@@ -383,20 +449,18 @@ where
         log(&item);
     }
 
-    if !paths_match(&current_exe, &agent_dst) {
-        copy_with_retry(&current_exe, &agent_dst)?;
-    }
-    if !paths_match(&current_exe, &setup_dst) {
+    // In Portable ZIP mode we keep only the single executable inside `dir` without copying into LocalAppData.
+    if paths_match(&current_exe, &agent_dst) {
+        log(&match lang {
+            Lang::Vi => format!("Đang chạy chế độ Portable v{} tại {}", APP_VERSION, dir.display()),
+            Lang::En => format!("Running Portable mode v{} at {}", APP_VERSION, dir.display()),
+        });
+    } else if !paths_match(&current_exe, &setup_dst) {
         copy_with_retry(&current_exe, &setup_dst)?;
     }
-    startup::write_installed_version(APP_VERSION)?;
-    log(&match lang {
-        Lang::Vi => format!("Đã cài đặt Gravity Remote v{} tại {}", APP_VERSION, dir.display()),
-        Lang::En => format!("Installed Gravity Remote v{} at {}", APP_VERSION, dir.display()),
-    });
 
     if cfg.auto_start {
-        startup::register_startup_task(&agent_dst)?;
+        startup::register_startup_task(&current_exe)?;
         log(&match lang {
             Lang::Vi => format!("Đã bật tự khởi động cùng Windows ('{}').", startup::TASK_NAME),
             Lang::En => format!("Enabled Windows logon autostart ('{}').", startup::TASK_NAME),
@@ -406,8 +470,6 @@ where
         log(lang.tr("Đã tắt tự khởi động theo cấu hình.", "Autostart disabled per config."));
     }
 
-    let _ = startup::register_arp_uninstall_entry(&setup_dst, &dir, APP_VERSION);
-    let _ = create_start_menu_shortcut(&setup_dst);
     Ok(())
 }
 
@@ -580,6 +642,7 @@ fn start_menu_shortcut_path() -> Option<PathBuf> {
     })
 }
 
+#[allow(dead_code)]
 fn create_start_menu_shortcut(target_exe: &Path) -> Result<(), String> {
     let Some(lnk) = start_menu_shortcut_path() else {
         return Ok(());

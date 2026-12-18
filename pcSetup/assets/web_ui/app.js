@@ -3,10 +3,10 @@
   const I18N = {
     vi: {
       pairTitle: "Kết nối với máy tính",
-      pairSub: "Nhập địa chỉ máy tính và mã PIN 6 chữ số để bắt đầu.",
-      lblServer: "Địa chỉ máy chủ",
-      lblPin: "Mã PIN ghép đôi (6 số)",
-      pairBtn: "Kết nối",
+      pairSub: "Quét mã QR PWA Magic-Link trên ứng dụng Gravity Remote PC để ghép đôi tự động.",
+      pairWaitingSas: "Kiểm tra mã SAS 6 ký tự trên PC và bấm Chấp nhận:",
+      pairNoCrypto: "Trình duyệt cần ngữ cảnh bảo mật HTTPS (Tailscale Serve) hoặc localhost để hoàn tất Magic-Link.",
+      pairRejected: "Yêu cầu ghép đôi đã bị từ chối hoặc hết hạn. Hãy quét lại mã QR mới trên PC.",
       newChat: "+ Cuộc trò chuyện mới",
       newChatTitle: "Cuộc trò chuyện mới",
       searchPh: "Tìm cuộc trò chuyện...",
@@ -75,10 +75,10 @@
     },
     en: {
       pairTitle: "Connect to Computer",
-      pairSub: "Enter your computer URL and 6-digit pairing PIN to start.",
-      lblServer: "Server address",
-      lblPin: "Pairing PIN (6 digits)",
-      pairBtn: "Connect",
+      pairSub: "Scan the PWA Magic-Link QR code on Gravity Remote PC to pair automatically.",
+      pairWaitingSas: "Verify this 6-char SAS code on your PC and click Accept:",
+      pairNoCrypto: "Browser requires HTTPS (Tailscale Serve) or localhost secure context for Magic-Link.",
+      pairRejected: "Pairing request rejected or expired. Scan a fresh QR code on PC.",
       newChat: "+ New chat",
       newChatTitle: "New conversation",
       searchPh: "Search conversations...",
@@ -237,9 +237,7 @@
     const tr = t();
     $("pair-title").textContent = tr.pairTitle;
     $("pair-sub").textContent = tr.pairSub;
-    $("lbl-server").textContent = tr.lblServer;
-    $("lbl-pin").textContent = tr.lblPin;
-    $("pair-btn").textContent = tr.pairBtn;
+    if ($("lbl-sas-prompt")) $("lbl-sas-prompt").textContent = tr.pairWaitingSas;
     $("btn-new-chat").textContent = tr.newChat;
     $("history-search").placeholder = tr.searchPh;
     $("btn-open-diff").textContent = tr.diffBtn;
@@ -318,17 +316,11 @@
 
   const pairScreen = $("pair-screen");
   const mainScreen = $("main-screen");
-  const pairUrlInput = $("pair-url");
-  const pairPinInput = $("pair-pin");
   const pairErr = $("pair-error");
-
-  pairUrlInput.value = state.baseUrl;
-  if (qs.get("pin")) {
-    pairPinInput.value = qs.get("pin");
-    try {
-      const cleanUrl = window.location.pathname + window.location.hash;
-      window.history.replaceState({}, document.title, cleanUrl);
-    } catch {}
+  const pairSasBox = $("pair-sas-box");
+  const pairSasCode = $("pair-sas-code");
+  if (!state.baseUrl && /^https?:/i.test(window.location.origin)) {
+    state.baseUrl = window.location.origin;
   }
 
   function setDrawerOpen(open) {
@@ -361,7 +353,7 @@
     const text = await res.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-    if (res.status === 401 && path !== "/api/pair") {
+    if (res.status === 401 && !path.startsWith("/api/pair")) {
       showPairScreen(t().sessionExpired);
       throw new Error("Unauthorized");
     }
@@ -554,32 +546,70 @@
     showPanel("chat");
   }
 
-  $("pair-btn").addEventListener("click", async () => {
+  async function computeMagicHmacHex(otpt, challengeId, deviceName) {
+    const enc = new TextEncoder();
+    const key = await window.crypto.subtle.importKey(
+      "raw",
+      enc.encode(otpt),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await window.crypto.subtle.sign(
+      "HMAC",
+      key,
+      enc.encode(`${challengeId}:${deviceName}`),
+    );
+    return Array.from(new Uint8Array(sig))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  async function runPwaMagicLink(challengeId, otpt) {
     pairErr.classList.add("hidden");
-    const url = pairUrlInput.value.trim().replace(/\/+$/, "");
-    const pin = pairPinInput.value.trim();
-    if (!url || pin.length !== 6) {
-      pairErr.textContent = t().invalidPair;
-      pairErr.classList.remove("hidden");
+    if (pairSasBox) pairSasBox.classList.add("hidden");
+    if (!window.crypto || !window.crypto.subtle) {
+      showPairScreen(t().pairNoCrypto);
       return;
     }
-    const btn = $("pair-btn");
-    setBtnSpin(btn, true, t().connecting);
+    const baseUrl = (state.baseUrl || window.location.origin).replace(/\/+$/, "");
+    state.baseUrl = baseUrl;
+    const deviceName = "Gravity PWA (" + (navigator.platform || "Web") + ")";
     try {
-      state.baseUrl = url;
-      const data = await api("/api/pair", {
+      const hmacHex = await computeMagicHmacHex(otpt, challengeId, deviceName);
+      const ex = await api("/api/pair/pwa/exchange", {
         method: "POST",
-        body: JSON.stringify({ pin, device_name: "PWA Browser" }),
+        body: JSON.stringify({
+          challenge_id: challengeId,
+          otpt,
+          hmac: hmacHex,
+          device_name: deviceName,
+        }),
       });
-      saveAuth(url, data.access_token);
-      await showMainScreen();
+      if (pairSasBox && pairSasCode) {
+        pairSasCode.textContent = ex.sas || "------";
+        pairSasBox.classList.remove("hidden");
+      }
+      for (let i = 0; i < 100; i++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const res = await fetch(`${baseUrl}/api/pair/v2/poll/${encodeURIComponent(ex.challenge_id)}`);
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 200 && data && data.access_token) {
+          if (pairSasBox) pairSasBox.classList.add("hidden");
+          saveAuth(baseUrl, data.access_token);
+          await showMainScreen();
+          return;
+        }
+        if (res.status === 403 || res.status === 404) {
+          throw new Error(t().pairRejected);
+        }
+      }
+      throw new Error(t().pairRejected);
     } catch (e) {
-      pairErr.textContent = e.message;
-      pairErr.classList.remove("hidden");
-    } finally {
-      setBtnSpin(btn, false);
+      if (pairSasBox) pairSasBox.classList.add("hidden");
+      showPairScreen(e.message || t().pairRejected);
     }
-  });
+  }
 
   $("btn-unpair").addEventListener("click", () => {
     saveAuth(state.baseUrl, "");
@@ -3108,6 +3138,22 @@
   applyLang();
   restoreComposerDraft();
   updateWorktreeUi();
-  if (state.token) showMainScreen().catch(() => showPairScreen(""));
-  else showPairScreen("");
+  let magicPairParts = null;
+  if (window.location.hash && window.location.hash.startsWith("#pair=")) {
+    const frag = window.location.hash.slice("#pair=".length).trim();
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch {}
+    const dot = frag.indexOf(".");
+    if (dot > 0 && dot < frag.length - 1) {
+      magicPairParts = [frag.slice(0, dot), frag.slice(dot + 1)];
+    }
+  }
+  if (magicPairParts) {
+    runPwaMagicLink(magicPairParts[0], magicPairParts[1]);
+  } else if (state.token) {
+    showMainScreen().catch(() => showPairScreen(""));
+  } else {
+    showPairScreen("");
+  }
 })();

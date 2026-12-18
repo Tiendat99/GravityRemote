@@ -2,7 +2,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use gravity_remote_agent::self_tests;
-use gravity_remote_core::config::{app_data_dir, load_or_default_config, save_config, BridgeConfig};
+use gravity_remote_core::config::{
+    app_data_dir, load_or_default_config, portable_exe_path, portable_root_dir, save_config,
+    BridgeConfig,
+};
 use gravity_remote_core::diagnostics::{self, DiagnosticReport};
 use gravity_remote_core::i18n::Lang;
 use gravity_remote_core::startup;
@@ -20,6 +23,8 @@ pub struct CliFlags {
     pub test_all: bool,
     pub silent_install: bool,
     pub auto_update: bool,
+    pub apply_portable_update: bool,
+    pub target_dir: Option<PathBuf>,
     pub check_update: bool,
     pub open_updates: bool,
     pub reopen_gui: bool,
@@ -29,7 +34,6 @@ pub struct CliFlags {
     pub json: bool,
     pub force_cli: bool,
     pub port: Option<u16>,
-    pub pin: Option<String>,
     pub roots: Vec<String>,
     pub keep_awake: bool,
     pub no_autostart: bool,
@@ -47,6 +51,11 @@ pub fn parse_cli_flags(args: &[String]) -> Result<CliFlags, String> {
             "--test-all" => f.test_all = true,
             "--silent" | "--install" | "-y" | "--yes" => f.silent_install = true,
             "--auto-update" => f.auto_update = true,
+            "--apply-portable-update" => f.apply_portable_update = true,
+            "--target-dir" => {
+                let v = it.next().ok_or("Missing value for --target-dir")?;
+                f.target_dir = Some(PathBuf::from(v));
+            }
             "--check-update" => f.check_update = true,
             "--open-updates" => f.open_updates = true,
             "--reopen-gui" => f.reopen_gui = true,
@@ -73,11 +82,7 @@ pub fn parse_cli_flags(args: &[String]) -> Result<CliFlags, String> {
                 f.port = Some(p);
             }
             "--pin" => {
-                let v = it.next().ok_or("Missing value for --pin")?;
-                if v.len() != 6 || !v.chars().all(|c| c.is_ascii_digit()) {
-                    return Err("PIN must be 6 digits".to_string());
-                }
-                f.pin = Some(v.clone());
+                return Err("Static 6-digit PIN pairing was removed in v2.5.0. Use QR pairing v2 instead.".to_string());
             }
             "--root" => {
                 let v = it.next().ok_or("Missing value for --root")?;
@@ -101,6 +106,7 @@ pub fn has_cli_action(f: &CliFlags) -> bool {
         || f.test_all
         || f.silent_install
         || f.auto_update
+        || f.apply_portable_update
         || f.check_update
         || f.uninstall
         || f.json
@@ -146,6 +152,44 @@ pub fn run_cli(f: CliFlags) -> i32 {
         };
     }
 
+    if f.apply_portable_update {
+        let target = f.target_dir.clone().unwrap_or_else(portable_root_dir);
+        return match installer::perform_portable_zip_update(&target, f.wait_pid, |msg| {
+            println!("[PORTABLE-UPDATE] {}", msg)
+        }) {
+            Ok(outcome) => {
+                let target_exe = target.join("GravityRemote.exe");
+                let launch_exe = if target_exe.is_file() {
+                    target_exe
+                } else {
+                    portable_exe_path()
+                };
+                if launch_exe.is_file() {
+                    let _ = spawn_hidden_detached(
+                        &launch_exe.to_string_lossy(),
+                        &["--agent", "--tray"],
+                        launch_exe.parent(),
+                    );
+                    if f.reopen_gui {
+                        let prev = outcome
+                            .previous_version
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let _ = spawn_hidden_detached(
+                            &launch_exe.to_string_lossy(),
+                            &["--open-updates", "--upgraded-from", &prev],
+                            launch_exe.parent(),
+                        );
+                    }
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("[ERROR] {}", e);
+                1
+            }
+        };
+    }
+
     if f.auto_update {
         return match installer::perform_auto_upgrade(f.wait_pid, |msg| {
             println!("[AUTO-UPDATE] {}", msg)
@@ -180,9 +224,6 @@ pub fn run_cli(f: CliFlags) -> i32 {
     let mut cfg = load_or_default_config();
     if let Some(p) = f.port {
         cfg.port = p;
-    }
-    if let Some(pin) = f.pin.clone() {
-        cfg.pairing_pin = pin;
     }
     if !f.roots.is_empty() {
         cfg.allowed_roots = f.roots.clone();
@@ -293,14 +334,13 @@ pub fn run_interactive_cli(cfg: BridgeConfig) -> i32 {
         }
     }
     println!(
-        "\nPairing PIN: {} | Config: {}",
-        cfg.pairing_pin,
+        "\nQR Pairing v2 ready in Setup GUI | Config: {}",
         app_data_dir().join("config.json").display()
     );
     if failed { 1 } else { 0 }
 }
 
-fn print_human_report(cfg: &BridgeConfig, r: &DiagnosticReport) {
+fn print_human_report(_cfg: &BridgeConfig, r: &DiagnosticReport) {
     println!("==================================================================");
     println!("  Gravity Remote Setup :: System & Connection Diagnostic");
     println!("==================================================================");
@@ -320,8 +360,8 @@ fn print_human_report(cfg: &BridgeConfig, r: &DiagnosticReport) {
     for u in &r.preflight.tailscale_urls {
         println!("  Tailscale URL : {}", u);
     }
-    println!("  Pairing PIN   : {}", cfg.pairing_pin);
-    println!("  Install Dir   : {}", r.preflight.install_dir);
+    println!("  Pairing       : QR v2 Only (120s OTPT + SAS)");
+    println!("  Portable Dir  : {}", r.preflight.install_dir);
     println!("==================================================================");
 }
 
@@ -330,19 +370,20 @@ fn print_help() {
         "Gravity Remote Setup v{}
 
 USAGE:
-  \"Gravity Remote Setup.exe\" [OPTIONS]
+  \"GravityRemote.exe\" [OPTIONS]
 
 OPTIONS:
-  (no options)           Launch Setup Wizard & Diagnostics GUI
+  (no options)           Launch Setup & Control GPUI Dashboard
   --check-only           Inspect PC readiness without modifying system
   --test-all             Run full preflight + live LAN/Auth/ACP/Replay edge-case suite
-  --install, --silent    Unattended setup: install Agent, Firewall Private rule, Startup task
+  --install, --silent    Portable setup: save config, Firewall Private rule, Startup task
+  --apply-portable-update Update Portable host binary in-place (preserving data/)
+  --target-dir <DIR>     Target portable directory for --apply-portable-update
   --auto-update          Stop & upgrade all running listeners/services to this version
   --check-update         Query GitHub Releases for a newer version (manual check)
   --open-updates         Open Setup GUI directly on the Updates tab
-  --uninstall            Stop Agent, remove Startup task, Firewall rule, and installed files
+  --uninstall            Stop Agent, remove Startup task and Firewall rule
   --port <PORT>          Bridge port (default: 8765)
-  --pin <6-DIGITS>       Set explicit 6-digit pairing PIN
   --root <PATH>          Set allowed workspace root (repeatable)
   --keep-awake           Disable AC sleep timeout
   --no-autostart         Do not register Windows logon task

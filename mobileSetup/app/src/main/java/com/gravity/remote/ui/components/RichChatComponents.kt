@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -110,6 +111,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gravity.remote.data.model.ChatItem
 import com.gravity.remote.data.model.PlanStepItem
+import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -592,7 +594,120 @@ private suspend fun shareLoadedImage(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+data class ParsedChoiceOption(
+    val index: Int,
+    val text: String,
+    val isRecommended: Boolean,
+)
+
+data class ExtractedBracketedChoices(
+    val bodyMarkdown: String,
+    val options: List<ParsedChoiceOption>,
+)
+
+private val LEADING_OPTION_PREFIX_REGEX = Regex("^\\s*(?:[-*•]\\s+)?(?:\\[(\\d+)]|(\\d+)[.)])\\s+")
+private val RECOMMENDED_TAG_REGEX = Regex("\\((?:recommended|đề xuất|khuyến nghị)\\)", RegexOption.IGNORE_CASE)
+private val BRACKETED_CHOICE_LINE_REGEX = Regex("^(?:[-*•]\\s+)?\\[(\\d{1,2})]\\s+(.+)$")
+
+fun parseChoiceOption(raw: String, fallbackIndex: Int): ParsedChoiceOption {
+    var working = raw.trim()
+    var index = fallbackIndex
+    val prefixMatch = LEADING_OPTION_PREFIX_REGEX.find(working)
+    if (prefixMatch != null && prefixMatch.range.first == 0) {
+        val numStr = prefixMatch.groupValues[1].ifBlank { prefixMatch.groupValues[2] }
+        index = numStr.toIntOrNull() ?: fallbackIndex
+        working = working.substring(prefixMatch.range.last + 1).trim()
+    }
+    val recommended = RECOMMENDED_TAG_REGEX.containsMatchIn(working)
+    if (recommended) {
+        working = working.replace(RECOMMENDED_TAG_REGEX, "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+    return ParsedChoiceOption(
+        index = index,
+        text = working.ifBlank { raw.trim() },
+        isRecommended = recommended,
+    )
+}
+
+/**
+ * Splits bracketed choice options (`• [1] (Recommended) ...`, `[2] ...`) from an assistant
+ * markdown message so they render once as interactive choice cards without duplicating raw bullets.
+ */
+fun splitBracketedChoices(markdown: String): ExtractedBracketedChoices = runCatching {
+    if (markdown.isBlank()) return@runCatching ExtractedBracketedChoices(markdown, emptyList())
+    val lines = markdown.replace("\r\n", "\n").lines()
+    var inFence = false
+    val candidateBullets = mutableListOf<Pair<Int, String>>()
+    val optionLineIndices = HashSet<Int>()
+    var currentNum: Int? = null
+    val currentBuf = StringBuilder()
+
+    fun flushCurrent() {
+        val num = currentNum ?: return
+        val txt = currentBuf.toString().trim()
+        if (txt.isNotEmpty()) {
+            candidateBullets += num to txt
+        }
+        currentNum = null
+        currentBuf.clear()
+    }
+
+    lines.forEachIndexed { idx, rawLine ->
+        val trimmed = rawLine.trim()
+        if (trimmed.startsWith("```")) {
+            inFence = !inFence
+            flushCurrent()
+            return@forEachIndexed
+        }
+        if (inFence) return@forEachIndexed
+
+        val m = BRACKETED_CHOICE_LINE_REGEX.matchEntire(trimmed)
+        if (m != null) {
+            flushCurrent()
+            val n = m.groupValues[1].toIntOrNull()
+            val rest = m.groupValues[2].trim()
+            if (n != null && n in 1..9 && rest.isNotBlank()) {
+                currentNum = n
+                currentBuf.append(rest)
+                optionLineIndices += idx
+            }
+        } else if (currentNum != null && trimmed.isNotEmpty() &&
+            !trimmed.startsWith("#") &&
+            !trimmed.startsWith(">") &&
+            !Regex("^[-*]\\s+").containsMatchIn(trimmed)
+        ) {
+            currentBuf.append(' ').append(trimmed)
+            optionLineIndices += idx
+        } else if (trimmed.isEmpty()) {
+            flushCurrent()
+        }
+    }
+    flushCurrent()
+
+    if (candidateBullets.size !in 2..6) {
+        return@runCatching ExtractedBracketedChoices(markdown, emptyList())
+    }
+    val seen = linkedSetOf<String>()
+    val parsed = candidateBullets.mapNotNull { (num, text) ->
+        val p = parseChoiceOption("[$num] $text", num)
+        if (seen.add(p.text.lowercase())) p else null
+    }
+    if (parsed.size !in 2..6) {
+        return@runCatching ExtractedBracketedChoices(markdown, emptyList())
+    }
+    val cleanedBody = lines
+        .filterIndexed { idx, _ -> idx !in optionLineIndices }
+        .joinToString("\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+    ExtractedBracketedChoices(bodyMarkdown = cleanedBody, options = parsed)
+}.getOrDefault(ExtractedBracketedChoices(markdown, emptyList()))
+
+fun extractBracketedChoices(markdown: String): List<ParsedChoiceOption> =
+    splitBracketedChoices(markdown).options
+
 @Composable
 fun InteractiveChoiceCard(
     item: ChatItem.ChoicePrompt,
@@ -600,41 +715,50 @@ fun InteractiveChoiceCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
+    val strings = GravityStrings.current
     val selections = remember(item.id) { mutableStateMapOf<Int, Set<String>>() }
     var customOther by remember(item.id) { mutableStateOf("") }
+    var showOtherInput by remember(item.id) { mutableStateOf(false) }
     val submitted = !item.submittedSummary.isNullOrBlank()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(palette.panelSurface)
-            .border(1.dp, if (submitted) palette.okBorder else palette.accentBorder, RoundedCornerShape(16.dp))
+            .border(1.dp, if (submitted) palette.okBorder else palette.border, RoundedCornerShape(18.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item.questions.forEachIndexed { qIdx, q ->
+            val dedupedOptions = remember(q.options) {
+                val seen = linkedSetOf<String>()
+                q.options.mapNotNull { raw ->
+                    val t = raw.trim()
+                    if (t.isNotEmpty() && seen.add(t.lowercase())) t else null
+                }
+            }
             Text(
                 text = q.question,
-                fontSize = 14.sp,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
             )
             val chosen = selections[qIdx].orEmpty()
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                q.options.forEach { opt ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                dedupedOptions.forEachIndexed { optIdx, opt ->
+                    val parsed = remember(opt, optIdx) { parseChoiceOption(opt, optIdx + 1) }
                     val isSelected = chosen.contains(opt)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
                             .background(if (isSelected) palette.accentContainer else palette.panelElevated)
                             .border(
-                                1.dp,
-                                if (isSelected) palette.accentBorder else palette.border.copy(alpha = 0.6f),
-                                RoundedCornerShape(99.dp),
+                                width = if (isSelected) 1.2.dp else 0.75.dp,
+                                color = if (isSelected) palette.accentBorder else palette.border.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(16.dp),
                             )
                             .clickable(enabled = !submitted) {
                                 selections[qIdx] = if (q.isMultiSelect) {
@@ -643,19 +767,67 @@ fun InteractiveChoiceCard(
                                     setOf(opt)
                                 }
                             }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
-                        if (isSelected) {
-                            Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.onAccentContainer, modifier = Modifier.size(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) palette.accent
+                                    else palette.panelSurface,
+                                )
+                                .border(
+                                    width = if (isSelected) 0.dp else 1.dp,
+                                    color = if (isSelected) Color.Transparent else palette.border,
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = palette.bgCanvas,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "${parsed.index}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textSecondary,
+                                )
+                            }
                         }
-                        Text(
-                            text = opt,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
-                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (parsed.isRecommended) {
+                                Text(
+                                    text = if (strings.isVietnamese) "Đề xuất" else "Recommended",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.onOkContainer,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(palette.okContainer)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = parsed.text,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -663,25 +835,49 @@ fun InteractiveChoiceCard(
 
         if (submitted) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.okContainer.copy(alpha = 0.7f))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.ok, modifier = Modifier.size(16.dp))
                 Text(
                     text = item.submittedSummary.orEmpty(),
                     fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
                     color = palette.onOkContainer,
                 )
             }
         } else {
-            OutlinedTextField(
-                value = customOther,
-                onValueChange = { customOther = it },
-                placeholder = { Text("Nhập lựa chọn khác (tùy chọn)...", fontSize = 12.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            )
+            if (!showOtherInput && customOther.isBlank()) {
+                Text(
+                    text = if (strings.isVietnamese) "+ Nhập lựa chọn khác..." else "+ Type another response...",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showOtherInput = true }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            } else {
+                OutlinedTextField(
+                    value = customOther,
+                    onValueChange = { customOther = it },
+                    placeholder = {
+                        Text(
+                            if (strings.isVietnamese) "Nhập lựa chọn khác..." else "Enter custom answer...",
+                            fontSize = 13.sp,
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+            }
             val hasSelection = selections.values.any { it.isNotEmpty() } || customOther.isNotBlank()
             GravityPrimaryButton(
                 onClick = {
@@ -703,8 +899,171 @@ fun InteractiveChoiceCard(
                 enabled = hasSelection,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Gửi lựa chọn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (strings.isVietnamese) "Gửi lựa chọn" else "Submit selection",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
+        }
+    }
+}
+
+@Composable
+fun InlineMarkdownChoiceBar(
+    options: List<ParsedChoiceOption>,
+    onPick: (ParsedChoiceOption) -> Unit,
+    onSubmitCustom: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (options.isEmpty()) return
+    val palette = GravityTheme.colors
+    val strings = GravityStrings.current
+    var selectedIndices by remember(options) { mutableStateOf(setOf<Int>()) }
+    var showOtherInput by remember(options) { mutableStateOf(false) }
+    var customOther by remember(options) { mutableStateOf("") }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.panelSurface)
+            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        options.forEach { opt ->
+            val isSelected = selectedIndices.contains(opt.index)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (isSelected) palette.accentContainer else palette.panelElevated)
+                    .border(
+                        width = if (isSelected) 1.2.dp else 0.75.dp,
+                        color = if (isSelected) palette.accentBorder else palette.border.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    .clickable {
+                        selectedIndices = if (isSelected) selectedIndices - opt.index else selectedIndices + opt.index
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.accent else palette.panelSurface)
+                        .border(
+                            width = if (isSelected) 0.dp else 1.dp,
+                            color = if (isSelected) Color.Transparent else palette.border,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = palette.bgCanvas,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "${opt.index}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (opt.isRecommended) {
+                        Text(
+                            text = if (strings.isVietnamese) "Đề xuất" else "Recommended",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.onOkContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.okContainer)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = opt.text,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        color = if (isSelected) palette.onAccentContainer else palette.textPrimary,
+                    )
+                }
+            }
+        }
+
+        if (!showOtherInput && customOther.isBlank()) {
+            Text(
+                text = if (strings.isVietnamese) "+ Nhập lựa chọn khác..." else "+ Type another response...",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showOtherInput = true }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        } else {
+            OutlinedTextField(
+                value = customOther,
+                onValueChange = { customOther = it },
+                placeholder = {
+                    Text(
+                        if (strings.isVietnamese) "Nhập lựa chọn khác..." else "Enter custom answer...",
+                        fontSize = 13.sp,
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+        }
+
+        val canSubmit = selectedIndices.isNotEmpty() || customOther.isNotBlank()
+        GravityPrimaryButton(
+            onClick = {
+                val picked = options.filter { selectedIndices.contains(it.index) }
+                if (picked.size == 1 && customOther.isBlank()) {
+                    onPick(picked.first())
+                } else {
+                    val combined = buildString {
+                        picked.forEach { opt ->
+                            if (isNotEmpty()) append("\n")
+                            append("[${opt.index}] ${opt.text}")
+                        }
+                        if (customOther.isNotBlank()) {
+                            if (isNotEmpty()) append("\n")
+                            append(customOther.trim())
+                        }
+                    }
+                    if (combined.isNotBlank()) {
+                        onSubmitCustom?.invoke(combined) ?: picked.firstOrNull()?.let(onPick)
+                    }
+                }
+            },
+            enabled = canSubmit,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (strings.isVietnamese) "Gửi lựa chọn" else "Submit selection",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -865,6 +1224,7 @@ fun FilePreviewBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = 560.dp)
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

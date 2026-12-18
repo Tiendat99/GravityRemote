@@ -39,31 +39,18 @@ object QrPayloadParser {
         if (raw.startsWith("gravity://pair/v2", ignoreCase = true)) {
             return parsePairV2(raw)
         }
+        return null
+    }
 
-        val normalized = if (raw.startsWith("http://", ignoreCase = true) ||
-            raw.startsWith("https://", ignoreCase = true)
-        ) {
-            raw
-        } else if (raw.contains(":") && !raw.contains(" ")) {
-            "http://$raw"
-        } else {
-            return null
+    fun isLegacyPairingQr(rawInput: String): Boolean {
+        val raw = rawInput.trim()
+        if (raw.isEmpty() || raw.startsWith("gravity://pair/v2", ignoreCase = true)) {
+            return false
         }
-
-        val uri = runCatching { URI(normalized) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
-        if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
-        val port = if (uri.port in 1..65535) ":${uri.port}" else ""
-        val baseUrl = "$scheme://$host$port"
-
-        val params = parseQueryParams(uri.rawQuery)
-        val pin = params["pin"]?.takeIf { it.length == 6 && it.all { ch -> ch.isDigit() } }
-        val ts = params["ts"]?.takeIf {
-            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-        }?.trimEnd('/')
-
-        return ParsedPairingQr(baseUrl = baseUrl, pin = pin, tailscaleUrl = ts)
+        return raw.startsWith("gravity://pair", ignoreCase = true) ||
+            raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true) ||
+            (raw.contains(":") && !raw.contains(" ") && raw.contains("pin=", ignoreCase = true))
     }
 
     private fun parsePairV2(raw: String): ParsedPairingQr? {

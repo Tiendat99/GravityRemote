@@ -8,9 +8,12 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
 use gravity_remote_core::config::{
-    app_data_dir, install_dir, load_or_default_config, save_config, BridgeConfig,
+    app_data_dir, load_or_default_config, portable_exe_path, portable_root_dir, save_config,
+    write_host_status_atomic, BridgeConfig, HostStatusSnapshot,
 };
 use gravity_remote_core::i18n::Lang;
+use gravity_remote_core::network;
+use gravity_remote_core::startup;
 use gravity_remote_core::win::{
     set_current_process_priority, spawn_hidden_detached, SingleInstanceGuard,
 };
@@ -43,6 +46,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     };
 
     set_current_process_priority(initial_cfg.gaming_mode_manual);
+    let _ = startup::sync_startup_task_if_moved();
 
     let event_loop = EventLoopBuilder::<TrayCmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -54,10 +58,9 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
     let menu = Menu::new();
     let status_item = MenuItem::new(
         format!(
-            "Gravity Remote v{} · Port {}/TCP (PIN {})",
+            "Gravity Remote v{} · Port {}/TCP · QR v2",
             gravity_remote_core::APP_VERSION,
-            initial_cfg.port,
-            initial_cfg.pairing_pin
+            initial_cfg.port
         ),
         false,
         None,
@@ -86,8 +89,8 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
             .to_string()
         } else {
             lang.tr(
-                "Chế độ Tập trung (Focus Mode — Tắt màn hình, giữ PC chạy ngầm)",
-                "Focus Mode (Display off, keep PC awake for prompts)",
+                "Chế độ Tập trung (Focus Mode — Giữ PC thức, chống ngủ S0ix)",
+                "Focus Mode (Keep PC awake, anti-S0ix)",
             )
             .to_string()
         }
@@ -231,7 +234,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                 TrayCmd::ToggleFocusMode => {
                     if let Some(st) = active_state.lock().unwrap().as_ref() {
                         let next = !st.sessions.is_focus_mode();
-                        st.sessions.set_focus_mode(next, next);
+                        st.sessions.set_focus_mode(next, false);
                         focus_item.set_text(focus_label(next));
                         if next {
                             gaming_item.set_text(gaming_label(false));
@@ -330,7 +333,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                     }
                 }
                 TrayCmd::OpenDashboard => {
-                    let setup_exe = install_dir().join("Gravity Remote Setup.exe");
+                    let setup_exe = portable_exe_path();
                     if setup_exe.is_file() {
                         let _ = spawn_hidden_detached(&setup_exe.to_string_lossy(), &[], None);
                     } else {
@@ -340,7 +343,7 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                     }
                 }
                 TrayCmd::CheckUpdates => {
-                    let setup_exe = install_dir().join("Gravity Remote Setup.exe");
+                    let setup_exe = portable_exe_path();
                     if setup_exe.is_file() {
                         let _ = spawn_hidden_detached(
                             &setup_exe.to_string_lossy(),
@@ -366,14 +369,16 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                     }
                     let cfg = load_or_default_config();
                     status_item.set_text(format!(
-                        "Gravity Remote v{} · Port {}/TCP (PIN {})",
+                        "Gravity Remote v{} · Port {}/TCP · QR v2",
                         gravity_remote_core::APP_VERSION,
-                        cfg.port,
-                        cfg.pairing_pin
+                        cfg.port
                     ));
                     spawn_server_thread(cfg, Arc::clone(&server_handle), Arc::clone(&active_state));
                 }
                 TrayCmd::Quit => {
+                    if let Some(st) = active_state.lock().unwrap().as_ref() {
+                        write_portable_host_status(st, true);
+                    }
                     if let Some(tx) = server_handle.lock().unwrap().take() {
                         let _ = tx.send(());
                     }
@@ -429,6 +434,16 @@ fn spawn_server_thread(
                 None
             };
             *state_slot.lock().unwrap() = Some(state.clone());
+            write_portable_host_status(&state, false);
+
+            let status_state = state.clone();
+            let status_timer = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+                loop {
+                    interval.tick().await;
+                    write_portable_host_status(&status_state, false);
+                }
+            });
 
             tokio::select! {
                 res = run_server(state, bind_addr) => {
@@ -438,9 +453,46 @@ fn spawn_server_thread(
                 }
                 _ = rx => {}
             }
+            status_timer.abort();
             if let Some(h) = tunnel_handle {
                 h.shutdown().await;
             }
         });
     });
+}
+
+fn write_portable_host_status(state: &AppState, stopped_cleanly: bool) {
+    let cfg = state.config.read().unwrap().clone();
+    let lan_ips = network::inspect_network(cfg.port)
+        .map(|ns| ns.lan_urls(cfg.port))
+        .unwrap_or_default();
+    let providers_summary = state
+        .providers
+        .snapshot()
+        .into_iter()
+        .map(|p| format!("{}:{:?}", p.id.as_str(), p.auth_state))
+        .collect();
+    let update_status = state.host_update.lock().unwrap().status.clone();
+    let now = chrono::Utc::now().to_rfc3339();
+    let snap = HostStatusSnapshot {
+        schema_version: 1,
+        app_version: gravity_remote_core::APP_VERSION.to_string(),
+        pid: std::process::id(),
+        portable_dir: portable_root_dir().to_string_lossy().to_string(),
+        lan_port: cfg.port,
+        lan_ips,
+        pc_node_id: state.auth.pc_node_id(),
+        focus_mode: state.sessions.is_focus_mode(),
+        black_overlay_active: state.sessions.is_black_overlay_active(),
+        running_sessions_count: state.sessions.running_sessions_count(),
+        providers_summary,
+        last_update_status: update_status,
+        started_at: state
+            .sessions
+            .focus_started_at()
+            .unwrap_or_else(|| now.clone()),
+        updated_at: now,
+        stopped_cleanly,
+    };
+    let _ = write_host_status_atomic(&snap);
 }

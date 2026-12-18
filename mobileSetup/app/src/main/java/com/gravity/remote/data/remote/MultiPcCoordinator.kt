@@ -3,7 +3,7 @@ package com.gravity.remote.data.remote
 import android.content.Context
 import android.os.Build
 import com.gravity.remote.data.local.AppPreferencesRepository
-import com.gravity.remote.data.local.ConversationCacheRepository
+import java.io.File
 import com.gravity.remote.data.model.AgentMode
 import com.gravity.remote.data.model.AiProvider
 import com.gravity.remote.data.model.AppLanguage
@@ -97,7 +97,6 @@ class MultiPcCoordinator(
     private val appContext: Context,
     val prefs: AppPreferencesRepository,
     val apiClient: GravityApiClient = GravityApiClient(),
-    val conversationCache: ConversationCacheRepository = ConversationCacheRepository(appContext),
     private val tunnelBridge: TunnelBridgeBackend = NativeTunnelBridge.backend,
     private val failoverPolicy: TransportFailoverPolicy = TransportFailoverPolicy(),
     private val pairV2PollIntervalMs: Long = 1_200L,
@@ -280,11 +279,8 @@ class MultiPcCoordinator(
     private val monitorServiceRequested = AtomicBoolean(false)
 
     init {
-        scope.launch {
-            val cachedConvs = conversationCache.loadConversations()
-            if (cachedConvs.isNotEmpty()) {
-                _conversations.value = cachedConvs
-            }
+        scope.launch(Dispatchers.IO) {
+            runCatching { File(appContext.filesDir, "gravity_conversations").deleteRecursively() }
         }
         scope.launch {
             prefs.settingsFlow.collect { s ->
@@ -339,7 +335,7 @@ class MultiPcCoordinator(
                         val savedConvId = wsState.lastActiveConversationId
                             ?: savedProj?.let { wsState.lastConversationByScope["$savedPcId:$it"] }
                         if (!savedConvId.isNullOrBlank()) {
-                            restoreCachedConversationOffline(savedPcId, savedProj, savedConvId, wsState)
+                            _activeConversationId.value = savedConvId
                         }
                     }
                     _isHydrated.value = true
@@ -386,51 +382,6 @@ class MultiPcCoordinator(
                 )
             }.distinctUntilChanged().collect { snap ->
                 GravityStatusWidgetProvider.updateSnapshot(appContext, snap)
-            }
-        }
-    }
-
-    private fun restoreCachedConversationOffline(
-        pcId: String,
-        projectId: String?,
-        convId: String,
-        wsState: WorkspaceSessionState,
-    ) {
-        if (restoredInitialConversation) return
-        restoredInitialConversation = true
-        _activeConversationId.value = convId
-        val key = SessionKey(pcId, convId)
-        val pcName = _pcStates.value[pcId]?.profile?.displayName ?: pcId
-        scope.launch {
-            val cachedItems = conversationCache.loadMessages(pcId, convId)
-            val convMeta = _conversations.value.firstOrNull { it.pcId == pcId && (it.id == convId || it.activeSessionId == convId) }
-            val resolvedProj = projectId ?: convMeta?.projectId.orEmpty()
-            if (resolvedProj.isNotBlank() && _activeProjectId.value.isNullOrBlank()) {
-                _activeProjectId.value = resolvedProj
-            }
-            val scopeKey = "$pcId:$resolvedProj"
-            val model = wsState.lastModelByScope[scopeKey]
-                ?: convMeta?.model?.takeIf { it.isNotBlank() }
-                ?: _pcStates.value[pcId]?.profile?.preferredModelId.orEmpty()
-            val mode = wsState.lastModeByScope[scopeKey]
-                ?: convMeta?.mode?.takeIf { it.isNotBlank() }
-                ?: _pcStates.value[pcId]?.profile?.preferredMode
-                ?: AgentMode.DEFAULT.cliValue
-            if (cachedItems.isNotEmpty() || convMeta != null) {
-                _sessionStates.update { map ->
-                    if (map.containsKey(key)) map
-                    else map + (key to SessionLiveState(
-                        key = key,
-                        pcName = pcName,
-                        projectId = resolvedProj,
-                        projectName = convMeta?.projectName ?: resolvedProj,
-                        title = convMeta?.title.orEmpty(),
-                        model = model,
-                        mode = mode,
-                        chatItems = cachedItems,
-                    ))
-                }
-                _activeSessionKey.value = key
             }
         }
     }
@@ -659,9 +610,8 @@ class MultiPcCoordinator(
             return
         }
 
-        // 3. Cold-start / dormant / not yet loaded -> load local cache immediately & probe PC to open
+        // 3. Cold-start / dormant / not yet loaded -> hydrate directly from PC over HTTP
         scope.launch {
-            val cachedItems = conversationCache.loadMessages(target.pcId, targetConvId)
             val pcState = _pcStates.value[target.pcId]
             val pcName = pcState?.profile?.displayName ?: target.pcId
             val projId = target.projectId ?: _activeProjectId.value.orEmpty()
@@ -676,7 +626,6 @@ class MultiPcCoordinator(
                     model = pcState?.defaultModel.orEmpty(),
                     mode = pcState?.profile?.preferredMode ?: AgentMode.DEFAULT.cliValue,
                     isHistoryLoading = true,
-                    chatItems = cachedItems,
                 ))
             }
             _activeSessionKey.value = key
@@ -710,31 +659,27 @@ class MultiPcCoordinator(
                             status = opened.status,
                             title = opened.title,
                             acp_session_id = opened.acp_session_id,
+                            canonical_id = opened.canonical_id,
+                            access_mode = opened.access_mode,
+                            resume_capable = opened.resume_capable,
+                            resume_error = opened.resume_error,
+                            sync_revision = opened.sync_revision,
                         )
                         _activeProviderId.value = AiProvider.fromId(openedProvider).id
                         _activeProjectId.value = summary.project_id
                         _activeSessionKey.value = realKey
                         _activeConversationId.value = summary.id
-                        _sessionStates.update { map ->
-                            val prev = map[realKey] ?: map[key]
-                            map + (realKey to SessionLiveState(
-                                key = realKey,
-                                pcName = livePc.profile.displayName,
-                                projectId = summary.project_id,
-                                projectName = summary.project_name.ifBlank { summary.project_id },
-                                title = summary.title,
-                                provider = summary.provider,
-                                model = summary.model,
-                                mode = summary.mode,
-                                isRunning = summary.status == "running",
-                                isHistoryLoading = false,
-                                chatItems = prev?.chatItems ?: cachedItems,
-                                pendingApproval = prev?.pendingApproval,
-                            ))
-                        }
+                        val syncRev = hydrateOpenedConversation(
+                            pcId = target.pcId,
+                            profile = livePc.profile,
+                            base = base,
+                            opened = opened,
+                            summary = summary,
+                            tentativeKey = key,
+                        )
                         lastSessionByScope["${target.pcId}:${summary.project_id}"] = realKey
                         persistCurrentWorkspaceScope(target.pcId, summary.project_id, summary.id, summary.model, summary.mode, providerId = summary.provider)
-                        ensureSessionSocketConnected(target.pcId, summary)
+                        ensureSessionSocketConnected(target.pcId, summary, initialLastEventId = syncRev)
                         refreshProjectContext(target.pcId, summary.project_id)
                     }
                     .onFailure {
@@ -949,7 +894,9 @@ class MultiPcCoordinator(
                             agyVersion = agyVer,
                             gamingMode = healthResp.gaming_mode,
                             focusMode = healthResp.focus_mode,
+                            blackOverlayActive = healthResp.black_overlay_active,
                             focusStartedAt = healthResp.focus_started_at,
+                            powerWarnings = healthResp.power_warnings,
                             hostUpdateStatus = healthResp.host_update_status.ifBlank { cur.hostUpdateStatus },
                             providers = healthResp.providers.takeIf { it.isNotEmpty() } ?: cur.providers,
                             defaultProvider = healthResp.default_provider.ifBlank { cur.defaultProvider },
@@ -1189,76 +1136,6 @@ class MultiPcCoordinator(
         }
     }
 
-    suspend fun pairAndSavePc(
-        rawUrl: String,
-        pin: String,
-        customDisplayName: String? = null,
-        extraTailscaleUrl: String? = null,
-    ): Result<PcProfile> {
-        val normalized = normalizeBaseUrl(rawUrl)
-            ?: return Result.failure(IllegalArgumentException(strings().errInvalidPcAddress))
-        val cleanPin = pin.trim()
-        if (cleanPin.length != 6 || !cleanPin.all { it.isDigit() }) {
-            return Result.failure(IllegalArgumentException(strings().errInvalidPin))
-        }
-
-        return runCatching {
-            val (health, latency) = apiClient.health(normalized, 2500L)
-            val pairResp = apiClient.pair(normalized, cleanPin)
-            val uri = URI(normalized)
-            val host = uri.host.orEmpty()
-            val port = if (uri.port in 1..65535) uri.port else health.port
-            val isTs = QrPayloadParser.isTailscaleIp(host)
-            val normalizedTs = extraTailscaleUrl?.let { normalizeBaseUrl(it) }
-
-            val allSaved = prefs.getProfilesOnce()
-            val existing = allSaved.firstOrNull {
-                it.hostName.equals(health.host_name, true) && it.port == port
-            }
-            val id = existing?.id ?: "${health.host_name.lowercase()}-$port-${UUID.randomUUID().toString().take(6)}"
-            val chosenIconKey = existing?.iconKey?.takeIf { it.isNotBlank() }
-                ?: PcIdentityCatalog.pickNextUnusedIconKey(allSaved)
-            val profile = PcProfile(
-                id = id,
-                displayName = customDisplayName?.takeIf { it.isNotBlank() }
-                    ?: existing?.displayName
-                    ?: health.host_name,
-                hostName = health.host_name,
-                lanUrl = if (!isTs) normalized else existing?.lanUrl.orEmpty(),
-                tailscaleUrl = normalizedTs ?: if (isTs) normalized else existing?.tailscaleUrl,
-                port = port,
-                accessToken = pairResp.access_token,
-                tokenExpiresAt = pairResp.expires_at,
-                lastAgyVersion = health.agy_version,
-                lastSeenAtMs = System.currentTimeMillis(),
-                preferredProjectId = existing?.preferredProjectId,
-                preferredModelId = existing?.preferredModelId,
-                preferredMode = existing?.preferredMode ?: _settings.value.defaultMode,
-                macAddress = health.mac_addresses.firstOrNull() ?: existing?.macAddress,
-                iconKey = chosenIconKey,
-                pcFingerprint = health.pc_fingerprint?.takeIf { it.isNotBlank() } ?: existing?.pcFingerprint,
-            )
-            prefs.upsertProfile(profile)
-            prefs.setActivePcId(profile.id)
-            _activePcId.value = profile.id
-            _pcStates.update { map ->
-                map + (profile.id to PcRuntimeState(
-                    profile = profile,
-                    isOnline = true,
-                    latencyMs = latency,
-                    activeUrl = normalized,
-                    transportMode = if (isTs) TransportPathMode.TAILSCALE else TransportPathMode.DIRECT_LAN,
-                    rttMs = latency,
-                    agyVersion = health.agy_version,
-                    tokenExpired = false,
-                ))
-            }
-            refreshPcWorkspace(profile.id, autoConnectSessions = false)
-            startLanScan()
-            profile
-        }
-    }
-
     fun cancelPairV2() {
         pairV2Job?.cancel()
         pairV2Job = null
@@ -1472,14 +1349,14 @@ class MultiPcCoordinator(
     fun updatePcMetadata(
         pcId: String,
         displayName: String,
-        tailscaleUrl: String?,
+        macAddress: String?,
         iconKey: String? = null,
     ) {
         scope.launch {
             val cur = _pcStates.value[pcId]?.profile ?: return@launch
             val updated = cur.copy(
                 displayName = displayName.trim().ifBlank { cur.hostName },
-                tailscaleUrl = tailscaleUrl?.trim()?.takeIf { it.isNotBlank() }?.let { normalizeBaseUrl(it) },
+                macAddress = macAddress?.trim()?.takeIf { it.isNotBlank() },
                 iconKey = iconKey?.trim() ?: cur.iconKey,
             )
             prefs.upsertProfile(updated)
@@ -1652,7 +1529,6 @@ class MultiPcCoordinator(
             setBusyAction(busyKey, true)
             try {
                 val pcState = _pcStates.value[conv.pcId]
-                val cachedItems = conversationCache.loadMessages(conv.pcId, conv.id)
                 val tentativeSid = conv.activeSessionId ?: conv.id
                 val tentativeKey = SessionKey(conv.pcId, tentativeSid)
 
@@ -1669,7 +1545,6 @@ class MultiPcCoordinator(
                         model = conv.model.ifBlank { pcState?.defaultModelByProvider?.get(convProv) ?: pcState?.defaultModel.orEmpty() },
                         mode = conv.mode,
                         isHistoryLoading = pcState?.isOnline == true,
-                        chatItems = cachedItems,
                     ))
                 }
                 _activeSessionKey.value = tentativeKey
@@ -1697,30 +1572,25 @@ class MultiPcCoordinator(
                             status = opened.status,
                             title = opened.title.ifBlank { conv.title },
                             acp_session_id = opened.acp_session_id,
+                            canonical_id = opened.canonical_id,
+                            access_mode = opened.access_mode,
+                            resume_capable = opened.resume_capable,
+                            resume_error = opened.resume_error,
+                            sync_revision = opened.sync_revision,
                         )
                         _activeProviderId.value = AiProvider.fromId(openedProv).id
-                        _sessionStates.update { map ->
-                            val prev = map[realKey] ?: map[tentativeKey]
-                            map + (realKey to SessionLiveState(
-                                key = realKey,
-                                pcName = pcState.profile.displayName,
-                                projectId = summary.project_id,
-                                projectName = summary.project_name,
-                                title = summary.title,
-                                provider = summary.provider,
-                                model = summary.model,
-                                mode = summary.mode,
-                                isRunning = summary.status == "running",
-                                isHistoryLoading = false,
-                                chatItems = prev?.chatItems ?: cachedItems,
-                                planSteps = prev?.planSteps.orEmpty(),
-                                pendingApproval = prev?.pendingApproval,
-                            ))
-                        }
+                        val syncRev = hydrateOpenedConversation(
+                            pcId = conv.pcId,
+                            profile = pcState.profile,
+                            base = base,
+                            opened = opened,
+                            summary = summary,
+                            tentativeKey = tentativeKey,
+                        )
                         _activeSessionKey.value = realKey
                         lastSessionByScope["${conv.pcId}:${summary.project_id}"] = realKey
                         persistCurrentWorkspaceScope(conv.pcId, summary.project_id, summary.id, summary.model, summary.mode, providerId = summary.provider)
-                        ensureSessionSocketConnected(conv.pcId, summary)
+                        ensureSessionSocketConnected(conv.pcId, summary, initialLastEventId = syncRev)
                         refreshProjectContext(conv.pcId, summary.project_id)
                     }
                     .onFailure { err ->
@@ -1795,7 +1665,245 @@ class MultiPcCoordinator(
         val merged = (_conversations.value.filterNot { it.pcId == profile.id } + mapped)
             .sortedByDescending { parseConversationEpochMs(it.updatedAt) }
         _conversations.value = merged
-        conversationCache.saveConversations(merged)
+    }
+
+    private suspend fun hydrateOpenedConversation(
+        pcId: String,
+        profile: PcProfile,
+        base: String,
+        opened: OpenConversationResponse,
+        summary: SessionSummaryDto,
+        tentativeKey: SessionKey,
+    ): Long {
+        val canonicalId = opened.canonical_id?.takeIf { it.isNotBlank() } ?: opened.session_id
+        val page = runCatching {
+            apiClient.getConversationMessages(base, profile.accessToken, canonicalId, limit = 80)
+        }.getOrNull()
+        val imgLabel = strings().imageAttached
+        val hydratedItems = if (page != null) {
+            val parsedEvents = page.events.mapNotNull { WsProtocol.parseObject(it) }
+            withContext(Dispatchers.Default) {
+                SessionStreamStore.buildChatItemsFromEvents(parsedEvents, imageAttachedLabel = imgLabel)
+            }
+        } else {
+            null
+        }
+        val effectiveRev = maxOf(opened.sync_revision, page?.sync_revision ?: 0L)
+        val realKey = SessionKey(pcId, opened.session_id)
+        _sessionStates.update { map ->
+            val prev = map[realKey] ?: map[tentativeKey]
+            val cleaned = if (tentativeKey != realKey) map - tentativeKey else map
+            cleaned + (realKey to SessionLiveState(
+                key = realKey,
+                pcName = profile.displayName,
+                projectId = summary.project_id,
+                projectName = summary.project_name.ifBlank { summary.project_id },
+                title = summary.title,
+                provider = summary.provider,
+                model = summary.model,
+                mode = summary.mode,
+                isRunning = summary.status == "running",
+                isHistoryLoading = false,
+                chatItems = hydratedItems ?: prev?.chatItems.orEmpty(),
+                planSteps = prev?.planSteps.orEmpty(),
+                pendingApproval = prev?.pendingApproval,
+                canonicalId = page?.canonical_id?.ifBlank { canonicalId } ?: canonicalId,
+                accessMode = page?.access_mode ?: opened.access_mode,
+                resumeCapable = page?.resume_capable ?: opened.resume_capable,
+                resumeError = page?.resume_error ?: opened.resume_error,
+                hasOlderMessages = page?.has_more ?: false,
+                oldestLoadedSeq = page?.oldest_seq,
+                syncRevision = effectiveRev,
+            ))
+        }
+        return effectiveRev
+    }
+
+    fun loadOlderMessages(key: SessionKey) {
+        val cur = _sessionStates.value[key] ?: return
+        val beforeSeq = cur.oldestLoadedSeq ?: return
+        if (!cur.hasOlderMessages || cur.isLoadingOlder || beforeSeq <= 0L) return
+        val profile = _pcStates.value[key.pcId]?.profile ?: return
+        if (!profile.hasValidToken) return
+        val base = resolveReachableBaseUrl(profile)
+        if (base.isBlank()) return
+
+        _sessionStates.update { map ->
+            val existing = map[key] ?: return@update map
+            map + (key to existing.copy(isLoadingOlder = true))
+        }
+        scope.launch {
+            runCatching {
+                apiClient.getConversationMessages(
+                    baseUrl = base,
+                    token = profile.accessToken,
+                    convId = cur.canonicalId,
+                    beforeSeq = beforeSeq,
+                    limit = 80,
+                )
+            }.onSuccess { page ->
+                val imgLabel = strings().imageAttached
+                val parsed = page.events.mapNotNull { WsProtocol.parseObject(it) }
+                val olderItems = withContext(Dispatchers.Default) {
+                    SessionStreamStore.buildChatItemsFromEvents(parsed, imageAttachedLabel = imgLabel)
+                }
+                _sessionStates.update { map ->
+                    val latest = map[key] ?: return@update map
+                    val existingIds = latest.chatItems.mapTo(HashSet()) { it.id }
+                    val dedupedOlder = olderItems.filter { it.id !in existingIds }
+                    map + (key to latest.copy(
+                        chatItems = dedupedOlder + latest.chatItems,
+                        hasOlderMessages = page.has_more,
+                        oldestLoadedSeq = page.oldest_seq,
+                        isLoadingOlder = false,
+                    ))
+                }
+            }.onFailure { err ->
+                _sessionStates.update { map ->
+                    val latest = map[key] ?: return@update map
+                    map + (key to latest.copy(isLoadingOlder = false))
+                }
+                if (err is ApiException.Unauthorized) markTokenExpired(key.pcId, err.message)
+                else _toastMessage.value = err.message ?: strings().genericError
+            }
+        }
+    }
+
+    fun trustProjectFromConversation(key: SessionKey) {
+        val cur = _sessionStates.value[key] ?: return
+        val profile = _pcStates.value[key.pcId]?.profile ?: return
+        val base = resolveReachableBaseUrl(profile)
+        if (base.isBlank() || !profile.hasValidToken) return
+        val busyKey = "trust_conv:${cur.canonicalId}"
+        scope.launch {
+            setBusyAction(busyKey, true)
+            try {
+                runCatching {
+                    apiClient.trustProjectFromConversation(base, profile.accessToken, cur.canonicalId)
+                }.onSuccess { summary ->
+                    _sessionStates.update { map ->
+                        val latest = map[key] ?: return@update map
+                        map + (key to latest.copy(
+                            projectId = summary.project_id,
+                            projectName = summary.project_name.ifBlank { summary.project_id },
+                            accessMode = summary.access_mode.ifBlank { "ready" },
+                            resumeCapable = summary.resume_capable,
+                            resumeError = summary.resume_error,
+                        ))
+                    }
+                    _activeProjectId.value = summary.project_id
+                    refreshProjects(key.pcId)
+                    refreshConversations(key.pcId, force = false)
+                    _toastMessage.value = if (strings().isVietnamese) {
+                        "Đã tin cậy thư mục — có thể tiếp tục trò chuyện!"
+                    } else {
+                        "Folder trusted — ready to continue chatting!"
+                    }
+                }.onFailure { err ->
+                    if (err is ApiException.Unauthorized) markTokenExpired(key.pcId, err.message)
+                    else _toastMessage.value = err.message ?: strings().genericError
+                }
+            } finally {
+                setBusyAction(busyKey, false)
+            }
+        }
+    }
+
+    fun continueConversationWithContext(key: SessionKey) {
+        val cur = _sessionStates.value[key] ?: return
+        val profile = _pcStates.value[key.pcId]?.profile ?: return
+        val base = resolveReachableBaseUrl(profile)
+        if (base.isBlank() || !profile.hasValidToken) return
+        val busyKey = "continue_ctx:${cur.canonicalId}"
+        scope.launch {
+            setBusyAction(busyKey, true)
+            try {
+                runCatching {
+                    apiClient.continueConversationWithContext(base, profile.accessToken, cur.canonicalId)
+                }.onSuccess { summary ->
+                    val newKey = SessionKey(key.pcId, summary.id)
+                    val carriedNotice = ChatItem.SystemNotice(
+                        id = "ctx_carried_${summary.id}",
+                        text = if (strings().isVietnamese) {
+                            "Đã tạo phiên nối ngữ cảnh từ hội thoại trước."
+                        } else {
+                            "Created context-linked continuation session from previous chat."
+                        },
+                        isError = false,
+                    )
+                    _sessionStates.update { map ->
+                        map + (newKey to SessionLiveState(
+                            key = newKey,
+                            pcName = profile.displayName,
+                            projectId = summary.project_id,
+                            projectName = summary.project_name.ifBlank { summary.project_id },
+                            title = summary.title,
+                            provider = summary.provider.ifBlank { cur.provider },
+                            model = summary.model.ifBlank { cur.model },
+                            mode = summary.mode.ifBlank { cur.mode },
+                            isRunning = summary.status == "running",
+                            canonicalId = summary.canonical_id ?: summary.id,
+                            accessMode = summary.access_mode.ifBlank { "ready" },
+                            resumeCapable = true,
+                            chatItems = listOf(carriedNotice),
+                            syncRevision = summary.sync_revision,
+                        ))
+                    }
+                    _activeProjectId.value = summary.project_id
+                    _activeSessionKey.value = newKey
+                    _activeConversationId.value = summary.id
+                    lastSessionByScope["${key.pcId}:${summary.project_id}"] = newKey
+                    persistCurrentWorkspaceScope(key.pcId, summary.project_id, summary.id, summary.model, summary.mode, providerId = summary.provider)
+                    ensureSessionSocketConnected(key.pcId, summary, initialLastEventId = summary.sync_revision)
+                    refreshConversations(key.pcId, force = false)
+                }.onFailure { err ->
+                    if (err is ApiException.Unauthorized) markTokenExpired(key.pcId, err.message)
+                    else _toastMessage.value = err.message ?: strings().genericError
+                }
+            } finally {
+                setBusyAction(busyKey, false)
+            }
+        }
+    }
+
+    fun refreshPcStatus(pcId: String) {
+        scope.launch {
+            val st = _pcStates.value[pcId] ?: return@launch
+            val profile = st.profile
+            val base = resolveReachableBaseUrl(profile)
+            if (base.isBlank() || !profile.hasValidToken) {
+                _toastMessage.value = strings().errNoPcSelected
+                return@launch
+            }
+            val busyKey = "refresh_pc:$pcId"
+            setBusyAction(busyKey, true)
+            try {
+                val probe = runCatching { apiClient.health(base, 3000L) }.getOrNull()
+                if (probe != null) {
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(
+                            isOnline = true,
+                            latencyMs = probe.second,
+                            activeUrl = base,
+                            gamingMode = probe.first.gaming_mode,
+                            focusMode = probe.first.focus_mode,
+                            blackOverlayActive = probe.first.black_overlay_active,
+                            powerWarnings = probe.first.power_warnings,
+                        ))
+                    }
+                    refreshPcWorkspace(pcId)
+                } else {
+                    _toastMessage.value = if (strings().isVietnamese) {
+                        "PC vẫn đang ngoại tuyến — thử gửi Wake-on-LAN nếu có MAC."
+                    } else {
+                        "PC is still offline — try Wake-on-LAN if MAC is configured."
+                    }
+                }
+            } finally {
+                setBusyAction(busyKey, false)
+            }
+        }
     }
 
     fun refreshPcWorkspace(pcId: String, autoConnectSessions: Boolean = false) {
@@ -2058,23 +2166,7 @@ class MultiPcCoordinator(
     }
 
     fun openConversationWithAutoProject(conv: ConversationRecord) {
-        if (conv.inAllowedRoots || conv.cwd.isBlank()) {
-            openConversation(conv)
-            return
-        }
-        scope.launch {
-            val added = addProject(
-                pcId = conv.pcId,
-                path = conv.cwd,
-                name = conv.projectName,
-                source = if (conv.source == "desktop") "desktop" else "custom",
-            )
-            added.onSuccess { proj ->
-                openConversation(conv.copy(projectId = proj.id, projectName = proj.name, inAllowedRoots = true))
-            }.onFailure { err ->
-                _toastMessage.value = err.message ?: strings().errOpenProject
-            }
-        }
+        openConversation(conv)
     }
 
     suspend fun fetchProjectFile(pcId: String, projectId: String, path: String): Result<ProjectFileResponse> {
@@ -2649,8 +2741,6 @@ class MultiPcCoordinator(
                 }
                 val nextConvs = _conversations.value.filterNot { it.pcId == pcId && (it.id == convId || it.activeSessionId == convId) }
                 _conversations.value = nextConvs
-                conversationCache.saveConversations(nextConvs)
-                conversationCache.removeConversation(pcId, convId)
                 if (_activeSessionKey.value == key || _activeConversationId.value == convId) {
                     startNewChat()
                 }
@@ -2675,6 +2765,34 @@ class MultiPcCoordinator(
     ) {
         val text = rawText.trim()
         if (text.isEmpty() && images.isEmpty()) return
+        val existingKey = _activeSessionKey.value?.takeIf { it.pcId == pcId }
+        val existingSession = existingKey?.let { _sessionStates.value[it] }
+        if (existingSession != null && existingSession.projectId == projectId) {
+            if (existingSession.accessMode != "ready") {
+                _toastMessage.value = if (strings().isVietnamese) {
+                    if (existingSession.accessMode == "needs_trust") {
+                        "Hãy bấm 'Tin cậy thư mục & Tiếp tục chat' trước khi gửi."
+                    } else {
+                        "Hội thoại ở chế độ Chỉ đọc vì thư mục không còn trên PC."
+                    }
+                } else {
+                    if (existingSession.accessMode == "needs_trust") {
+                        "Tap 'Trust folder & continue' before sending."
+                    } else {
+                        "Conversation is read-only because the folder is missing on PC."
+                    }
+                }
+                return
+            }
+            if (!existingSession.resumeCapable) {
+                _toastMessage.value = if (strings().isVietnamese) {
+                    "Phiên cũ không hỗ trợ resume trực tiếp — hãy bấm 'Tiếp tục bằng phiên nối ngữ cảnh'."
+                } else {
+                    "Direct resume is unavailable — tap 'Continue with context link'."
+                }
+                return
+            }
+        }
         scope.launch {
             var key = _activeSessionKey.value?.takeIf { it.pcId == pcId }
             val currentSession = key?.let { _sessionStates.value[it] }
@@ -2722,7 +2840,6 @@ class MultiPcCoordinator(
                     if (summary != null) ensureSessionSocketConnected(pcId, summary)
                 }
             }
-            persistSessionItems(key)
         }
     }
 
@@ -2877,6 +2994,7 @@ class MultiPcCoordinator(
                     map + (pcId to cur.copy(
                         gamingMode = ev.gamingMode,
                         focusMode = ev.focusMode ?: cur.focusMode,
+                        blackOverlayActive = ev.blackOverlayActive ?: cur.blackOverlayActive,
                     ))
                 }
             }
@@ -2885,6 +3003,7 @@ class MultiPcCoordinator(
                     val cur = map[pcId] ?: return@update map
                     map + (pcId to cur.copy(
                         focusMode = ev.enabled,
+                        blackOverlayActive = ev.blackOverlayActive ?: (if (ev.enabled) cur.blackOverlayActive else false),
                         focusStartedAt = ev.startedAt,
                         gamingMode = if (ev.enabled) false else cur.gamingMode,
                     ))
@@ -3220,7 +3339,6 @@ class MultiPcCoordinator(
                     val cur = map[key] ?: return@update map
                     map + (key to cur.copy(chatItems = rebuilt))
                 }
-                persistSessionItems(key)
             }
             is WsEvent.UserMessageEvent -> {
                 flushDeltaBuffer(key)
@@ -3359,15 +3477,28 @@ class MultiPcCoordinator(
                 flushDeltaBuffer(key)
                 _sessionStates.update { map ->
                     val cur = map[key] ?: return@update map
-                    val exists = cur.chatItems.any { it is ChatItem.ChoicePrompt && it.callId == ev.callId && ev.callId.isNotBlank() }
-                    if (exists) map
-                    else map + (key to cur.copy(
-                        chatItems = finalizeStreamingItems(cur.chatItems) + ChatItem.ChoicePrompt(
+                    val cleanQs = SessionStreamStore.sanitizeChoiceQuestions(ev.questions)
+                    if (cleanQs.isEmpty()) return@update map
+                    val fp = SessionStreamStore.choicePromptFingerprint(ev.callId, cleanQs)
+                    val finalized = finalizeStreamingItems(cur.chatItems).toMutableList()
+                    val existingIdx = finalized.indexOfLast {
+                        it is ChatItem.ChoicePrompt &&
+                            SessionStreamStore.choicePromptFingerprint(it.callId, it.questions) == fp
+                    }
+                    if (existingIdx >= 0) {
+                        val existing = finalized[existingIdx] as ChatItem.ChoicePrompt
+                        finalized[existingIdx] = existing.copy(
+                            callId = ev.callId.ifBlank { existing.callId },
+                            questions = cleanQs,
+                        )
+                    } else {
+                        finalized += ChatItem.ChoicePrompt(
                             id = "choice_${ev.eventId}_${UUID.randomUUID()}",
                             callId = ev.callId,
-                            questions = ev.questions,
+                            questions = cleanQs,
                         )
-                    ))
+                    }
+                    map + (key to cur.copy(chatItems = finalized))
                 }
             }
             is WsEvent.ApprovalRequired -> {
@@ -3413,7 +3544,6 @@ class MultiPcCoordinator(
                         chatItems = finalizeStreamingItems(cur.chatItems),
                     ))
                 }
-                persistSessionItems(key)
                 refreshConversations(key.pcId, force = false)
                 ApprovalNotifier.notifyTurnComplete(
                     context = appContext,
@@ -3441,7 +3571,6 @@ class MultiPcCoordinator(
                         ),
                     ))
                 }
-                persistSessionItems(key)
             }
             is WsEvent.ProjectsUpdated,
             is WsEvent.ConversationsUpdated,
@@ -3542,10 +3671,43 @@ class MultiPcCoordinator(
                     ))
                 }
             }
+            is WsEvent.HistorySyncDelta -> {
+                val curCheck = _sessionStates.value[key] ?: return
+                if (ev.syncRevision > 0L && ev.syncRevision <= curCheck.syncRevision) return
+                val imgLabel = strings().imageAttached
+                val newItems = withContext(Dispatchers.Default) {
+                    SessionStreamStore.buildChatItemsFromEvents(ev.events, imageAttachedLabel = imgLabel)
+                }
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    if (ev.syncRevision > 0L && ev.syncRevision <= cur.syncRevision) return@update map
+                    val existingIds = cur.chatItems.mapTo(HashSet()) { it.id }
+                    val deduped = newItems.filter { it.id !in existingIds }
+                    map + (key to cur.copy(
+                        chatItems = cur.chatItems + deduped,
+                        syncRevision = maxOf(cur.syncRevision, ev.syncRevision),
+                    ))
+                }
+            }
+            is WsEvent.ResumeUnavailable -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(
+                        resumeCapable = false,
+                        resumeError = ev.reason,
+                    ))
+                }
+            }
+            is WsEvent.SessionAccessUpdated -> {
+                _sessionStates.update { map ->
+                    val cur = map[key] ?: return@update map
+                    map + (key to cur.copy(accessMode = ev.accessMode))
+                }
+            }
         }
     }
 
-    fun setFocusMode(pcId: String, enabled: Boolean, turnOffDisplay: Boolean = true) {
+    fun setFocusMode(pcId: String, enabled: Boolean, blackOverlay: Boolean = false) {
         scope.launch {
             val st = _pcStates.value[pcId] ?: return@launch
             val profile = st.profile
@@ -3554,20 +3716,23 @@ class MultiPcCoordinator(
             val busyKey = "focus:$pcId"
             setBusyAction(busyKey, true)
             try {
-                val resp = apiClient.setFocusMode(base, profile.accessToken, enabled, turnOffDisplay)
+                val resp = apiClient.setFocusMode(base, profile.accessToken, enabled, blackOverlay)
                 _pcStates.update { map ->
                     val cur = map[pcId] ?: return@update map
                     map + (pcId to cur.copy(
                         focusMode = resp.focus_mode,
+                        blackOverlayActive = resp.black_overlay_active,
                         focusStartedAt = resp.started_at,
                         gamingMode = resp.gaming_mode,
+                        powerWarnings = resp.power_warnings,
                     ))
                 }
+                val warnSuffix = resp.power_warnings.firstOrNull()?.let { " · $it" }.orEmpty()
                 _toastMessage.value = if (resp.focus_mode) {
                     if (strings().isVietnamese) {
-                        "Đã bật Focus Mode — Màn hình PC tắt, giữ chạy ngầm xử lý prompt"
+                        "Đã bật Focus Mode — PC giữ thức & chống ngủ S0ix$warnSuffix"
                     } else {
-                        "Focus Mode enabled — Host display off, PC awake for prompts"
+                        "Focus Mode enabled — PC awake (anti-S0ix)$warnSuffix"
                     }
                 } else {
                     if (strings().isVietnamese) "Đã tắt Focus Mode trên PC" else "Focus Mode disabled on PC"
@@ -3582,18 +3747,26 @@ class MultiPcCoordinator(
         }
     }
 
-    fun turnOffHostDisplay(pcId: String) {
+    fun setFocusOverlay(pcId: String, enabled: Boolean) {
         scope.launch {
             val st = _pcStates.value[pcId] ?: return@launch
             val profile = st.profile
             val base = resolveReachableBaseUrl(profile)
             if (base.isBlank() || !profile.hasValidToken) return@launch
-            runCatching { apiClient.turnOffHostDisplay(base, profile.accessToken) }
-                .onSuccess {
-                    _toastMessage.value = if (strings().isVietnamese) {
-                        "Đã gửi lệnh tắt màn hình PC"
+            runCatching { apiClient.setFocusOverlay(base, profile.accessToken, enabled) }
+                .onSuccess { resp ->
+                    _pcStates.update { map ->
+                        val cur = map[pcId] ?: return@update map
+                        map + (pcId to cur.copy(
+                            focusMode = resp.focus_mode,
+                            blackOverlayActive = resp.black_overlay_active,
+                            powerWarnings = resp.power_warnings,
+                        ))
+                    }
+                    _toastMessage.value = if (resp.black_overlay_active) {
+                        if (strings().isVietnamese) "Đã bật màn hình đen chống chói trên PC" else "PC Black Overlay enabled"
                     } else {
-                        "Sent display-off signal to PC"
+                        if (strings().isVietnamese) "Đã tắt màn hình đen PC" else "PC Black Overlay disabled"
                     }
                 }
                 .onFailure { err ->
@@ -3601,6 +3774,10 @@ class MultiPcCoordinator(
                     else _toastMessage.value = err.message
                 }
         }
+    }
+
+    fun turnOffHostDisplay(pcId: String) {
+        setFocusOverlay(pcId, true)
     }
 
     suspend fun checkHostUpdate(pcId: String, refresh: Boolean = true): Result<HostUpdateInfoResponse> {
@@ -3721,6 +3898,8 @@ class MultiPcCoordinator(
                             agentVersion = newVer.ifBlank { targetVersion },
                             agyVersion = probe.first.agy_version,
                             focusMode = probe.first.focus_mode,
+                            blackOverlayActive = probe.first.black_overlay_active,
+                            powerWarnings = probe.first.power_warnings,
                             gamingMode = probe.first.gaming_mode,
                             hostUpdateStatus = "idle",
                             hostUpdateInfo = null,
@@ -3737,17 +3916,6 @@ class MultiPcCoordinator(
                     }
                     return@launch
                 }
-            }
-        }
-    }
-
-    private fun persistSessionItems(key: SessionKey) {
-        val items = _sessionStates.value[key]?.chatItems ?: return
-        val convId = _activeConversationId.value?.takeIf { _activeSessionKey.value == key } ?: key.sessionId
-        scope.launch {
-            conversationCache.saveMessages(key.pcId, convId, items)
-            if (convId != key.sessionId) {
-                conversationCache.saveMessages(key.pcId, key.sessionId, items)
             }
         }
     }

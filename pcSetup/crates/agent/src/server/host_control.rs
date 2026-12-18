@@ -41,12 +41,30 @@ impl Default for HostUpdateRuntimeState {
 #[derive(Deserialize)]
 pub(super) struct FocusModeReq {
     enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
+    black_overlay: bool,
+    #[allow(dead_code)]
+    #[serde(default)]
     turn_off_display: bool,
 }
 
-fn default_true() -> bool {
-    true
+#[derive(Deserialize)]
+pub(super) struct FocusOverlayReq {
+    enabled: bool,
+}
+
+fn focus_mode_payload(state: &AppState) -> Value {
+    let tel = gravity_remote_core::win::collect_power_telemetry();
+    json!({
+        "focus_mode": state.sessions.is_focus_mode(),
+        "black_overlay_active": state.sessions.is_black_overlay_active(),
+        "started_at": state.sessions.focus_started_at(),
+        "gaming_mode": state.sessions.is_gaming_mode(),
+        "overlay_supported": cfg!(windows),
+        "display_off_supported": cfg!(windows),
+        "power_telemetry": tel,
+        "power_warnings": tel.power_warnings,
+    })
 }
 
 pub(super) async fn api_get_focus_mode(
@@ -56,12 +74,7 @@ pub(super) async fn api_get_focus_mode(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ip = addr.ip().to_string();
     verify_bearer_header(&headers, Some(&ip), &state)?;
-    Ok(Json(json!({
-        "focus_mode": state.sessions.is_focus_mode(),
-        "started_at": state.sessions.focus_started_at(),
-        "gaming_mode": state.sessions.is_gaming_mode(),
-        "display_off_supported": cfg!(windows),
-    })))
+    Ok(Json(focus_mode_payload(&state)))
 }
 
 pub(super) async fn api_set_focus_mode(
@@ -74,13 +87,20 @@ pub(super) async fn api_set_focus_mode(
     verify_bearer_header(&headers, Some(&ip), &state)?;
     state
         .sessions
-        .set_focus_mode(req.enabled, req.enabled && req.turn_off_display);
-    Ok(Json(json!({
-        "focus_mode": state.sessions.is_focus_mode(),
-        "started_at": state.sessions.focus_started_at(),
-        "gaming_mode": state.sessions.is_gaming_mode(),
-        "display_off_supported": cfg!(windows),
-    })))
+        .set_focus_mode(req.enabled, req.enabled && req.black_overlay);
+    Ok(Json(focus_mode_payload(&state)))
+}
+
+pub(super) async fn api_set_focus_overlay(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<FocusOverlayReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = addr.ip().to_string();
+    verify_bearer_header(&headers, Some(&ip), &state)?;
+    state.sessions.set_black_overlay(req.enabled);
+    Ok(Json(focus_mode_payload(&state)))
 }
 
 pub(super) async fn api_focus_display_off(
@@ -94,6 +114,8 @@ pub(super) async fn api_focus_display_off(
     Ok(Json(json!({
         "ok": true,
         "focus_mode": state.sessions.is_focus_mode(),
+        "black_overlay_active": state.sessions.is_black_overlay_active(),
+        "overlay_supported": cfg!(windows),
         "display_off_supported": cfg!(windows),
     })))
 }
@@ -322,17 +344,17 @@ pub(super) async fn api_apply_host_update(
 
     broadcast_update_status(&state, "downloading", &target_ver, &dl_msg, None);
 
-    // 5. Spawn background download -> verify -> headless --auto-update -> graceful exit
+    // 5. Spawn background download -> verify -> headless in-place portable/auto-update -> graceful exit
     let bg_state = state.clone();
     let info_bg = info.clone();
     tokio::spawn(async move {
         let dl_res = tokio::task::spawn_blocking(move || {
-            updater::download_pc_update_installer(&info_bg, false, 100 * 1024)
+            updater::download_and_stage_pc_update(&info_bg, false, 100 * 1024)
         })
         .await;
 
-        let new_exe = match dl_res {
-            Ok(Ok(path)) => path,
+        let staged = match dl_res {
+            Ok(Ok(art)) => art,
             Ok(Err(e)) => {
                 set_update_failed(&bg_state, &target_ver, e);
                 return;
@@ -355,11 +377,29 @@ pub(super) async fn api_apply_host_update(
         broadcast_update_status(&bg_state, "installing", &target_ver, &install_msg, None);
 
         let pid_str = std::process::id().to_string();
-        if let Err(e) = spawn_hidden_detached(
-            &new_exe.to_string_lossy(),
-            &["--auto-update", "--wait-pid", &pid_str],
-            new_exe.parent(),
-        ) {
+        let target_dir_str = gravity_remote_core::config::portable_root_dir()
+            .to_string_lossy()
+            .to_string();
+        let launch_res = if staged.is_portable_zip {
+            spawn_hidden_detached(
+                &staged.exe_path.to_string_lossy(),
+                &[
+                    "--apply-portable-update",
+                    "--target-dir",
+                    &target_dir_str,
+                    "--wait-pid",
+                    &pid_str,
+                ],
+                staged.exe_path.parent(),
+            )
+        } else {
+            spawn_hidden_detached(
+                &staged.exe_path.to_string_lossy(),
+                &["--auto-update", "--wait-pid", &pid_str],
+                staged.exe_path.parent(),
+            )
+        };
+        if let Err(e) = launch_res {
             set_update_failed(&bg_state, &target_ver, e);
             return;
         }
@@ -482,6 +522,11 @@ mod tests {
             ..Default::default()
         };
         let state = AppState::new(cfg, false);
+        let token = state
+            .auth
+            .issue_ephemeral_test_token("127.0.0.1", Some("Test"))
+            .unwrap()
+            .access_token;
         let router = build_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -494,15 +539,6 @@ mod tests {
         });
 
         let base = format!("http://127.0.0.1:{}", addr.port());
-        let (code, pair) = http_raw(
-            "POST",
-            &format!("{}/api/pair", base),
-            None,
-            Some(json!({ "pin": "246810" })),
-        )
-        .await;
-        assert_eq!(code, 200);
-        let token = pair["access_token"].as_str().unwrap().to_string();
 
         // Turn Gaming Mode ON first
         let (code, gm) = http_raw(
@@ -629,14 +665,11 @@ mod tests {
         let (code, _) = http_raw("GET", &format!("{}/api/host/update", base), None, None).await;
         assert_eq!(code, 401);
 
-        let (_, pair) = http_raw(
-            "POST",
-            &format!("{}/api/pair", base),
-            None,
-            Some(json!({ "pin": "975310" })),
-        )
-        .await;
-        let token = pair["access_token"].as_str().unwrap().to_string();
+        let token = state
+            .auth
+            .issue_ephemeral_test_token("127.0.0.1", Some("Test"))
+            .unwrap()
+            .access_token;
 
         // 2. Cached GET /api/host/update returns release info & running_sessions_count
         let (code, info) = http_raw("GET", &format!("{}/api/host/update", base), Some(&token), None).await;

@@ -1,8 +1,13 @@
 package com.gravity.remote.ui.components
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -29,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,9 +53,13 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -61,6 +71,8 @@ fun QrScannerDialog(
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var galleryError by remember { mutableStateOf<String?>(null) }
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -70,6 +82,25 @@ fun QrScannerDialog(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted -> hasPermission = granted }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        galleryError = null
+        scope.launch {
+            val decoded = withContext(Dispatchers.IO) { decodeQrFromImageUri(context, uri) }
+            if (decoded != null) {
+                onQrDetected(decoded)
+            } else {
+                galleryError = if (strings.isVietnamese) {
+                    "Không tìm thấy mã QR hợp lệ trong ảnh đã chọn."
+                } else {
+                    "No valid QR code found in the selected image."
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) {
@@ -134,7 +165,33 @@ fun QrScannerDialog(
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            galleryError?.let { errMsg ->
+                Text(
+                    text = errMsg,
+                    fontSize = 12.sp,
+                    color = palette.danger,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GravityOutlinedButton(
+                    onClick = {
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                ) {
+                    Text(
+                        text = if (strings.isVietnamese) "Chọn ảnh QR từ thư viện" else "Pick QR from gallery",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 GravityOutlinedButton(onClick = onDismiss) {
                     Text(strings.closeAction, maxLines = 1, softWrap = false)
                 }
@@ -224,4 +281,50 @@ private fun decodeQrFromImage(reader: MultiFormatReader, image: ImageProxy): Str
     } finally {
         reader.reset()
     }
+}
+
+internal fun decodeQrFromBitmap(bitmap: Bitmap): String? {
+    val maxDim = 1600
+    val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+        val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        bitmap
+    }
+    val w = scaled.width
+    val h = scaled.height
+    val pixels = IntArray(w * h)
+    scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+    if (scaled !== bitmap) scaled.recycle()
+
+    val source = RGBLuminanceSource(w, h, pixels)
+    val binary = BinaryBitmap(HybridBinarizer(source))
+    val reader = MultiFormatReader().apply {
+        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+    }
+    return try {
+        reader.decodeWithState(binary).text
+    } catch (_: Exception) {
+        null
+    } finally {
+        reader.reset()
+    }
+}
+
+private fun decodeQrFromImageUri(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
+            try {
+                decodeQrFromBitmap(bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }.getOrNull()
 }

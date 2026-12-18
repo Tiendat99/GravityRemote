@@ -3,6 +3,7 @@ pub mod audit;
 pub mod auth;
 pub mod danger;
 pub mod git_service;
+pub mod history_store;
 pub mod mdns;
 pub mod orchestration;
 pub mod provider_proxy;

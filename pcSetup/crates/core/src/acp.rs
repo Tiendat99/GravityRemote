@@ -727,6 +727,23 @@ pub fn list_local_acp_conversations_from_db(
     Ok(out)
 }
 
+/// Zero-subprocess reader loading persisted Gravity session `.jsonl` events (`EC-108`).
+pub fn load_session_jsonl_events(path: &Path) -> Vec<Value> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| {
+            let t = line.trim();
+            if t.is_empty() {
+                None
+            } else {
+                serde_json::from_str::<Value>(t).ok()
+            }
+        })
+        .collect()
+}
+
 /// Zero-subprocess reader merging local Antigravity Desktop (`antigravity`) and CLI (`antigravity-cli`)
 /// `conversation_summaries.db` stores directly in RAM (< 3ms).
 pub fn list_local_acp_conversations() -> Vec<AcpConversationSummary> {

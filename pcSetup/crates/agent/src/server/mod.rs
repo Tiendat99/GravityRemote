@@ -22,9 +22,10 @@ use gravity_remote_core::providers::registry::ProviderRegistry;
 use gravity_remote_core::providers::ProviderId;
 
 use crate::audit::AuditLogger;
-use crate::auth::{AuthManager, PairError};
+use crate::auth::AuthManager;
 use crate::session_manager::SessionManager;
 
+mod history;
 mod host_control;
 mod media;
 mod projects;
@@ -40,7 +41,7 @@ mod ws;
 
 use host_control::{
     api_apply_host_update, api_focus_display_off, api_get_focus_mode, api_get_host_update,
-    api_set_focus_mode, HostUpdateRuntimeState,
+    api_set_focus_mode, api_set_focus_overlay, HostUpdateRuntimeState,
 };
 use media::{api_serve_local_media, api_serve_session_media};
 use projects::{
@@ -299,6 +300,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/providers/{id}/refresh", post(api_refresh_provider))
         .route("/api/gaming-mode", get(api_get_gaming_mode).post(api_set_gaming_mode))
         .route("/api/focus-mode", get(api_get_focus_mode).post(api_set_focus_mode))
+        .route("/api/focus-mode/overlay", post(api_set_focus_overlay))
         .route("/api/focus-mode/display-off", post(api_focus_display_off))
         .route("/api/host/update", get(api_get_host_update))
         .route("/api/host/update/apply", post(api_apply_host_update))
@@ -309,6 +311,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/pair/v2/poll/{challenge_id}", get(api_pair_v2_poll))
         .route("/api/pair/v2/confirm", post(api_pair_v2_confirm))
         .route("/api/pair/v2/reject", post(api_pair_v2_reject))
+        .route("/api/pair/pwa/start", post(security::api_pair_pwa_start))
+        .route("/api/pair/pwa/exchange", post(security::api_pair_pwa_exchange))
         .route("/api/auth/refresh", post(api_auth_refresh))
         .route("/api/auth/ws-ticket", post(api_auth_ws_ticket))
         .route("/api/security/status", get(api_security_status))
@@ -408,6 +412,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/stats/insights", get(api_stats_insights))
         .route("/api/conversations", get(api_list_conversations))
         .route("/api/conversations/{id}/open", post(api_open_conversation))
+        .route("/api/conversations/{id}/messages", get(history::api_get_conversation_messages))
+        .route("/api/conversations/{id}/continue-context", post(history::api_continue_context))
+        .route("/api/projects/trust-from-conversation/{id}", post(history::api_trust_from_conversation))
         .route("/api/sessions", get(api_list_sessions).post(api_create_session))
         .route(
             "/api/sessions/{id}",
@@ -699,7 +706,9 @@ async fn api_health(
         "gaming_mode": gaming_mode,
         "gaming_mode_manual": state.sessions.gaming_mode_manual(),
         "focus_mode": focus_mode,
+        "black_overlay_active": state.sessions.is_black_overlay_active(),
         "focus_started_at": focus_started_at,
+        "power_warnings": gravity_remote_core::win::collect_power_telemetry().power_warnings,
         "host_update_status": host_update_status,
         "remote_paused": state.remote_paused.load(Ordering::Relaxed),
         "circuit_breaker_active": state.auth.is_circuit_breaker_active().is_some(),
@@ -753,88 +762,24 @@ async fn api_set_gaming_mode(
     })))
 }
 
-#[derive(Deserialize)]
-struct PairRequest {
-    pin: String,
-    #[serde(default)]
-    device_name: Option<String>,
-}
-
 async fn api_pair(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    peer_ctx: Option<Extension<PeerTransportContext>>,
-    Json(body): Json<PairRequest>,
 ) -> Response {
     let client_ip = addr.ip().to_string();
-    let cfg = state.config_snapshot();
-    if is_request_remote(addr, peer_ctx.as_ref().map(|e| &e.0)) || !cfg.legacy_lan_pin_enabled {
-        state.audit.record(
-            "pair_pin_failed",
-            Some(&client_ip),
-            json!({ "reason": "pin_disabled_on_remote" }),
-        );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "Legacy PIN pairing is disabled for remote connections. Use gravity://pair/v2." })),
-        )
-            .into_response();
-    }
-    match state
-        .auth
-        .pair_with_pin_full(&client_ip, body.pin.trim(), body.device_name.as_deref())
-    {
-        Ok(issued) => {
-            state.audit.record(
-                "pair_pin_success",
-                Some(&client_ip),
-                json!({ "token_id": issued.token_id }),
-            );
-            Json(json!({
-                "access_token": issued.access_token,
-                "refresh_token": issued.refresh_token,
-                "expires_at": issued.expires_at,
-                "scopes": issued.scopes,
-            }))
-            .into_response()
-        }
-        Err(PairError::LockedOut(secs)) => {
-            state.audit.record(
-                "pair_pin_failed",
-                Some(&client_ip),
-                json!({ "reason": "rate_limited", "lockout_secs": secs }),
-            );
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": format!("Too many failed PIN attempts. Locked for {}s.", secs) })),
-            )
-                .into_response()
-        }
-        Err(PairError::CircuitBreaker(secs)) => {
-            state.audit.record(
-                "circuit_breaker_tripped",
-                Some(&client_ip),
-                json!({ "lockout_secs": secs }),
-            );
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": format!("Global pairing circuit breaker active for {}s.", secs) })),
-            )
-                .into_response()
-        }
-        Err(_) => {
-            state.audit.record(
-                "pair_pin_failed",
-                Some(&client_ip),
-                json!({ "reason": "invalid_pin" }),
-            );
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Invalid pairing PIN" })),
-            )
-                .into_response()
-        }
-    }
+    state.audit.record(
+        "pair_pin_rejected_gone",
+        Some(&client_ip),
+        json!({ "reason": "manual_pin_removed_in_v2_5" }),
+    );
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "error": "Manual PIN pairing has been removed in v2.5.0. Scan the QR v2 code on your PC.",
+            "code": "pair_pin_removed"
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -1136,6 +1081,12 @@ async fn api_open_conversation(
         "acp_session_id": summary.acp_session_id,
         "provider": summary.provider.as_str(),
         "provider_session_id": summary.provider_session_id,
+        "canonical_id": summary.canonical_id,
+        "access_mode": summary.access_mode,
+        "resume_capable": summary.resume_capable,
+        "resume_error": summary.resume_error,
+        "sync_revision": summary.sync_revision,
+        "total_events": summary.total_events,
     })))
 }
 

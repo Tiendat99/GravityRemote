@@ -608,6 +608,7 @@ pub fn build_claude_held_card_deny_response(request_id: &str, reason: &str) -> V
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ClaudeParsedItem {
     Event(ProviderEvent),
     ControlApproval {
@@ -1173,6 +1174,217 @@ fn parse_claude_jsonl_summary(path: &Path, fallback_id: &str) -> Option<AcpConve
     })
 }
 
+/// Finds a Claude Code conversation `.jsonl` file under `~/.claude/projects/` by `session_id` or file stem.
+pub fn find_claude_jsonl_path(session_id: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let projects_dir = PathBuf::from(home).join(".claude").join("projects");
+    find_claude_jsonl_path_in(&projects_dir, session_id)
+}
+
+pub fn find_claude_jsonl_path_in(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    let target = session_id.trim();
+    if target.is_empty() || !projects_dir.is_dir() {
+        return None;
+    }
+    let proj_dirs = fs::read_dir(projects_dir).ok()?;
+    for entry in proj_dirs.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let direct = dir.join(format!("{}.jsonl", target));
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(files) = fs::read_dir(&dir) {
+            for f in files.flatten() {
+                let fp = f.path();
+                if fp.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                if let Some(stem) = fp.file_stem().and_then(|s| s.to_str()) {
+                    if stem == target {
+                        return Some(fp);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses a full Claude Code JSONL transcript (`type: user | assistant | tool_result`) into
+/// normalized Gravity Remote WS event payloads (`user_message`, `thought_delta`, `text_delta`,
+/// `tool_call`, `tool_call_update`, `turn_complete`) with zero subprocesses (`EC-107`).
+pub fn load_claude_jsonl_messages_from_path(path: &Path) -> Result<Vec<Value>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Failed opening Claude JSONL: {}", e))?;
+    let reader = StdBufReader::new(file);
+    let mut events: Vec<Value> = Vec::new();
+    let mut turn_open = false;
+
+    for raw_line in reader.lines() {
+        let Ok(line) = raw_line else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let top_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if val.get("isMeta").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+
+        if top_type == "user" {
+            let content = val.get("message").and_then(|m| m.get("content"));
+            let mut text_parts = Vec::new();
+            let mut tool_results = Vec::new();
+
+            match content {
+                Some(Value::String(s)) => {
+                    let t = s.trim();
+                    if !t.is_empty() && !t.starts_with("<command-") {
+                        text_parts.push(t.to_string());
+                    }
+                }
+                Some(Value::Array(arr)) => {
+                    for b in arr {
+                        let bt = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        match bt {
+                            "text" => {
+                                if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
+                                    let trimmed_t = t.trim();
+                                    if !trimmed_t.is_empty() && !trimmed_t.starts_with("<command-") {
+                                        text_parts.push(trimmed_t.to_string());
+                                    }
+                                }
+                            }
+                            "tool_result" => {
+                                let call_id = b
+                                    .get("tool_use_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let is_err = b.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+                                let preview = match b.get("content") {
+                                    Some(Value::String(s)) => s.chars().take(600).collect(),
+                                    Some(Value::Array(items)) => items
+                                        .iter()
+                                        .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                        .chars()
+                                        .take(600)
+                                        .collect(),
+                                    _ => String::new(),
+                                };
+                                tool_results.push((call_id, is_err, preview));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            for (call_id, is_err, preview) in tool_results {
+                if !call_id.is_empty() {
+                    events.push(json!({
+                        "type": "tool_call_update",
+                        "call_id": call_id,
+                        "status": if is_err { "failed" } else { "completed" },
+                        "output_preview": preview,
+                    }));
+                }
+            }
+
+            if !text_parts.is_empty() {
+                if turn_open {
+                    events.push(json!({ "type": "turn_complete", "finish_reason": "end_turn" }));
+                    turn_open = false;
+                }
+                events.push(json!({
+                    "type": "user_message",
+                    "text": text_parts.join("\n"),
+                }));
+            }
+        } else if top_type == "assistant" {
+            let Some(blocks) = val
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+            else {
+                continue;
+            };
+            for b in blocks {
+                let bt = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match bt {
+                    "thinking" => {
+                        if let Some(th) = b.get("thinking").and_then(|v| v.as_str()) {
+                            if !th.is_empty() {
+                                events.push(json!({ "type": "thought_delta", "text": th }));
+                                turn_open = true;
+                            }
+                        }
+                    }
+                    "text" => {
+                        if let Some(txt) = b.get("text").and_then(|v| v.as_str()) {
+                            if !txt.is_empty() {
+                                events.push(json!({ "type": "text_delta", "text": txt }));
+                                turn_open = true;
+                            }
+                        }
+                    }
+                    "tool_use" => {
+                        let call_id = b
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let name = b
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        let input = b.get("input").cloned().unwrap_or(Value::Null);
+                        let (locs, diff) = extract_claude_tool_locations_and_diff(&name, &input);
+                        let mut ev = json!({
+                            "type": "tool_call",
+                            "call_id": call_id,
+                            "name": name,
+                            "args": input,
+                            "status": "completed",
+                        });
+                        if let Some(l) = locs {
+                            ev["locations"] = l;
+                        }
+                        if let Some(d) = diff {
+                            ev["diff"] = d;
+                        }
+                        events.push(ev);
+                        turn_open = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if turn_open {
+        events.push(json!({ "type": "turn_complete", "finish_reason": "end_turn" }));
+    }
+    Ok(events)
+}
+
+pub fn load_claude_jsonl_messages(session_id: &str) -> Result<Vec<Value>, String> {
+    let path = find_claude_jsonl_path(session_id)
+        .ok_or_else(|| format!("Claude JSONL transcript not found for '{}'", session_id))?;
+    load_claude_jsonl_messages_from_path(&path)
+}
+
 /// Discovers Claude Code project capabilities (`CLAUDE.md`, `.claude/commands`, `.claude/skills`, `.mcp.json`, `~/.claude.json`).
 pub fn discover_claude_capabilities(project_dir: Option<&Path>) -> (Vec<String>, Vec<String>, bool, Vec<Value>) {
     let mut skills = Vec::new();
@@ -1425,5 +1637,29 @@ mod tests {
         let deny = build_claude_held_card_deny_response("req_9", "Held on mobile");
         assert_eq!(deny["response"]["response"]["behavior"], "deny");
         assert_eq!(deny["response"]["response"]["interrupt"], false);
+    }
+
+    #[test]
+    fn test_ec107_load_claude_jsonl_messages_full_replay() {
+        let dir = std::env::temp_dir().join(format!("gr_claude_full_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("claude-full-1.jsonl");
+        let lines = [
+            json!({"type":"user","sessionId":"claude-full-1","cwd":"D:\\App","message":{"role":"user","content":"Refactor auth.rs"}}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Checking auth.rs"},{"type":"text","text":"Updating token validation."},{"type":"tool_use","id":"tu_e1","name":"Edit","input":{"file_path":"D:\\App\\auth.rs","old_string":"a","new_string":"b"}}]}}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_e1","content":"Edited cleanly"}]}}),
+        ];
+        let body = lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n");
+        fs::write(&file, body).unwrap();
+
+        let events = load_claude_jsonl_messages_from_path(&file).unwrap();
+        assert!(events.iter().any(|e| e["type"] == "user_message" && e["text"] == "Refactor auth.rs"));
+        assert!(events.iter().any(|e| e["type"] == "thought_delta" && e["text"] == "Checking auth.rs"));
+        assert!(events.iter().any(|e| e["type"] == "text_delta" && e["text"] == "Updating token validation."));
+        assert!(events.iter().any(|e| e["type"] == "tool_call" && e["name"] == "Edit" && e["diff"].is_object()));
+        assert!(events.iter().any(|e| e["type"] == "tool_call_update" && e["call_id"] == "tu_e1" && e["status"] == "completed"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2,7 +2,7 @@
 //! for PC identity keys, paired device tokens, and remote allowlist.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
@@ -210,6 +210,52 @@ impl PcIdentity {
     pub fn fingerprint_12(&self) -> String {
         hex::encode(&self.public_key[..6])
     }
+}
+
+/// Moves an unreadable `.dpapi` file (e.g. copied from another PC/Windows user)
+/// into `data/logs/dpapi_migrated_<ts>/` so configuration and chat history survive cleanly (`EC-104`).
+pub fn archive_unreadable_dpapi_file(path: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err("DPAPI file does not exist".to_string());
+    }
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let archive_dir = crate::config::logs_dir().join(format!("dpapi_migrated_{}", ts));
+    fs::create_dir_all(&archive_dir)
+        .map_err(|e| format!("Failed creating DPAPI archive dir: {}", e))?;
+    let fname = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown.dpapi".to_string());
+    let dest = archive_dir.join(fname);
+    if fs::rename(path, &dest).is_err() {
+        fs::copy(path, &dest)
+            .map_err(|e| format!("Failed archiving unreadable DPAPI file: {}", e))?;
+        let _ = fs::remove_file(path);
+    }
+    Ok(dest)
+}
+
+/// Portable PC identity loader: preserves `read_protected_file` fail-closed semantics while
+/// recovering gracefully when the Portable folder is moved to another PC/Windows user (`EC-104`).
+pub fn load_or_create_pc_identity_portable(path: &Path) -> Result<(PcIdentity, bool), String> {
+    if path.is_file() {
+        match read_protected_file(path, Some(ENTROPY_PC_IDENTITY)) {
+            Ok(plain) if plain.len() == 32 => {
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&plain);
+                return Ok((PcIdentity::from_seed(seed), false));
+            }
+            _ => {
+                let _ = archive_unreadable_dpapi_file(path);
+                let id = PcIdentity::generate_ephemeral();
+                write_protected_file(path, id.seed_bytes(), Some(ENTROPY_PC_IDENTITY))?;
+                return Ok((id, true));
+            }
+        }
+    }
+    let id = PcIdentity::generate_ephemeral();
+    write_protected_file(path, id.seed_bytes(), Some(ENTROPY_PC_IDENTITY))?;
+    Ok((id, false))
 }
 
 /// Loads the PC Ed25519 identity from `path` (DPAPI-protected) or generates and saves a new one.

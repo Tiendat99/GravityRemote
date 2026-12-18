@@ -65,7 +65,7 @@ data class WorkspaceSessionState(
     val lastEffortByScope: Map<String, String> = emptyMap(),
     val lastInteractionAtByPc: Map<String, Long> = emptyMap(),
     val lastInteractionAtBySubAccount: Map<String, Long> = emptyMap(),
-    val drawerViewMode: DrawerViewMode = DrawerViewMode.BY_PROJECT,
+    val drawerViewMode: DrawerViewMode = DrawerViewMode.RECENT,
     val drawerScopeAllProviders: Boolean = false,
     val autoSwitchToOnlinePcOnStart: Boolean = true,
     val collapsedProjectIdsByPc: Map<String, Set<String>> = emptyMap(),

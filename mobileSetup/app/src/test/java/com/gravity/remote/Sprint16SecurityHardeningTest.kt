@@ -65,6 +65,9 @@ class Sprint16SecurityHardeningTest {
         val parsed = QrPayloadParser.parse(httpRelayUri)
         assertNotNull(parsed)
         assertNull("Non-HTTPS custom relay URL must be ignored", parsed!!.customRelayUrl)
+
+        assertNull("Legacy gravity://pair must fail closed (EC-114)", QrPayloadParser.parse("gravity://pair?pin=123456"))
+        assertTrue(QrPayloadParser.isLegacyPairingQr("gravity://pair?pin=123456"))
     }
 
     @Test

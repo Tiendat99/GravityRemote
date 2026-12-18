@@ -3,12 +3,12 @@
 mod cli;
 mod gui;
 mod installer;
+mod ui;
 
 use std::env;
 
 use gravity_remote_agent::tray;
 use gravity_remote_core::config::load_or_default_config;
-use gravity_remote_core::system_check;
 use gravity_remote_core::win;
 
 fn main() {
@@ -59,20 +59,14 @@ fn main() {
         }
     };
 
-    // Default GUI mode (WebView2, with clean CLI fallback if WebView2 Runtime is missing)
-    if system_check::check_webview2_installed().is_none() {
-        allocate_fallback_console();
-        let code = cli::run_interactive_cli(load_or_default_config());
-        std::process::exit(code);
-    }
-
+    // Native GPU (GPUI) GUI mode with clean CLI fallback
     let launch_opts = gui::LaunchOptions {
         open_updates: flags.open_updates,
         upgraded_from: flags.upgraded_from,
     };
     if let Err(err) = gui::run_gui(launch_opts) {
         allocate_fallback_console();
-        eprintln!("WebView2 GUI fallback ({}). Switching to CLI mode...", err);
+        eprintln!("GPUI GUI fallback ({}). Switching to CLI mode...", err);
         let code = cli::run_interactive_cli(load_or_default_config());
         std::process::exit(code);
     }

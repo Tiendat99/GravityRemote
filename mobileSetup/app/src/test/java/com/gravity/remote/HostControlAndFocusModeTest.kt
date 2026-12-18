@@ -81,7 +81,7 @@ class HostControlAndFocusModeTest {
                     """{"focus_mode":true,"started_at":"2026-12-08T12:10:00Z","gaming_mode":false,"display_off_supported":true}"""
                 )
             )
-            val fm = client.setFocusMode(baseUrl, "tok_hc", enabled = true, turnOffDisplay = true)
+            val fm = client.setFocusMode(baseUrl, "tok_hc", enabled = true, blackOverlay = true)
             val req1 = server.takeRequest()
             assertEquals("POST", req1.method)
             assertEquals("/api/focus-mode", req1.path)

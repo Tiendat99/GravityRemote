@@ -222,7 +222,7 @@ fun ApprovalBannerCard(
                         opt.kind.contains("reject", true) || opt.optionId.equals("deny", true) -> strings.deny
                         else -> opt.name.ifBlank { opt.optionId }
                     }
-                    opt.copy(name = label)
+                    opt.copy(name = label.trim())
                 }
             } else {
                 listOf(
@@ -231,7 +231,7 @@ fun ApprovalBannerCard(
                     ApprovalOption("deny", "reject_once", strings.deny),
                 )
             }
-            if (approval.clampToAllowOnce || isHighRisk) {
+            val filtered = if (approval.clampToAllowOnce || isHighRisk) {
                 base.filterNot {
                     it.kind.contains("always", ignoreCase = true) ||
                         it.optionId.contains("always", ignoreCase = true)
@@ -239,6 +239,9 @@ fun ApprovalBannerCard(
             } else {
                 base
             }
+            filtered
+                .distinctBy { it.optionId.trim().lowercase().ifBlank { it.name.trim().lowercase() } }
+                .distinctBy { it.name.trim().lowercase() }
         }
 
         fun submitDecisionGuarded(optionId: String, isReject: Boolean) {

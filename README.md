@@ -25,7 +25,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 
 | Platform | Package | Requirements | Direct Download |
 | :--- | :--- | :--- | :--- |
-| **Windows PC** | `Gravity-Remote-Setup.exe` | Windows 10 / 11 (`x86_64`), WebView2 Runtime | [**Download `.exe`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe) |
+| **Windows PC** | `GravityRemote-PC-v2.5.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Zero Runtime Dependencies (Native GPU GPUI)** | [**Download Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
 | **Android Mobile** | `GravityRemote.apk` | Android 8.0+ (`minSdk 26`, `targetSdk 35`) | [**Download `.apk`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) |
 | **Checksums** | `SHA256SUMS.txt` | Optional integrity verification | [**View SHA-256**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/SHA256SUMS.txt) |
 
@@ -42,7 +42,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 
 ### Windows PC Host (`pcSetup/`)
 - **Multi-CLI Single Agent (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Run all 3 AI CLIs concurrently through a single `GravityRemoteAgent.exe` with native Win32 Registry PATH auto-detection, Guided Install/Login 3-card dashboard, hot-plug refresh, zero-subprocess local history readers (SQLite `conversation_summaries.db` + JSONL), and cross-provider **Session Handoff** (`POST /api/sessions/{id}/handoff`).
-- **Focus Mode & Zero-Lag Gaming Mode**: Toggle **Focus Mode** from Mobile or System Tray to turn off the host display immediately (wakes natively on keyboard/mouse), keep the PC awake (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), boost AI prompt priority (`NORMAL_PRIORITY_CLASS`), and pause passive background scans. Includes automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`), Win32 native IP/MAC discovery, `ProcessJobObject` tree cleanup, and idle session reaping.
+- **Focus Mode (Anti-S0ix) & Zero-Lag Gaming Mode**: Toggle **Focus Mode** from Mobile or System Tray to keep the PC awake across Modern Standby S0ix (`PowerCreateRequest` + 45s heartbeat), optionally show a pure-black multi-monitor screen overlay (wakes on key/mouse), surface power/AC warnings, boost AI priority (`NORMAL_PRIORITY_CLASS`), and pause passive background scans. Includes automatic DirectX fullscreen **Gaming Mode** (`SHQueryUserNotificationState`), Win32 native IP/MAC discovery, `ProcessJobObject` tree cleanup, and idle session reaping.
 - **Real-Time Auto-Sync & Streaming**: Event-driven Win32 FileSystem Watcher (`config.json`, 3 CLI history stores, `.git/HEAD`), versioned `/ws/events` delta sync (`sync_hello`), streaming ANSI project task terminal (`/ws/projects/{id}/tasks/stream` with `Ctrl+C` stop), Tray **Desktop Handoff**, and secure `/api/media` serving.
 - **Full Commercial-Grade PWA (iOS/iPad/Web) & Tailscale Serve HTTPS**: 1-tap `tailscale serve --bg https / http://127.0.0.1:8765` in PC Setup UI + strict loopback isolation; installable DOM-safe PWA (`assets/web_ui/`) with offline app-shell SW, Web Push (VAPID P-256), Multi-CLI Switcher/Handoff, Math/Mermaid SVG/Lightbox/`file:///` viewer, Diff + Git Checkout/Commit/Pull/Push, ANSI Task Terminal, Web Speech voice input, and **WebAuthn (Face ID / Touch ID)** lock.
 - **Zero-Payload Push & Local Whisper (`push_service.rs`, `transcribe.rs`)**: Built-in RFC 8291/8188 E2EE Web Push & UnifiedPush/`ntfy` wakeups (0 bytes of code/prompts/paths relayed), streak/quota dedup, DPAPI subscription storage bound to device `token_id`, and optional offline Whisper transcription (`POST /api/transcribe`, `<= 5 MiB`).
@@ -51,7 +51,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 - **Engine Intelligence, Warm Pool & Real 3-CLI Quota (`v2.3.0`)**: Hardened 3-CLI drivers (`agy`/`claude`/`codex` 30s stall retry, `auth_verification`, Claude 6 boot kill-switches + `McpReadinessGate`, Codex 27 `optOutNotificationMethods` + `-32001` backoff + Windows `thread/archive` stop trick), `DeltaCoalescer` (16ms/50ms), `CrashLoopBreaker`, `WarmPoolManager` + `corpse-adopt` + Idle Auto-Compact + `BurnForecast`, real 3-CLI headroom + Near-Limit Triage, and incremental Warm/Cold Cost Insights (`stats.rs`).
 - **In-App MCP Server (`127.0.0.1:0`), Time Machine & Pro Git (`v2.3.0`)**: Streamable-HTTP MCP server (`wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`) with Origin/Host/32-byte constant-time Bearer guards & sub-agent restrictions; `StatusMachine` + `PromptMirror` reconnect reconciliation; Read-Only Side Chats (`Asides`), `SteerFloat`/`QueueTail`/Early-Stop Unsend, Cross-Engine Turn Fork (`<= 8 KB` carry); append-only JSONL Byte-Offset Time Machine (`timeline.rs`) + Two-Tier Rewind (**FR-34 Provenance Gate** `409`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit (+ Build-Break detector), and 7-kind Push Diagnosis with 1-tap recovery.
 - **Smart Run, PowerShell OSC 133, Schedules `/loop`, Orchestration, 3-CLI Search & Local Proxy (`v2.4.0`)**: Auto-fingerprinting **Smart Run Engine** (Task/Service, `localhost:<port>` readiness, `1.2s` Stdin Quick-Reply, memoized failure diagnosis, MCP `read_run_output`); native hidden Windows **PowerShell ConPTY OSC 133** (`133;A/B/C/D;<exit>;gravity`) + `200KB/20KB` credit backpressure + `typing-guard` & 5 terminal MCP tools; cron/`/loop` **Scheduler** (`5m` sleep/wake `60s` stabilization + `EngineHolds` + Bypass Safety + Unattended `45m` Latch); **`#session` & Depth-1 Orchestration** (`PeerLoopGuard` + `ask-gate`); 256B-anchor raw-prefiltered **3-CLI Full-Text Search**; and optional **Local Loopback Provider Proxy** (Anthropic <-> OpenAI SSE/tools + Windows DPAPI + HTTPS-only external guard).
-- **Remote & Local Safe Auto-Upgrade**: Trigger PC Host updates directly from Android (**PC Fleet → Update Host**) or locally via `Gravity Remote Setup.exe` — downloads HTTPS GitHub Releases, verifies **SHA-256 + Ed25519 signatures**, stops running listeners, preserves config & DPAPI tokens, swaps binaries headless, and automatically restarts the agent.
+- **Remote & Local Portable Self-Upgrade (`v2.5.0`)**: Trigger PC Host updates directly from Android (**PC Fleet → Update Host**) or locally via `GravityRemote.exe` (Native Rust GPUI **Diagnostics & Updates**) — downloads HTTPS GitHub Releases Portable `.zip`, verifies **SHA-256 + Ed25519 signatures**, checks Zip-Slip/symlinks, stops running listeners, preserves portable `data/`, swaps binaries headless, and automatically restarts the agent.
 
 </td>
 <td width="50%" valign="top">
@@ -85,10 +85,10 @@ flowchart LR
 
     subgraph PC["Windows PC (Rust Workspace)"]
         Axum["GravityRemoteAgent (:8765)<br/>Axum REST + WebSocket"]
-        Auth["AuthManager<br/>PIN Rate-Limit + SHA-256 Tokens"]
-        Sess["SessionManager + Git Service"]
+        Auth["AuthManager<br/>Pure QR v2 + SAS + SHA-256 Tokens"]
+        Sess["SessionManager + HistoryStore (WAL)"]
         ACP["AcpProcess (agy acp --stdio)"]
-        Setup["Gravity Remote Setup.exe<br/>WebView2 Wizard + Updater"]
+        Setup["GravityRemote.exe<br/>Native Rust GPUI + Portable Updater"]
     end
 
     UI <--> Coord
@@ -105,15 +105,15 @@ flowchart LR
 
 ## Quick Start
 
-1. **On Windows PC**:
-   - Download and run [`Gravity-Remote-Setup.exe`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe).
-   - Follow the setup wizard to configure your `allowed_roots`, PIN, and firewall rule, then start the background agent (`GravityRemoteAgent.exe --agent --tray`).
-   - Keep the QR code or 6-digit PIN ready.
+1. **On Windows PC (100% Portable ZIP)**:
+   - Download and extract `GravityRemote-PC-v2.5.0-win64-portable.zip` to any writable folder and run `GravityRemote.exe` (all state stays self-contained in `data/`).
+   - Pick your workspace folders (`allowed_roots`) and start the background agent (`GravityRemote.exe --agent --tray`) — **zero WebView2 or installer required**.
+   - Keep the **QR v2** card open in GPUI (`LAN` / `Tailscale` / `PWA Magic-Link`) — manual PIN entry has been removed (`POST /api/pair` returns `410 Gone`).
 2. **On Android**:
    - Download and install [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (enable *Install unknown apps* if prompted).
-   - Open **Gravity Remote** — it will automatically scan your Wi-Fi LAN / mDNS for your PC, or tap **Scan QR** to pair instantly.
+   - Open **Gravity Remote** and tap **Scan QR** (camera or **Pick QR from gallery**) to pair via `gravity://pair/v2`, then confirm the matching **6-char SAS** code on your PC.
 3. **On iPhone / iPad / Web PWA (Optional)**:
-   - In PC Setup (`Gravity Remote Setup.exe`), click **Enable Tailscale Serve HTTPS** (or access directly on LAN) and open `https://<pc>.<tailnet>.ts.net` in Safari/Chrome → **Add to Home Screen** for native-like PWA, Web Push notifications, and Face ID / Touch ID lock.
+   - In GPUI (`GravityRemote.exe`), switch to **Security & Settings** → **Enable Tailscale Serve HTTPS**, then scan the **PWA Magic-Link QR** (`#pair=...`) on your phone camera and confirm the 6-char SAS code on PC. Open in Safari/Chrome → **Add to Home Screen** for PWA, Web Push, and Face ID / Touch ID lock.
 4. **Remote Access Outside Wi-Fi**:
    - Use built-in **Embedded Iroh 4G/5G** (Android), or **Tailscale Serve HTTPS** (iOS PWA / Web Browser), with zero router port-forwarding required.
 
@@ -124,13 +124,13 @@ flowchart LR
 Both **PC** and **Android** apps check for updates directly via the GitHub Releases API of [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Manual-Only Check**: No background update API calls on startup. Updates are checked only when you trigger them:
-  - **PC**: Open `Gravity Remote Setup.exe` → **Settings → App Updates → Check for Updates**, use the System Tray menu (**Check for Updates...**), run `Gravity Remote Setup.exe --check-update`, or trigger directly from Android (**PC Fleet → Update Host**).
+  - **PC**: Open `GravityRemote.exe` (GPUI) → **Diagnostics & Updates → Check for Updates**, use the System Tray menu (**Check for Updates...**), run `GravityRemote.exe --check-update`, or trigger directly from Android (**PC Fleet → Update Host**).
   - **Android**: Open **Setup → App Updates (GitHub Releases) → Check for Updates**.
 - **Integrity Verification**:
   - Enforces `HTTPS` downloads strictly from GitHub Releases.
-  - Verifies **SHA-256** checksums against `SHA256SUMS.txt` / release asset digests and validates binary headers (`MZ` PE executable on Windows; `PK` ZIP + `com.gravity.remote` `applicationId` on Android).
-- **Seamless PC Upgrade**:
-  - When running a newer `Gravity Remote Setup.exe` (via GUI, `--auto-update`, or in-app update), the installer safely stops running `GravityRemoteAgent.exe` processes and Scheduled Task, preserves `%LOCALAPPDATA%\GravityRemote\` (`config.json`, `tokens.json`, session history), updates `%LOCALAPPDATA%\Programs\GravityRemote\`, and restarts `GravityRemoteAgent.exe --agent --tray` while verifying `/api/health`.
+  - Verifies **SHA-256** checksums + **Ed25519** signatures against `SHA256SUMS.txt` / `.sig` assets and validates binary/archive headers (Zip-Slip & symlink guard on Portable `.zip`; `PK` ZIP + `com.gravity.remote` `applicationId` on Android).
+- **Seamless Portable PC Upgrade**:
+  - When applying a newer Portable `.zip` (via GPUI, `--apply-portable-update`, or Android trigger), the updater verifies the archive, stops running listeners safely, preserves your `data/` folder (`config.json`, `host_status.json`, `history_index.db`, DPAPI tokens), atomically replaces `GravityRemote.exe`, and restarts the background agent.
 
 ---
 
@@ -211,7 +211,7 @@ cd mobileSetup
 
 ## Release Workflow (GitHub Actions CI/CD)
 
-[`.github/workflows/release.yml`](./.github/workflows/release.yml) automatically builds **`Gravity-Remote-Setup.exe`**, **`GravityRemote.apk`**, and **`SHA256SUMS.txt`** whenever a `vX.Y.Z` tag is pushed (or via `workflow_dispatch`).
+[`.github/workflows/release.yml`](./.github/workflows/release.yml) automatically builds **`GravityRemote-PC-vX.Y.Z-win64-portable.zip`**, **`GravityRemote.apk`**, **`SHA256SUMS.txt`**, and Ed25519 `.sig` assets whenever a `vX.Y.Z` tag is pushed (or via `workflow_dispatch`).
 
 ### 1. Configure Android Signing Secrets (One-Time Setup)
 

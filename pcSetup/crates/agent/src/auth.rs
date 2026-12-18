@@ -20,8 +20,8 @@ use gravity_remote_core::config::{
     pc_identity_file_path, tokens_dpapi_file_path, tokens_file_path,
 };
 use gravity_remote_core::dpapi::{
-    load_or_create_pc_identity_at, read_protected_file, write_protected_file, PcIdentity,
-    ENTROPY_TOKEN_STORE,
+    archive_unreadable_dpapi_file, load_or_create_pc_identity_portable, read_protected_file,
+    write_protected_file, PcIdentity, ENTROPY_TOKEN_STORE,
 };
 use gravity_remote_core::network::{encode_uri_component, generate_qr_svg_raw};
 
@@ -99,6 +99,29 @@ pub struct PairingWindowInfo {
     pub pc_node_id: String,
     pub expires_at_unix: i64,
     pub expires_in_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PwaMagicLinkInfo {
+    pub challenge_id: String,
+    pub magic_url: String,
+    pub qr_svg: String,
+    pub pc_node_id: String,
+    pub expires_at_unix: i64,
+    pub expires_in_seconds: u64,
+}
+
+struct ActivePwaMagicLink {
+    challenge_id: String,
+    otpt_hex: String,
+    expires_at: Instant,
+    consumed: bool,
+}
+
+impl Drop for ActivePwaMagicLink {
+    fn drop(&mut self) {
+        self.otpt_hex.clear();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,10 +250,12 @@ pub struct AuthManager {
     dpapi_tokens_path: Option<PathBuf>,
     legacy_tokens_path: Option<PathBuf>,
     pc_identity: PcIdentity,
+    dpapi_migrated: bool,
     tokens: Mutex<HashMap<String, StoredToken>>,
     rate_limit: Mutex<HashMap<String, PinRateLimit>>,
     circuit_breaker: Mutex<GlobalCircuitBreaker>,
     pairing_window: Mutex<Option<ActivePairingWindow>>,
+    pwa_magic_link: Mutex<Option<ActivePwaMagicLink>>,
     completed_deliveries: Mutex<HashMap<String, CompletedPairDelivery>>,
     ws_tickets: Mutex<HashMap<String, WsTicketEntry>>,
 }
@@ -247,11 +272,11 @@ impl AuthManager {
         } else {
             None
         };
-        let pc_identity = if persist {
-            load_or_create_pc_identity_at(&pc_identity_file_path())
-                .unwrap_or_else(|_| PcIdentity::generate_ephemeral())
+        let (pc_identity, mut dpapi_migrated) = if persist {
+            load_or_create_pc_identity_portable(&pc_identity_file_path())
+                .unwrap_or_else(|_| (PcIdentity::generate_ephemeral(), false))
         } else {
-            PcIdentity::generate_ephemeral()
+            (PcIdentity::generate_ephemeral(), false)
         };
 
         let mut initial = HashMap::new();
@@ -259,9 +284,16 @@ impl AuthManager {
 
         if let Some(ref dp_path) = dpapi_tokens_path {
             if dp_path.is_file() {
-                if let Ok(plain) = read_protected_file(dp_path, Some(ENTROPY_TOKEN_STORE)) {
-                    if let Ok(list) = serde_json::from_slice::<Vec<StoredToken>>(&plain) {
-                        Self::ingest_valid_tokens(list, &mut initial);
+                match read_protected_file(dp_path, Some(ENTROPY_TOKEN_STORE)) {
+                    Ok(plain) => {
+                        if let Ok(list) = serde_json::from_slice::<Vec<StoredToken>>(&plain) {
+                            Self::ingest_valid_tokens(list, &mut initial);
+                        }
+                    }
+                    Err(_) => {
+                        // Cross-machine/cross-user DPAPI tokens cannot be decrypted: archive & clean reset (`EC-104`).
+                        let _ = archive_unreadable_dpapi_file(dp_path);
+                        dpapi_migrated = true;
                     }
                 }
             } else if let Some(ref leg_path) = legacy_tokens_path {
@@ -283,10 +315,12 @@ impl AuthManager {
             dpapi_tokens_path,
             legacy_tokens_path,
             pc_identity,
+            dpapi_migrated,
             tokens: Mutex::new(initial),
             rate_limit: Mutex::new(HashMap::new()),
             circuit_breaker: Mutex::new(GlobalCircuitBreaker::default()),
             pairing_window: Mutex::new(None),
+            pwa_magic_link: Mutex::new(None),
             completed_deliveries: Mutex::new(HashMap::new()),
             ws_tickets: Mutex::new(HashMap::new()),
         };
@@ -328,6 +362,10 @@ impl AuthManager {
 
     pub fn pc_fingerprint_12(&self) -> String {
         self.pc_identity.fingerprint_12()
+    }
+
+    pub fn is_dpapi_migrated(&self) -> bool {
+        self.dpapi_migrated
     }
 
     pub fn is_circuit_breaker_active(&self) -> Option<u64> {
@@ -421,6 +459,151 @@ impl AuthManager {
             expires_at_unix,
             expires_in_seconds: PAIR_V2_WINDOW_SECS,
         })
+    }
+
+    pub fn compute_pwa_magic_hmac(otpt_hex: &str, challenge_id: &str, device_name: &str) -> String {
+        let mut mac = HmacSha256::new_from_slice(otpt_hex.as_bytes()).expect("HMAC key");
+        mac.update(format!("{}:{}", challenge_id, device_name).as_bytes());
+        hex::encode(mac.finalize().into_bytes())
+    }
+
+    /// Opens a single-use 120s PWA Magic-Link QR (`#pair=<challenge_id>.<otpt>`) with SAS confirmation (`EC-115`).
+    pub fn start_pwa_magic_link(&self, pwa_base_url: &str) -> Result<PwaMagicLinkInfo, PairError> {
+        if let Some(rem) = self.is_circuit_breaker_active() {
+            return Err(PairError::CircuitBreaker(rem));
+        }
+        let mut cid_bytes = [0u8; 16];
+        OsRng.fill_bytes(&mut cid_bytes);
+        let challenge_id = hex::encode(cid_bytes);
+
+        let mut otpt_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut otpt_bytes);
+        let otpt_hex = hex::encode(otpt_bytes);
+
+        let clean_base = pwa_base_url.trim().trim_end_matches('/');
+        let magic_url = format!("{}/#pair={}.{}", clean_base, challenge_id, otpt_hex);
+        let qr_svg = generate_qr_svg_raw(&magic_url).unwrap_or_default();
+        let now = Instant::now();
+        let expires_at = now + Duration::from_secs(PAIR_V2_WINDOW_SECS);
+        let expires_at_unix = chrono::Utc::now().timestamp() + PAIR_V2_WINDOW_SECS as i64;
+
+        *self.pwa_magic_link.lock().unwrap() = Some(ActivePwaMagicLink {
+            challenge_id: challenge_id.clone(),
+            otpt_hex,
+            expires_at,
+            consumed: false,
+        });
+
+        Ok(PwaMagicLinkInfo {
+            challenge_id,
+            magic_url,
+            qr_svg,
+            pc_node_id: self.pc_node_id(),
+            expires_at_unix,
+            expires_in_seconds: PAIR_V2_WINDOW_SECS,
+        })
+    }
+
+    /// Exchanges a PWA Magic-Link `(challenge_id, otpt, hmac)` for a pending SAS challenge (`EC-115`).
+    /// OTPT is strictly single-use; replaying fails closed with `InvalidProof` / `WindowClosed`.
+    pub fn exchange_pwa_magic_link(
+        &self,
+        link_challenge_id: &str,
+        otpt: &str,
+        client_hmac_hex: &str,
+        device_name: Option<&str>,
+        client_ip: &str,
+    ) -> Result<PendingPairChallengeView, PairError> {
+        let now = Instant::now();
+        if let Some(rem) = self.is_circuit_breaker_active() {
+            return Err(PairError::CircuitBreaker(rem));
+        }
+
+        let clean_cid = link_challenge_id.trim();
+        let clean_otpt = otpt.trim().to_ascii_lowercase();
+        let clean_hmac = client_hmac_hex.trim().to_ascii_lowercase();
+        let clean_name = device_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Web PWA")
+            .to_string();
+
+        let mut pwa_guard = self.pwa_magic_link.lock().unwrap();
+        let Some(link) = pwa_guard.as_mut() else {
+            let mut cb = self.circuit_breaker.lock().unwrap();
+            if let Some(secs) = cb.record_failure(now, 1) {
+                return Err(PairError::CircuitBreaker(secs));
+            }
+            return Err(PairError::WindowClosed);
+        };
+        if link.consumed || now >= link.expires_at {
+            *pwa_guard = None;
+            return Err(PairError::WindowClosed);
+        }
+
+        let id_match = link.challenge_id.len() == clean_cid.len()
+            && bool::from(link.challenge_id.as_bytes().ct_eq(clean_cid.as_bytes()));
+        let otpt_match = link.otpt_hex.len() == clean_otpt.len()
+            && bool::from(link.otpt_hex.as_bytes().ct_eq(clean_otpt.as_bytes()));
+        let expected_hmac = Self::compute_pwa_magic_hmac(&link.otpt_hex, clean_cid, &clean_name);
+        let hmac_match = expected_hmac.len() == clean_hmac.len()
+            && bool::from(expected_hmac.as_bytes().ct_eq(clean_hmac.as_bytes()));
+
+        if !id_match || !otpt_match || !hmac_match {
+            link.consumed = true;
+            *pwa_guard = None;
+            let mut cb = self.circuit_breaker.lock().unwrap();
+            if let Some(secs) = cb.record_failure(now, 4) {
+                return Err(PairError::CircuitBreaker(secs));
+            }
+            return Err(PairError::InvalidProof);
+        }
+
+        // Single-use OTPT consumed immediately!
+        let remaining = link.expires_at.saturating_duration_since(now);
+        let sas = Self::compute_pair_v2_sas(link.otpt_hex.as_bytes(), clean_cid, &clean_name);
+        link.consumed = true;
+        *pwa_guard = None;
+        drop(pwa_guard);
+
+        let mut win_guard = self.pairing_window.lock().unwrap();
+        let needs_new_win = match win_guard.as_ref() {
+            Some(w) => now >= w.expires_at,
+            None => true,
+        };
+        if needs_new_win {
+            let mut ephem = [0u8; 32];
+            OsRng.fill_bytes(&mut ephem);
+            *win_guard = Some(ActivePairingWindow {
+                secret: ephem,
+                opened_at: now,
+                expires_at: now + remaining.max(Duration::from_secs(30)),
+                failed_attempts: 0,
+                pending: HashMap::new(),
+            });
+        }
+        let window = win_guard.as_mut().unwrap();
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let view = PendingPairChallengeView {
+            challenge_id: clean_cid.to_string(),
+            mobile_node_id: "pwa-browser".to_string(),
+            device_name: clean_name.clone(),
+            sas: sas.clone(),
+            client_ip: client_ip.to_string(),
+            created_at: created_at.clone(),
+        };
+        window.pending.insert(
+            clean_cid.to_string(),
+            PendingPairChallenge {
+                challenge_id: clean_cid.to_string(),
+                mobile_node_id: "pwa-browser".to_string(),
+                device_name: clean_name,
+                sas,
+                client_ip: client_ip.to_string(),
+                created_at,
+            },
+        );
+        Ok(view)
     }
 
     pub fn close_pairing_window(&self) {
@@ -714,6 +897,18 @@ impl AuthManager {
         }
 
         Ok(self.mint_token_record(client_key, device_name, None))
+    }
+
+    /// Issues a scoped token only when running in non-persistent test / self-test mode (`persist == false`).
+    pub fn issue_ephemeral_test_token(
+        &self,
+        client_key: &str,
+        device_name: Option<&str>,
+    ) -> Option<IssuedTokenPair> {
+        if self.persist {
+            return None;
+        }
+        Some(self.mint_token_record(client_key, device_name, None))
     }
 
     fn mint_token_record(
@@ -1192,5 +1387,39 @@ mod tests {
         assert_eq!(auth.revoke_all_devices(), 1);
         assert!(!auth.verify_token(&issued.access_token));
         assert!(!auth.is_node_id_allowed(mobile_nid));
+    }
+
+    #[test]
+    fn test_ec115_pwa_magic_link_hmac_sas_and_single_use() {
+        let auth = AuthManager::new("".to_string(), 24, false);
+        let link = auth
+            .start_pwa_magic_link("https://workstation.tail1234.ts.net:8765")
+            .unwrap();
+        assert!(link.magic_url.contains("/#pair="));
+        assert!(link.qr_svg.contains("<svg"));
+
+        let fragment = link.magic_url.split("#pair=").nth(1).unwrap();
+        let (cid, otpt) = fragment.split_once('.').unwrap();
+        assert_eq!(cid, link.challenge_id);
+
+        let hmac_hex = AuthManager::compute_pwa_magic_hmac(otpt, cid, "Edge Desktop");
+        let ch = auth
+            .exchange_pwa_magic_link(cid, otpt, &hmac_hex, Some("Edge Desktop"), "100.64.0.9")
+            .unwrap();
+        assert_eq!(ch.sas.len(), 7);
+
+        // Single-use OTPT: second exchange with the same fragment must fail closed
+        assert_eq!(
+            auth.exchange_pwa_magic_link(cid, otpt, &hmac_hex, Some("Edge Desktop"), "100.64.0.9")
+                .unwrap_err(),
+            PairError::WindowClosed
+        );
+
+        let issued = auth.confirm_pair_v2(&ch.challenge_id).unwrap();
+        assert!(auth.verify_token(&issued.access_token));
+        assert!(matches!(
+            auth.poll_pair_v2_result(&ch.challenge_id),
+            Some(PairV2PollStatus::Approved { .. })
+        ));
     }
 }

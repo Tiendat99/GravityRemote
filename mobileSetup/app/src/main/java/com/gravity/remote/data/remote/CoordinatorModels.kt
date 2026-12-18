@@ -86,7 +86,9 @@ data class PcRuntimeState(
     val agyVersion: String = profile.lastAgyVersion,
     val gamingMode: Boolean = false,
     val focusMode: Boolean = false,
+    val blackOverlayActive: Boolean = false,
     val focusStartedAt: String? = null,
+    val powerWarnings: List<String> = emptyList(),
     val hostUpdateInfo: HostUpdateInfoResponse? = null,
     val hostUpdateStatus: String = "idle",
     val hostUpdateMessage: String? = null,
@@ -144,6 +146,14 @@ data class SessionLiveState(
     val queuePaused: Boolean = false,
     val unsentPromptRestore: String? = null,
     val codeReview: CodeReviewSnapshotDto? = null,
+    val canonicalId: String = key.sessionId,
+    val accessMode: String = "ready",
+    val resumeCapable: Boolean = true,
+    val resumeError: String? = null,
+    val hasOlderMessages: Boolean = false,
+    val oldestLoadedSeq: Long? = null,
+    val syncRevision: Long = 0L,
+    val isLoadingOlder: Boolean = false,
 )
 
 internal data class PendingOutgoingPrompt(

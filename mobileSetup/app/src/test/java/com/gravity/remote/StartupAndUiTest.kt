@@ -45,15 +45,14 @@ class StartupAndUiTest {
         composeRule.onNodeWithContentDescription(initialStrings.backToChat).performClick()
         composeRule.onNodeWithText(initialStrings.heroWelcomeNoPc).assertIsDisplayed()
 
-        // Open slide-out History Drawer and verify navigation & theme controls
+        // Open slide-out History Drawer and verify navigation controls
         composeRule.onNodeWithContentDescription(initialStrings.openHistoryCd).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("drawer_new_chat").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_nav_pcs").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_nav_settings").assertIsDisplayed()
 
-        // Toggle theme from inside drawer and navigate to Settings
-        composeRule.onNodeWithContentDescription(initialStrings.toggleThemeCd).performClick()
+        // Navigate to Settings from drawer dock
         composeRule.onNodeWithTag("drawer_nav_settings").performClick()
         composeRule.waitForIdle()
 

@@ -90,14 +90,28 @@ jobs:
       - name: Stage PC release artifact
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path ../dist | Out-Null
-          Copy-Item target/release/gravity-remote-setup.exe ../dist/Gravity-Remote-Setup.exe -Force
+          $ver = "${{ needs.verify-version.outputs.version }}"
+          $pkgName = "GravityRemote-PC-v$ver-win64-portable"
+          $stageDir = Join-Path ../dist $pkgName
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item target/release/gravity-remote-setup.exe (Join-Path $stageDir "GravityRemote.exe") -Force
+          @"
+Gravity Remote Portable v$ver (Windows 10/11 x64 — Native GPUI)
+===============================================================
+1. Extract this entire ZIP into a writable folder (e.g. D:\GravityRemote or Desktop).
+   Do NOT extract into C:\Program Files\ or run directly inside a temporary ZIP viewer.
+2. Run GravityRemote.exe -> opens the Native GPUI Setup & Control dashboard.
+3. Click "Add Android (QR 120s)" or "Add iPhone / Web PWA (QR 120s)" and scan the QR code.
+4. All config, DPAPI keys, paired devices, logs, and chat history index stay inside ./data/.
+   Back up ./data/ or transfer the folder cleanly (foreign PCs auto-archive unreadable .dpapi and prompt re-pair).
+"@ | Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Encoding UTF8
+          Compress-Archive -Path "$stageDir\*" -DestinationPath "../dist/$pkgName.zip" -Force
 
       - name: Upload PC artifact
         uses: actions/upload-artifact@v4
         with:
           name: pc-release
-          path: dist/Gravity-Remote-Setup.exe
+          path: dist/GravityRemote-PC-v*-win64-portable.zip
           if-no-files-found: error
 
   build-android:
@@ -230,7 +244,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: release-assets
-        run: sha256sum Gravity-Remote-Setup.exe GravityRemote.apk > SHA256SUMS.txt
+        run: sha256sum GravityRemote-PC-v*-win64-portable.zip GravityRemote.apk > SHA256SUMS.txt
 
       - name: Sign PC release artifact with Ed25519 (optional secret)
         working-directory: release-assets
@@ -239,13 +253,14 @@ jobs:
         run: |
           if [ -n "$ED25519_SEED_HEX" ]; then
             python3 - <<'PY'
-          import base64, hashlib, os
+          import base64, glob, hashlib, os
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
           seed = bytes.fromhex(os.environ["ED25519_SEED_HEX"].strip())
           sk = Ed25519PrivateKey.from_private_bytes(seed)
-          digest_hex = hashlib.sha256(open("Gravity-Remote-Setup.exe", "rb").read()).hexdigest()
+          zip_name = sorted(glob.glob("GravityRemote-PC-v*-win64-portable.zip"))[0]
+          digest_hex = hashlib.sha256(open(zip_name, "rb").read()).hexdigest()
           sig = sk.sign(digest_hex.encode("ascii"))
-          open("Gravity-Remote-Setup.exe.sig", "w").write(base64.b64encode(sig).decode("ascii") + "\n")
+          open(zip_name + ".sig", "w").write(base64.b64encode(sig).decode("ascii") + "\n")
           PY
           else
             echo "::notice::RELEASE_ED25519_SEED_HEX secret not set; skipping Ed25519 signature."
@@ -259,7 +274,7 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(needs.verify-version.outputs.tag, '-') }}
           files: |
-            release-assets/Gravity-Remote-Setup.exe
-            release-assets/Gravity-Remote-Setup.exe.sig
+            release-assets/GravityRemote-PC-v*-win64-portable.zip
+            release-assets/GravityRemote-PC-v*-win64-portable.zip.sig
             release-assets/GravityRemote.apk
             release-assets/SHA256SUMS.txt

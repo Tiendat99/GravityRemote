@@ -22,8 +22,8 @@ android {
         applicationId = "com.gravity.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "2.4.0"
+        versionCode = 13
+        versionName = "2.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -76,6 +76,9 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            ndk {
+                abiFilters += listOf("x86_64")
+            }
         }
     }
 

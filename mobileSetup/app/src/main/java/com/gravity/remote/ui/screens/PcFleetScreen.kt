@@ -26,10 +26,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
@@ -108,17 +106,13 @@ fun PcFleetScreen(
     val scope = rememberCoroutineScope()
 
     var showQrScanner by remember { mutableStateOf(false) }
-    var pairTargetUrl by remember { mutableStateOf<String?>(null) }
-    var pairTargetTsUrl by remember { mutableStateOf<String?>(null) }
-    var pairTargetName by remember { mutableStateOf("") }
-    var pairInitialPin by remember { mutableStateOf("") }
-    var showManualAdd by remember { mutableStateOf(false) }
     var editPcState by remember { mutableStateOf<PcRuntimeState?>(null) }
     var devicesPcId by remember { mutableStateOf<String?>(null) }
     var hostUpdatePcId by remember { mutableStateOf<String?>(null) }
 
     val displayDevices = remember(scanState.devices, pcStates) {
-        val seenSavedIds = scanState.devices.mapNotNull { it.savedProfile?.id }.toSet()
+        val pairedLive = scanState.devices.filter { it.savedProfile != null }
+        val seenSavedIds = pairedLive.mapNotNull { it.savedProfile?.id }.toSet()
         val offlineSaved = pcStates.values
             .filter { it.profile.id !in seenSavedIds }
             .map { rt ->
@@ -140,7 +134,7 @@ fun PcFleetScreen(
                     savedProfile = rt.profile,
                 )
             }
-        (scanState.devices + offlineSaved).distinctBy { it.key }
+        (pairedLive + offlineSaved).distinctBy { it.key }
     }
 
     Column(
@@ -172,9 +166,6 @@ fun PcFleetScreen(
                     Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(16.dp), tint = palette.accent)
                     Spacer(Modifier.width(5.dp))
                     Text(strings.scanQr, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
-                }
-                IconButton(onClick = { showManualAdd = true }) {
-                    Icon(Icons.Outlined.Add, strings.addManualCd, tint = palette.textPrimary)
                 }
                 IconButton(onClick = { coordinator.startLanScan() }) {
                     if (scanState.isScanning) {
@@ -241,23 +232,28 @@ fun PcFleetScreen(
                             modifier = Modifier.size(34.dp),
                         )
                         Text(
-                            text = strings.noPcFoundTitle,
+                            text = if (strings.isVietnamese) {
+                                "Chưa có máy tính nào ghép đôi"
+                            } else {
+                                "No paired computers yet"
+                            },
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 16.sp,
                             color = palette.textPrimary,
                         )
                         Text(
-                            text = strings.noPcFoundBody,
+                            text = if (strings.isVietnamese) {
+                                "Mở Gravity Remote trên PC v2.5+ và quét mã QR v2 (camera hoặc chọn ảnh QR từ thư viện)."
+                            } else {
+                                "Open Gravity Remote PC v2.5+ and scan its QR v2 code (camera or gallery image)."
+                            },
                             fontSize = 13.sp,
                             color = palette.textSecondary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GravityPrimaryButton(onClick = { coordinator.startLanScan() }) {
-                                Text(strings.rescanWifi, maxLines = 1, softWrap = false)
-                            }
-                            GravityOutlinedButton(onClick = { showQrScanner = true }) {
-                                Text(strings.scanQr, maxLines = 1, softWrap = false)
-                            }
+                        GravityPrimaryButton(onClick = { showQrScanner = true }) {
+                            Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.scanQr, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -279,18 +275,10 @@ fun PcFleetScreen(
                             coordinator.selectPc(prof.id)
                             onOpenWorkspace()
                         } else {
-                            pairTargetUrl = dev.baseUrl
-                            pairTargetTsUrl = null
-                            pairTargetName = dev.hostName
-                            pairInitialPin = ""
+                            showQrScanner = true
                         }
                     },
-                    onPair = {
-                        pairTargetUrl = dev.baseUrl
-                        pairTargetTsUrl = null
-                        pairTargetName = dev.hostName
-                        pairInitialPin = ""
-                    },
+                    onPair = { showQrScanner = true },
                     onWake = { runtime?.let { coordinator.wakePc(it.profile.id) } },
                     onProjects = if (runtime != null && onManageProjects != null) {
                         { onManageProjects(runtime.profile.id) }
@@ -303,11 +291,11 @@ fun PcFleetScreen(
                     },
                     onToggleFocus = {
                         runtime?.let { rt ->
-                            coordinator.setFocusMode(rt.profile.id, !rt.focusMode, turnOffDisplay = !rt.focusMode)
+                            coordinator.setFocusMode(rt.profile.id, !rt.focusMode, blackOverlay = false)
                         }
                     },
                     onTurnOffDisplay = {
-                        runtime?.let { rt -> coordinator.turnOffHostDisplay(rt.profile.id) }
+                        runtime?.let { rt -> coordinator.setFocusOverlay(rt.profile.id, !rt.blackOverlayActive) }
                     },
                     onHostUpdate = {
                         runtime?.let { rt -> hostUpdatePcId = rt.profile.id }
@@ -325,35 +313,21 @@ fun PcFleetScreen(
                 showQrScanner = false
                 val parsed = QrPayloadParser.parse(raw)
                 if (parsed == null) {
-                    coordinator.showToast(strings.invalidQrToast)
-                } else if (parsed.isPairV2) {
+                    val msg = if (QrPayloadParser.isLegacyPairingQr(raw)) {
+                        if (strings.isVietnamese) {
+                            "Mã QR phiên bản cũ không còn hỗ trợ — hãy cập nhật PC lên v2.5+ và tạo mã QR v2 mới."
+                        } else {
+                            "Legacy QR format is no longer supported — update PC to v2.5+ and scan a QR v2 code."
+                        }
+                    } else {
+                        strings.invalidQrToast
+                    }
+                    coordinator.showToast(msg)
+                } else {
                     coordinator.beginPairV2(parsed) {
                         coordinator.showToast(strings.pairedPcToast(it.displayName))
                         onOpenWorkspace()
                     }
-                } else if (!parsed.pin.isNullOrBlank()) {
-                    scope.launch {
-                        val res = coordinator.pairAndSavePc(
-                            rawUrl = parsed.baseUrl,
-                            pin = parsed.pin,
-                            extraTailscaleUrl = parsed.tailscaleUrl,
-                        )
-                        res.onSuccess {
-                            coordinator.showToast(strings.pairedPcToast(it.displayName))
-                            onOpenWorkspace()
-                        }.onFailure { err ->
-                            pairTargetUrl = parsed.baseUrl
-                            pairTargetTsUrl = parsed.tailscaleUrl
-                            pairTargetName = parsed.baseUrl
-                            pairInitialPin = parsed.pin
-                            coordinator.showToast(strings.qrPairFailedToast(err.message ?: strings.genericError))
-                        }
-                    }
-                } else {
-                    pairTargetUrl = parsed.baseUrl
-                    pairTargetTsUrl = parsed.tailscaleUrl
-                    pairTargetName = parsed.baseUrl
-                    pairInitialPin = ""
                 }
             },
             onDismiss = { showQrScanner = false },
@@ -368,43 +342,12 @@ fun PcFleetScreen(
         )
     }
 
-    if (pairTargetUrl != null) {
-        PairPinDialog(
-            targetUrl = pairTargetUrl!!,
-            targetName = pairTargetName,
-            initialPin = pairInitialPin,
-            onDismiss = { pairTargetUrl = null },
-            onPair = { url, pin ->
-                val res = coordinator.pairAndSavePc(url, pin, extraTailscaleUrl = pairTargetTsUrl)
-                if (res.isSuccess) {
-                    pairTargetUrl = null
-                    onOpenWorkspace()
-                }
-                res.exceptionOrNull()?.message
-            },
-        )
-    }
-
-    if (showManualAdd) {
-        ManualPcDialog(
-            onDismiss = { showManualAdd = false },
-            onPair = { url, pin, alias ->
-                val res = coordinator.pairAndSavePc(url, pin, alias)
-                if (res.isSuccess) {
-                    showManualAdd = false
-                    onOpenWorkspace()
-                }
-                res.exceptionOrNull()?.message
-            },
-        )
-    }
-
     editPcState?.let { rt ->
         EditPcDialog(
             runtime = rt,
             onDismiss = { editPcState = null },
-            onSave = { name, tsUrl, iconKey ->
-                coordinator.updatePcMetadata(rt.profile.id, name, tsUrl, iconKey)
+            onSave = { name, macAddr, iconKey ->
+                coordinator.updatePcMetadata(rt.profile.id, name, macAddr, iconKey)
                 editPcState = null
             },
         )
@@ -581,7 +524,7 @@ private fun PcDeviceCard(
                                             if (runtime.focusMode) {
                                                 if (strings.isVietnamese) "Tắt Focus Mode" else "Disable Focus Mode"
                                             } else {
-                                                if (strings.isVietnamese) "Bật Focus Mode (Tắt màn hình PC)" else "Enable Focus Mode (Display off)"
+                                                if (strings.isVietnamese) "Bật Focus Mode (Chống ngủ PC)" else "Enable Focus Mode (Keep Awake)"
                                             },
                                             color = palette.accent,
                                         )
@@ -596,7 +539,11 @@ private fun PcDeviceCard(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                if (strings.isVietnamese) "Tắt lại màn hình PC" else "Turn off PC display",
+                                                if (runtime.blackOverlayActive) {
+                                                    if (strings.isVietnamese) "Tắt màn hình đen PC" else "Hide PC Black Overlay"
+                                                } else {
+                                                    if (strings.isVietnamese) "Bật màn hình đen PC" else "Show PC Black Overlay"
+                                                },
                                                 color = palette.textPrimary,
                                             )
                                         },
@@ -757,7 +704,11 @@ private fun PcDeviceCard(
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = if (runtime.focusMode) {
-                            if (strings.isVietnamese) "Tắt màn hình" else "Display off"
+                            if (runtime.blackOverlayActive) {
+                                if (strings.isVietnamese) "Tắt màn đen" else "Overlay OFF"
+                            } else {
+                                if (strings.isVietnamese) "Màn hình đen" else "Black Overlay"
+                            }
                         } else {
                             if (strings.isVietnamese) "Cập nhật Host" else "Update Host"
                         },
@@ -793,13 +744,14 @@ private fun PcDeviceCard(
                 Spacer(Modifier.width(6.dp))
                 Text(strings.wakePc, fontSize = 13.sp, color = palette.accent, maxLines = 1, softWrap = false)
             }
-        } else {
+        } else if (!isPaired || runtime?.tokenExpired == true) {
             GravityPrimaryButton(
                 onClick = onPair,
-                enabled = isOnline,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(strings.pairPinAction, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(strings.scanQr, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -824,139 +776,6 @@ private fun ScanningPulseIcon(cd: String) {
 }
 
 @Composable
-private fun PairPinDialog(
-    targetUrl: String,
-    targetName: String,
-    initialPin: String,
-    onDismiss: () -> Unit,
-    onPair: suspend (String, String) -> String?,
-) {
-    val palette = GravityTheme.colors
-    val strings = GravityStrings.current
-    var pin by remember { mutableStateOf(initialPin) }
-    var busy by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = palette.panelSurface,
-        title = { Text(strings.pairDialogTitle(targetName), color = palette.textPrimary, fontSize = 17.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(targetUrl, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = palette.accent)
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
-                    label = { Text(strings.pin6DigitsLabel) },
-                    singleLine = true,
-                    colors = GravityTheme.textFieldColors(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                err?.let { Text(it, color = palette.danger, fontSize = 12.sp) }
-            }
-        },
-        confirmButton = {
-            GravityPrimaryButton(
-                enabled = !busy && pin.length == 6,
-                loading = busy,
-                onClick = {
-                    busy = true
-                    err = null
-                    scope.launch {
-                        val msg = onPair(targetUrl, pin)
-                        busy = false
-                        if (msg != null) err = msg
-                    }
-                },
-            ) {
-                Text(if (busy) strings.connectingLabel else strings.connectAction, maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text(strings.cancelAction, maxLines = 1, softWrap = false)
-            }
-        },
-    )
-}
-
-@Composable
-private fun ManualPcDialog(
-    onDismiss: () -> Unit,
-    onPair: suspend (String, String, String) -> String?,
-) {
-    val palette = GravityTheme.colors
-    val strings = GravityStrings.current
-    var url by remember { mutableStateOf("http://192.168.1.") }
-    var alias by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = palette.panelSurface,
-        title = { Text(strings.manualPcTitle, color = palette.textPrimary, fontSize = 16.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(strings.urlOrIpPortLabel) },
-                    placeholder = { Text("http://192.168.1.25:8765") },
-                    singleLine = true,
-                    colors = GravityTheme.textFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = alias,
-                    onValueChange = { alias = it },
-                    label = { Text(strings.aliasOptionalLabel) },
-                    singleLine = true,
-                    colors = GravityTheme.textFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
-                    label = { Text(strings.pin6ShortLabel) },
-                    singleLine = true,
-                    colors = GravityTheme.textFieldColors(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                err?.let { Text(it, color = palette.danger, fontSize = 12.sp) }
-            }
-        },
-        confirmButton = {
-            GravityPrimaryButton(
-                enabled = !busy && pin.length == 6 && url.isNotBlank(),
-                loading = busy,
-                onClick = {
-                    busy = true
-                    err = null
-                    scope.launch {
-                        val msg = onPair(url, pin, alias)
-                        busy = false
-                        if (msg != null) err = msg
-                    }
-                },
-            ) {
-                Text(if (busy) strings.pairingLabel else strings.pairAction, maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            GravityOutlinedButton(enabled = !busy, onClick = onDismiss) {
-                Text(strings.closeAction, maxLines = 1, softWrap = false)
-            }
-        },
-    )
-}
-
-@Composable
 private fun EditPcDialog(
     runtime: PcRuntimeState,
     onDismiss: () -> Unit,
@@ -965,7 +784,7 @@ private fun EditPcDialog(
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
     var name by remember { mutableStateOf(runtime.profile.displayName) }
-    var tsUrl by remember { mutableStateOf(runtime.profile.tailscaleUrl.orEmpty()) }
+    var macAddr by remember { mutableStateOf(runtime.profile.macAddress.orEmpty()) }
     var selectedIconKey by remember {
         mutableStateOf(
             PcIdentityCatalog.resolveOption(runtime.profile.id, runtime.profile.iconKey).key
@@ -1021,9 +840,12 @@ private fun EditPcDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = tsUrl,
-                    onValueChange = { tsUrl = it },
-                    label = { Text(strings.tailscaleUrlLabel) },
+                    value = macAddr,
+                    onValueChange = { macAddr = it },
+                    label = {
+                        Text(if (strings.isVietnamese) "Địa chỉ MAC (Wake-on-LAN)" else "MAC Address (Wake-on-LAN)")
+                    },
+                    placeholder = { Text("AA:BB:CC:DD:EE:FF") },
                     singleLine = true,
                     colors = GravityTheme.textFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
@@ -1031,7 +853,7 @@ private fun EditPcDialog(
             }
         },
         confirmButton = {
-            GravityPrimaryButton(onClick = { onSave(name, tsUrl, selectedIconKey) }) {
+            GravityPrimaryButton(onClick = { onSave(name, macAddr, selectedIconKey) }) {
                 Text(strings.saveAction, maxLines = 1, softWrap = false)
             }
         },

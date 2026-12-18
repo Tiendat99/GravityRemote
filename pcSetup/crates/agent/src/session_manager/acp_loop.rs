@@ -363,7 +363,12 @@ pub(super) async fn run_acp_session_loop(
                         } else if id_num.is_some() && id_num == new_or_load_req_id {
                             new_or_load_req_id = None;
                             if let Some(err) = error {
-                                inner.emit(json!({ "type": "error", "message": format!("ACP session error: {}", err) }));
+                                if replaying_history {
+                                    inner.mark_resume_unavailable(format!("ACP session/load unavailable: {}", err));
+                                    inner.set_status("idle");
+                                } else {
+                                    inner.emit(json!({ "type": "error", "message": format!("ACP session error: {}", err) }));
+                                }
                                 break;
                             }
                             let sid = result

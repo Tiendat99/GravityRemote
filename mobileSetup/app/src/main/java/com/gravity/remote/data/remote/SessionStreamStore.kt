@@ -1,6 +1,7 @@
 package com.gravity.remote.data.remote
 
 import com.gravity.remote.data.model.ChatItem
+import com.gravity.remote.data.model.InteractiveQuestionItem
 import com.gravity.remote.data.model.WsEvent
 import java.util.UUID
 
@@ -207,11 +208,30 @@ object SessionStreamStore {
                     )
                 }
                 is WsEvent.ChoicePromptEvent -> {
-                    items = finalizeStreamingItems(items) + ChatItem.ChoicePrompt(
-                        id = "hist_choice_${ev.eventId}_${items.size}",
-                        callId = ev.callId,
-                        questions = ev.questions,
-                    )
+                    val cleanQs = sanitizeChoiceQuestions(ev.questions)
+                    if (cleanQs.isNotEmpty()) {
+                        items = finalizeStreamingItems(items)
+                        val mut = items.toMutableList()
+                        val fp = choicePromptFingerprint(ev.callId, cleanQs)
+                        val existingIdx = mut.indexOfLast {
+                            it is ChatItem.ChoicePrompt &&
+                                choicePromptFingerprint(it.callId, it.questions) == fp
+                        }
+                        if (existingIdx >= 0) {
+                            val existing = mut[existingIdx] as ChatItem.ChoicePrompt
+                            mut[existingIdx] = existing.copy(
+                                callId = ev.callId.ifBlank { existing.callId },
+                                questions = cleanQs,
+                            )
+                        } else {
+                            mut += ChatItem.ChoicePrompt(
+                                id = "hist_choice_${ev.eventId}_${mut.size}",
+                                callId = ev.callId,
+                                questions = cleanQs,
+                            )
+                        }
+                        items = mut
+                    }
                 }
                 is WsEvent.ErrorEvent -> {
                     items = finalizeStreamingItems(items) + ChatItem.SystemNotice(
@@ -224,6 +244,27 @@ object SessionStreamStore {
             }
         }
         return finalizeStreamingItems(items, computeDuration = false)
+    }
+
+    fun sanitizeChoiceQuestions(questions: List<InteractiveQuestionItem>): List<InteractiveQuestionItem> {
+        return questions.mapNotNull { q ->
+            val cleanQ = q.question.trim()
+            if (cleanQ.isBlank()) return@mapNotNull null
+            val seen = linkedSetOf<String>()
+            val cleanOpts = q.options.mapNotNull { raw ->
+                val t = raw.trim()
+                if (t.isNotEmpty() && seen.add(t.lowercase())) t else null
+            }
+            q.copy(question = cleanQ, options = cleanOpts)
+        }
+    }
+
+    fun choicePromptFingerprint(callId: String, questions: List<InteractiveQuestionItem>): String {
+        val trimmedId = callId.trim()
+        if (trimmedId.isNotEmpty()) return "id:$trimmedId"
+        return "fp:" + questions.joinToString("|") { q ->
+            q.question.trim().lowercase() + "::" + q.options.joinToString(",") { it.trim().lowercase() }
+        }
     }
 
     fun exportSessionMarkdown(state: SessionLiveState): String = buildString {

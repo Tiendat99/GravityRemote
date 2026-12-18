@@ -2,31 +2,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::config::{install_dir, installed_agent_exe};
+use crate::config::{
+    host_status_file_path, install_dir, installed_agent_exe, portable_exe_path, portable_root_dir,
+    HostStatusSnapshot,
+};
 use crate::updater::SemVer;
-use crate::win::{run_hidden_cmd, run_hidden_powershell, spawn_hidden_detached};
+use crate::win::{clean_windows_path, run_hidden_cmd, run_hidden_powershell, spawn_hidden_detached};
 
 pub const TASK_NAME: &str = "GravityRemoteAgent";
 
 pub fn installed_setup_exe() -> PathBuf {
-    install_dir().join("Gravity Remote Setup.exe")
+    portable_exe_path()
 }
 
 pub fn installed_version_file() -> PathBuf {
     install_dir().join("version.txt")
 }
 
-pub fn write_installed_version(version: &str) -> Result<(), String> {
-    let dir = install_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating install dir: {}", e))?;
-    let path = installed_version_file();
-    let tmp = path.with_extension("txt.tmp");
-    fs::write(&tmp, version.trim())
-        .map_err(|e| format!("Failed writing temp version file: {}", e))?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
-    fs::rename(&tmp, &path).map_err(|e| format!("Failed committing version.txt: {}", e))
+pub fn write_installed_version(_version: &str) -> Result<(), String> {
+    // Portable builds record live version inside data/host_status.json instead of writing extra root files.
+    Ok(())
 }
 
 pub fn read_file_product_version(exe_path: &Path) -> Option<String> {
@@ -62,29 +57,28 @@ pub fn read_arp_display_version() -> Option<String> {
 
 /// Detects the installed/running Gravity Remote version on this PC, or `None` if not installed.
 pub fn read_installed_version() -> Option<String> {
+    if let Ok(raw) = fs::read_to_string(host_status_file_path()) {
+        if let Ok(snap) = serde_json::from_str::<HostStatusSnapshot>(&raw) {
+            if !snap.app_version.trim().is_empty() && SemVer::parse(&snap.app_version).is_ok() {
+                return Some(snap.app_version);
+            }
+        }
+    }
     if let Ok(raw) = fs::read_to_string(installed_version_file()) {
         let trimmed = raw.trim().to_string();
         if !trimmed.is_empty() && SemVer::parse(&trimmed).is_ok() {
             return Some(trimmed);
         }
     }
+    let exe = portable_exe_path();
+    if let Some(pe_ver) = read_file_product_version(&exe) {
+        return Some(pe_ver);
+    }
     if let Some(arp_ver) = read_arp_display_version() {
         return Some(arp_ver);
     }
-    let agent_exe = installed_agent_exe();
-    if let Some(pe_ver) = read_file_product_version(&agent_exe) {
-        return Some(pe_ver);
-    }
-    let setup_exe = installed_setup_exe();
-    if let Some(pe_ver) = read_file_product_version(&setup_exe) {
-        return Some(pe_ver);
-    }
-    if agent_exe.is_file()
-        || setup_exe.is_file()
-        || is_agent_process_running()
-        || is_startup_task_registered()
-    {
-        return Some("0.0.0".to_string());
+    if exe.is_file() || is_agent_process_running() || is_startup_task_registered() {
+        return Some(crate::APP_VERSION.to_string());
     }
     None
 }
@@ -326,35 +320,43 @@ pub fn start_agent_detached(agent_exe: Option<&Path>) -> Result<(), String> {
     .map_err(|e| format!("Failed starting GravityRemoteAgent: {}", e))
 }
 
-pub fn register_arp_uninstall_entry(
-    setup_exe: &Path,
-    install_dir: &Path,
-    version: &str,
-) -> Result<(), String> {
-    let exe_esc = setup_exe.to_string_lossy().replace('\'', "''");
-    let dir_esc = install_dir.to_string_lossy().replace('\'', "''");
-    let ver_esc = version.trim().replace('\'', "''");
-    let ps = format!(
-        "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GravityRemote'; \
-         New-Item -Path $key -Force | Out-Null; \
-         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'Gravity Remote Setup'; \
-         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'Remote Antigravity'; \
-         Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '{ver}'; \
-         Set-ItemProperty -Path $key -Name 'InstallLocation' -Value '{dir}'; \
-         Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value '{exe}'; \
-         Set-ItemProperty -Path $key -Name 'UninstallString' -Value ('\"' + '{exe}' + '\" --uninstall'); \
-         Set-ItemProperty -Path $key -Name 'NoModify' -Value 1 -Type DWord; \
-         Set-ItemProperty -Path $key -Name 'NoRepair' -Value 1 -Type DWord",
-        ver = ver_esc,
-        dir = dir_esc,
-        exe = exe_esc
-    );
-    let res = run_hidden_powershell(&ps, Duration::from_secs(10))?;
-    if res.success() {
-        Ok(())
-    } else {
-        Err(format!("Failed writing uninstall registry entry: {}", res.first_line()))
+/// Checks whether Task Scheduler `GravityRemoteAgent` points to an outdated path after the
+/// user moved their Portable folder, and updates it to the current `portable_exe_path()` (`EC-103`).
+pub fn sync_startup_task_if_moved() -> bool {
+    let cur_exe = portable_exe_path();
+    if !cur_exe.is_file() {
+        return false;
     }
+    let ps = format!(
+        "$t = Get-ScheduledTask -TaskName '{}' -ErrorAction SilentlyContinue; \
+         if ($t -and $t.Actions -and $t.Actions.Count -gt 0) {{ Write-Output $t.Actions[0].Execute }}",
+        TASK_NAME
+    );
+    let Ok(res) = run_hidden_powershell(&ps, Duration::from_secs(8)) else {
+        return false;
+    };
+    let registered_exe = res.stdout.trim();
+    if registered_exe.is_empty() {
+        return false;
+    }
+    let cur_clean = clean_windows_path(&cur_exe).to_string_lossy().to_ascii_lowercase();
+    let reg_clean = clean_windows_path(Path::new(registered_exe))
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if cur_clean != reg_clean {
+        return register_startup_task(&cur_exe).is_ok();
+    }
+    false
+}
+
+pub fn register_arp_uninstall_entry(
+    _setup_exe: &Path,
+    _install_dir: &Path,
+    _version: &str,
+) -> Result<(), String> {
+    // Portable host strictly avoids writing HKCU\...\Uninstall entries.
+    let _ = portable_root_dir();
+    Ok(())
 }
 
 pub fn remove_arp_uninstall_entry() {

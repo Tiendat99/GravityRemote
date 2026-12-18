@@ -395,14 +395,33 @@ class GravityApiClient(
         baseUrl: String,
         token: String,
         enabled: Boolean,
-        turnOffDisplay: Boolean = true,
+        blackOverlay: Boolean = false,
     ): FocusModeResponse =
         executeJson(
             baseUrl = baseUrl,
             path = "/api/focus-mode",
             method = "POST",
             token = token,
-            bodyJson = json.encodeToString(FocusModeRequest(enabled = enabled, turn_off_display = turnOffDisplay)),
+            bodyJson = json.encodeToString(
+                FocusModeRequest(
+                    enabled = enabled,
+                    black_overlay = blackOverlay,
+                    turn_off_display = false,
+                ),
+            ),
+        ) { json.decodeFromString<FocusModeResponse>(it) }
+
+    suspend fun setFocusOverlay(
+        baseUrl: String,
+        token: String,
+        enabled: Boolean,
+    ): FocusModeResponse =
+        executeJson(
+            baseUrl = baseUrl,
+            path = "/api/focus-mode/overlay",
+            method = "POST",
+            token = token,
+            bodyJson = json.encodeToString(FocusOverlayRequest(enabled = enabled)),
         ) { json.decodeFromString<FocusModeResponse>(it) }
 
     suspend fun turnOffHostDisplay(baseUrl: String, token: String): FocusDisplayOffResponse =
@@ -935,6 +954,48 @@ class GravityApiClient(
         val enc = encSeg(sessionId)
         return executeJson(baseUrl, "/api/sessions/$enc/history", "GET", token) {
             json.decodeFromString<SessionHistoryResponse>(it)
+        }
+    }
+
+    suspend fun getConversationMessages(
+        baseUrl: String,
+        token: String,
+        convId: String,
+        beforeSeq: Long? = null,
+        afterSeq: Long? = null,
+        limit: Int = 80,
+    ): ConversationMessagesResponse {
+        val enc = encSeg(convId)
+        val params = buildList {
+            beforeSeq?.let { add("before_seq=$it") }
+            afterSeq?.let { add("after_seq=$it") }
+            add("limit=${limit.coerceIn(1, 200)}")
+        }
+        val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return executeJson(baseUrl, "/api/conversations/$enc/messages$query", "GET", token) {
+            json.decodeFromString<ConversationMessagesResponse>(it)
+        }
+    }
+
+    suspend fun trustProjectFromConversation(
+        baseUrl: String,
+        token: String,
+        convId: String,
+    ): SessionSummaryDto {
+        val enc = encSeg(convId)
+        return executeJson(baseUrl, "/api/projects/trust-from-conversation/$enc", "POST", token) {
+            json.decodeFromString<SessionSummaryDto>(it)
+        }
+    }
+
+    suspend fun continueConversationWithContext(
+        baseUrl: String,
+        token: String,
+        convId: String,
+    ): SessionSummaryDto {
+        val enc = encSeg(convId)
+        return executeJson(baseUrl, "/api/conversations/$enc/continue-context", "POST", token) {
+            json.decodeFromString<SessionSummaryDto>(it)
         }
     }
 

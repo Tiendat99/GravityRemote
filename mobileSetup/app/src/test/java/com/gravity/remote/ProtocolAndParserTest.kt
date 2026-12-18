@@ -36,21 +36,17 @@ import java.util.Locale
 
 class ProtocolAndParserTest {
     @Test
-    fun qrParser_parsesPcSetupFormatWithPinAndDualTailscaleUrl() {
-        val parsed = QrPayloadParser.parse("http://192.168.1.25:8765/?pin=482910&ts=http%3A%2F%2F100.88.1.2%3A8765")
-        assertNotNull(parsed)
-        assertEquals("http://192.168.1.25:8765", parsed!!.baseUrl)
-        assertEquals("482910", parsed.pin)
-        assertEquals("http://100.88.1.2:8765", parsed.tailscaleUrl)
-    }
+    fun qrParser_rejectsLegacyPinUrlsAndDetectsLegacyFormat() {
+        val legacyUrl = "http://192.168.1.25:8765/?pin=482910&ts=http%3A%2F%2F100.88.1.2%3A8765"
+        assertNull("Legacy URL+PIN QR must be rejected in v2.5.0 (EC-114)", QrPayloadParser.parse(legacyUrl))
+        assertTrue(QrPayloadParser.isLegacyPairingQr(legacyUrl))
 
-    @Test
-    fun qrParser_parsesHostWithoutPinAndRejectsInvalidPin() {
-        val noPin = QrPayloadParser.parse("100.70.12.9:8765?pin=12ab")
-        assertNotNull(noPin)
-        assertEquals("http://100.70.12.9:8765", noPin!!.baseUrl)
-        assertNull(noPin.pin)
+        val hostPortPin = "100.70.12.9:8765?pin=12ab"
+        assertNull(QrPayloadParser.parse(hostPortPin))
+        assertTrue(QrPayloadParser.isLegacyPairingQr(hostPortPin))
+
         assertNull(QrPayloadParser.parse("not a url at all"))
+        assertFalse(QrPayloadParser.isLegacyPairingQr("not a url at all"))
     }
 
     @Test

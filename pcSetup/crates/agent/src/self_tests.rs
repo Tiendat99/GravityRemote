@@ -97,35 +97,37 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
         duration_ms: t1.elapsed().as_millis(),
     });
 
-    // Case 2: Auth 401 & Brute-Force PIN Lockout 429 & Valid Token
+    // Case 2: Auth 401, /api/pair 410 Gone (EC-113), PairV2 Breaker 429 & Ephemeral Token
     let t2 = Instant::now();
     let unauth_ok = matches!(
         http_request("127.0.0.1", port, "GET", "/api/projects", None, None).await,
         Ok((401, _))
     );
+    let pair_gone_ok = matches!(
+        http_request("127.0.0.1", port, "POST", "/api/pair", None, Some(r#"{"pin":"000000"}"#)).await,
+        Ok((410, _))
+    );
     let mut got_lockout = false;
-    for attempt in 1..=5 {
+    for attempt in 1..=10 {
         if let Ok((code, _)) = http_request(
             "127.0.0.1",
             port,
             "POST",
-            "/api/pair",
+            "/api/pair/v2/hello",
             None,
-            Some(r#"{"pin":"000000"}"#),
+            Some(r#"{"mobile_node_id":"bad_nid","proof":"0000"}"#),
         )
         .await
         {
-            if attempt == 5 && code == 429 {
+            if attempt == 10 && code == 429 {
                 got_lockout = true;
             }
         }
     }
-    // Pair directly via AuthManager for a different client key to test valid token flow
     let valid_token = state
         .auth
-        .pair_with_pin("test-client-2", "654321")
-        .map(|(t, _)| t)
-        .ok();
+        .issue_ephemeral_test_token("test-client-2", Some("SelfTest"))
+        .map(|t| t.access_token);
     let authed_projects_ok = match valid_token.as_deref() {
         Some(tok) => matches!(
             http_request("127.0.0.1", port, "GET", "/api/projects", Some(tok), None).await,
@@ -138,18 +140,18 @@ pub async fn run_edge_case_suite(cfg: &BridgeConfig) -> Vec<CheckItem> {
         id: "test_auth_bruteforce".to_string(),
         name: lang
             .tr(
-                "Bảo mật Token (401) & Chống dò mã PIN (429)",
-                "Token Security (401) & PIN Brute-Force Lockout (429)",
+                "Bảo mật Token (401), /api/pair 410 Gone & Chống dò PairV2 (429)",
+                "Token Security (401), /api/pair 410 Gone & PairV2 Breaker (429)",
             )
             .to_string(),
-        status: if unauth_ok && got_lockout && authed_projects_ok {
+        status: if unauth_ok && pair_gone_ok && got_lockout && authed_projects_ok {
             CheckStatus::Pass
         } else {
             CheckStatus::Fail
         },
         detail: format!(
-            "unauth_401={}, lockout_429={}, valid_token_200={}",
-            unauth_ok, got_lockout, authed_projects_ok
+            "unauth_401={}, pair_410={}, lockout_429={}, valid_token_200={}",
+            unauth_ok, pair_gone_ok, got_lockout, authed_projects_ok
         ),
         duration_ms: t2.elapsed().as_millis(),
     });
@@ -468,12 +470,13 @@ async fn test_ws_replay_flow(state: &AppState, port: u16, token: &str) -> bool {
 }
 
 async fn test_patch_ws_auth_and_device_revoke(state: &AppState, port: u16) -> bool {
-    let Ok((tok, _)) = state
+    let Some(issued) = state
         .auth
-        .pair_with_pin_for_device("127.0.0.10", "654321", Some("TestPhone"))
+        .issue_ephemeral_test_token("127.0.0.10", Some("TestPhone"))
     else {
         return false;
     };
+    let tok = issued.access_token;
 
     let sid = state.sessions.create_test_session(1);
 
@@ -571,12 +574,13 @@ async fn test_patch_ws_auth_and_device_revoke(state: &AppState, port: u16) -> bo
 }
 
 async fn test_project_management_crud(state: &AppState, port: u16) -> bool {
-    let Ok((tok, _)) = state
+    let Some(issued) = state
         .auth
-        .pair_with_pin_for_device("127.0.0.20", "654321", Some("ProjectTester"))
+        .issue_ephemeral_test_token("127.0.0.20", Some("ProjectTester"))
     else {
         return false;
     };
+    let tok = issued.access_token;
 
     let tmp_dir = std::env::temp_dir().join(format!("gr_api_proj_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);

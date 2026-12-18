@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 
 use serde_json::{json, Value};
@@ -7,6 +8,7 @@ use super::{SessionInner, SlashCommandInfo};
 #[derive(Default)]
 pub(super) struct HistoryAccumulator {
     pub(super) events: Vec<Value>,
+    choice_indices: HashMap<String, usize>,
 }
 
 impl HistoryAccumulator {
@@ -30,6 +32,19 @@ impl HistoryAccumulator {
 
     fn push_event(&mut self, event: Value) {
         self.events.push(event);
+    }
+
+    pub(super) fn push_choice_prompt(&mut self, event: Value) {
+        let fp = choice_prompt_fingerprint(&event);
+        if let Some(&idx) = self.choice_indices.get(&fp) {
+            if idx < self.events.len() {
+                self.events[idx] = event;
+                return;
+            }
+        }
+        let idx = self.events.len();
+        self.events.push(event);
+        self.choice_indices.insert(fp, idx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -257,6 +272,107 @@ pub(super) fn extract_tool_call_details(update: &Value) -> ToolCallDetailsTuple 
     )
 }
 
+pub(super) fn choice_prompt_fingerprint(ev: &Value) -> String {
+    let call_id = ev
+        .get("call_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !call_id.is_empty() {
+        return format!("id:{}", call_id);
+    }
+    let mut parts = Vec::new();
+    if let Some(qs) = ev.get("questions").and_then(|v| v.as_array()) {
+        for q in qs {
+            let q_text = q
+                .get("question")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let opts: Vec<String> = q
+                .get("options")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| {
+                            o.as_str()
+                                .map(str::trim)
+                                .or_else(|| o.get("label").and_then(|l| l.as_str()).map(str::trim))
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_ascii_lowercase)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            parts.push(format!("{}::{}", q_text, opts.join(",")));
+        }
+    }
+    format!("fp:{}", parts.join("|"))
+}
+
+fn sanitize_choice_questions(questions: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for q in questions {
+        let Some(obj) = q.as_object() else {
+            continue;
+        };
+        let q_text = obj
+            .get("question")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if q_text.is_empty() {
+            continue;
+        }
+        let multi = obj
+            .get("is_multi_select")
+            .or_else(|| obj.get("multiSelect"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut seen_opts = std::collections::HashSet::new();
+        let mut clean_opts = Vec::new();
+        if let Some(arr) = obj.get("options").and_then(|v| v.as_array()) {
+            for opt in arr {
+                let formatted = if let Some(s) = opt.as_str() {
+                    s.trim().to_string()
+                } else if let Some(o) = opt.as_object() {
+                    let label = o
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let desc = o
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if label.is_empty() {
+                        String::new()
+                    } else if desc.is_empty() {
+                        label.to_string()
+                    } else {
+                        format!("{} — {}", label, desc)
+                    }
+                } else {
+                    String::new()
+                };
+                if formatted.is_empty() {
+                    continue;
+                }
+                if seen_opts.insert(formatted.to_ascii_lowercase()) {
+                    clean_opts.push(json!(formatted));
+                }
+            }
+        }
+        out.push(json!({
+            "question": q_text,
+            "options": clean_opts,
+            "is_multi_select": multi,
+        }));
+    }
+    out
+}
+
 pub(super) fn maybe_extract_special_tool_event(
     call_id: &str,
     name: &str,
@@ -285,16 +401,19 @@ pub(super) fn maybe_extract_special_tool_event(
             }
         }
     }
-    if (lower.contains("ask_question") || args.get("questions").and_then(|v| v.as_array()).is_some())
+    if (lower.contains("ask_question")
+        || lower.contains("askuserquestion")
+        || args.get("questions").and_then(|v| v.as_array()).is_some())
         && status != "completed"
         && status != "failed"
     {
         if let Some(questions) = args.get("questions").and_then(|v| v.as_array()) {
-            if !questions.is_empty() {
+            let clean = sanitize_choice_questions(questions);
+            if !clean.is_empty() {
                 return Some(json!({
                     "type": "choice_prompt",
                     "call_id": call_id,
-                    "questions": questions,
+                    "questions": clean,
                 }));
             }
         }
@@ -455,7 +574,11 @@ pub(super) fn collect_history_update(
                 status = "completed".to_string();
             }
             if let Some(special) = maybe_extract_special_tool_event(&call_id, &name, &args, &status) {
-                acc.push_event(special);
+                if special.get("type").and_then(|v| v.as_str()) == Some("choice_prompt") {
+                    acc.push_choice_prompt(special);
+                } else {
+                    acc.push_event(special);
+                }
             }
             acc.push_tool_call_rich(
                 &call_id,
@@ -715,5 +838,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(choice_ev["type"], "choice_prompt");
+    }
+
+    #[test]
+    fn test_history_accumulator_dedups_choice_prompt_updates() {
+        let mut acc = HistoryAccumulator::default();
+        let ev1 = maybe_extract_special_tool_event(
+            "call_q1",
+            "ask_question",
+            &json!({
+                "questions": [{
+                    "question": "Pick target?",
+                    "options": ["Option A", "Option A", {"label": "Option B", "description": "Fast path"}]
+                }]
+            }),
+            "pending",
+        )
+        .unwrap();
+        let ev2 = maybe_extract_special_tool_event(
+            "call_q1",
+            "ask_question",
+            &json!({
+                "questions": [{
+                    "question": "Pick target?",
+                    "options": ["Option A", {"label": "Option B", "description": "Fast path"}]
+                }]
+            }),
+            "in_progress",
+        )
+        .unwrap();
+        acc.push_choice_prompt(ev1);
+        acc.push_choice_prompt(ev2);
+
+        assert_eq!(acc.events.len(), 1);
+        let opts = acc.events[0]["questions"][0]["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0], "Option A");
+        assert_eq!(opts[1], "Option B — Fast path");
     }
 }

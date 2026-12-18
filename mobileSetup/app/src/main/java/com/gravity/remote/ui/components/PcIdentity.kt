@@ -134,10 +134,24 @@ fun TransportModeBadge(
     isOnline: Boolean,
     isVietnamese: Boolean,
     rttMs: Long? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val resolved = if (isOnline) mode else TransportPathMode.OFFLINE
-    val labelBase = if (isVietnamese) resolved.shortLabelVi else resolved.shortLabelEn
+    val labelBase = if (compact) {
+        when (resolved) {
+            TransportPathMode.DIRECT_LAN -> "LAN"
+            TransportPathMode.TAILSCALE -> "TS"
+            TransportPathMode.IROH_P2P -> "P2P"
+            TransportPathMode.IROH_RELAY -> "Relay"
+            TransportPathMode.CONNECTING -> "..."
+            TransportPathMode.OFFLINE -> "Off"
+        }
+    } else if (isVietnamese) {
+        resolved.shortLabelVi
+    } else {
+        resolved.shortLabelEn
+    }
     val text = if (isOnline && rttMs != null && rttMs > 0L) "$labelBase · ${rttMs}ms" else labelBase
     val tone = when (resolved) {
         TransportPathMode.DIRECT_LAN, TransportPathMode.IROH_P2P -> SemanticTone.OK

@@ -13,14 +13,16 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use gravity_remote_core::acp::{self, AcpConversationSummary};
 use gravity_remote_core::agy::{self, ModelInfo, UsageResponse};
 use gravity_remote_core::config::{
-    discover_projects_with_config, normalize_windows_path_str, project_id_for_path, sessions_dir,
-    BridgeConfig, ProjectInfo,
+    add_or_update_managed_project, discover_projects_with_config, normalize_windows_path_str,
+    project_id_for_path, save_config, sessions_dir, BridgeConfig, ProjectInfo,
 };
 use gravity_remote_core::providers::claude::{
-    claude_conversations_fingerprint, list_local_claude_conversations, ClaudeCodeDriver,
+    claude_conversations_fingerprint, find_claude_jsonl_path, list_local_claude_conversations,
+    ClaudeCodeDriver,
 };
 use gravity_remote_core::providers::codex::{
-    codex_conversations_fingerprint, list_local_codex_conversations, CodexDriver,
+    codex_conversations_fingerprint, find_codex_rollout_path, list_local_codex_conversations,
+    CodexDriver,
 };
 use gravity_remote_core::providers::registry::discover_provider_executable;
 use gravity_remote_core::providers::{default_provider, ProviderDriver, ProviderId};
@@ -99,6 +101,26 @@ pub struct SessionSummary {
     pub unattended: bool,
     #[serde(default)]
     pub unattended_latch_tripped: bool,
+    #[serde(default)]
+    pub canonical_id: String,
+    #[serde(default = "default_access_mode_ready")]
+    pub access_mode: String,
+    #[serde(default = "default_resume_capable_true")]
+    pub resume_capable: bool,
+    #[serde(default)]
+    pub resume_error: Option<String>,
+    #[serde(default)]
+    pub sync_revision: u64,
+    #[serde(default)]
+    pub total_events: usize,
+}
+
+fn default_access_mode_ready() -> String {
+    "ready".to_string()
+}
+
+fn default_resume_capable_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +371,13 @@ struct SessionInner {
     unattended_latch_tripped: AtomicBool,
     approval_timeout_override_secs: Option<u64>,
     recent_user_messages: Mutex<VecDeque<String>>,
+    canonical_id: String,
+    access_mode: Mutex<String>,
+    resume_capable: AtomicBool,
+    resume_error: Mutex<Option<String>>,
+    full_history: Mutex<Vec<Value>>,
+    sync_revision: AtomicU64,
+    source_path: Mutex<Option<PathBuf>>,
 }
 
 impl SessionInner {
@@ -409,6 +438,7 @@ impl SessionInner {
         let eid = self.next_event_id.fetch_add(1, Ordering::SeqCst);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("event_id".to_string(), json!(eid));
+            obj.insert("event_seq".to_string(), json!(eid));
         }
 
         // Update StatusMachine gates & early-stop output tracking deterministically (EC-87, EC-89)
@@ -492,12 +522,36 @@ impl SessionInner {
         }
 
         if record_replay {
+            if payload.get("type").and_then(|v| v.as_str()) == Some("choice_prompt") {
+                let fp = acp_codec::choice_prompt_fingerprint(&payload);
+                let mut buf = self.replay_buffer.lock().unwrap();
+                if let Some(existing) = buf.iter_mut().rev().find(|ev| {
+                    ev.get("type").and_then(|v| v.as_str()) == Some("choice_prompt")
+                        && acp_codec::choice_prompt_fingerprint(ev) == fp
+                }) {
+                    if existing.get("questions") == payload.get("questions") {
+                        return existing.clone();
+                    }
+                    *existing = payload.clone();
+                    drop(buf);
+                    if self.persist_to_disk {
+                        self.append_event_to_disk(&payload);
+                    }
+                    let _ = self.broadcast_tx.send(payload.clone());
+                    return payload;
+                }
+            }
             {
                 let mut buf = self.replay_buffer.lock().unwrap();
                 if buf.len() >= self.replay_capacity {
                     buf.pop_front();
                 }
                 buf.push_back(payload.clone());
+            }
+            {
+                let mut fh = self.full_history.lock().unwrap();
+                fh.push(payload.clone());
+                self.sync_revision.store(eid, Ordering::SeqCst);
             }
             if self.persist_to_disk {
                 self.append_event_to_disk(&payload);
@@ -537,14 +591,20 @@ impl SessionInner {
         if coalesced_events.is_empty() {
             return;
         }
+        let existing_len = self.full_history.lock().unwrap().len();
+        if existing_len > coalesced_events.len() {
+            return;
+        }
         let mut stored = Vec::with_capacity(coalesced_events.len());
         {
             let mut buf = self.replay_buffer.lock().unwrap();
             buf.clear();
+            self.next_event_id.store(1, Ordering::SeqCst);
             for mut ev in coalesced_events {
                 let eid = self.next_event_id.fetch_add(1, Ordering::SeqCst);
                 if let Some(obj) = ev.as_object_mut() {
                     obj.insert("event_id".to_string(), json!(eid));
+                    obj.insert("event_seq".to_string(), json!(eid));
                 }
                 if buf.len() >= self.replay_capacity {
                     buf.pop_front();
@@ -553,17 +613,33 @@ impl SessionInner {
                 stored.push(ev);
             }
         }
+        {
+            let mut fh = self.full_history.lock().unwrap();
+            *fh = stored.clone();
+        }
+        let last_eid = self.next_event_id.load(Ordering::SeqCst).saturating_sub(1);
+        self.sync_revision.store(last_eid, Ordering::SeqCst);
 
         if self.persist_to_disk {
             self.rewrite_jsonl_on_disk(&stored);
             self.persist_meta();
         }
 
-        let last_eid = self.next_event_id.load(Ordering::SeqCst).saturating_sub(1);
         let _ = self.broadcast_tx.send(json!({
             "type": "history_replace",
             "event_id": last_eid,
+            "sync_revision": last_eid,
             "events": stored,
+        }));
+    }
+
+    pub(crate) fn mark_resume_unavailable(&self, reason: String) {
+        self.resume_capable.store(false, Ordering::SeqCst);
+        *self.resume_error.lock().unwrap() = Some(reason.clone());
+        let _ = self.broadcast_tx.send(json!({
+            "type": "resume_unavailable",
+            "canonical_id": self.canonical_id,
+            "reason": reason,
         }));
     }
 
@@ -680,6 +756,12 @@ impl SessionInner {
             nesting_depth: self.nesting_depth,
             unattended: self.unattended.load(Ordering::Relaxed),
             unattended_latch_tripped: self.unattended_latch_tripped.load(Ordering::Acquire),
+            canonical_id: self.canonical_id.clone(),
+            access_mode: self.access_mode.lock().unwrap().clone(),
+            resume_capable: self.resume_capable.load(Ordering::Relaxed),
+            resume_error: self.resume_error.lock().unwrap().clone(),
+            sync_revision: self.sync_revision.load(Ordering::Relaxed),
+            total_events: self.full_history.lock().unwrap().len(),
         }
     }
 
@@ -881,6 +963,7 @@ pub struct SessionManager {
     warm_pool: Mutex<WarmPoolManager>,
     held_cards: Mutex<HeldCardsStore>,
     claude_proxy_env: Mutex<Vec<(String, String)>>,
+    history_store: Arc<crate::history_store::HistoryStore>,
 }
 
 impl SessionManager {
@@ -891,6 +974,19 @@ impl SessionManager {
     pub fn new_with_persistence(config: Arc<RwLock<BridgeConfig>>, persist_sessions: bool) -> Self {
         let (pc_events_tx, _) = broadcast::channel(512);
         let manual_gaming = config.read().unwrap().gaming_mode_manual;
+        let focus_power = gravity_remote_core::win::FocusPowerGuard::new();
+        let ev_tx_overlay = pc_events_tx.clone();
+        focus_power.set_on_overlay_dismissed(Arc::new(move || {
+            let _ = ev_tx_overlay.send(json!({
+                "type": "focus_mode_changed",
+                "enabled": true,
+                "black_overlay_active": false,
+            }));
+        }));
+        let history_store = Arc::new(
+            crate::history_store::HistoryStore::new(persist_sessions)
+                .unwrap_or_else(|_| crate::history_store::HistoryStore::open_at(None).unwrap()),
+        );
         let mgr = Self {
             config,
             persist_sessions,
@@ -906,13 +1002,14 @@ impl SessionManager {
             gaming_mode_override: AtomicBool::new(manual_gaming),
             focus_mode: AtomicBool::new(false),
             focus_started_at: Mutex::new(None),
-            focus_power: gravity_remote_core::win::FocusPowerGuard::new(),
+            focus_power,
             sync_clock: SyncClock::new(),
             stats: Arc::new(StatsEngine::new(persist_sessions)),
             crash_loops: Mutex::new(CrashLoopBreaker::default()),
             warm_pool: Mutex::new(WarmPoolManager::default()),
             held_cards: Mutex::new(HeldCardsStore::default()),
             claude_proxy_env: Mutex::new(Vec::new()),
+            history_store,
         };
         if persist_sessions {
             mgr.load_persisted_sessions();
@@ -1178,7 +1275,11 @@ impl SessionManager {
         self.focus_started_at.lock().unwrap().clone()
     }
 
-    pub fn set_focus_mode(&self, enabled: bool, turn_off_display: bool) {
+    pub fn is_black_overlay_active(&self) -> bool {
+        self.focus_power.is_overlay_active()
+    }
+
+    pub fn set_focus_mode(&self, enabled: bool, black_overlay: bool) {
         self.focus_mode.store(enabled, Ordering::SeqCst);
         gravity_remote_core::win::set_focus_child_priority(enabled);
         let started_at = if enabled {
@@ -1189,7 +1290,7 @@ impl SessionManager {
             );
             let ts = chrono::Utc::now().to_rfc3339();
             *self.focus_started_at.lock().unwrap() = Some(ts.clone());
-            self.focus_power.enable(turn_off_display);
+            self.focus_power.enable(black_overlay);
             Some(ts)
         } else {
             *self.focus_started_at.lock().unwrap() = None;
@@ -1201,6 +1302,7 @@ impl SessionManager {
         self.broadcast_pc_event(json!({
             "type": "focus_mode_changed",
             "enabled": enabled,
+            "black_overlay_active": enabled && black_overlay,
             "started_at": started_at,
         }));
         self.broadcast_pc_event(json!({
@@ -1208,12 +1310,28 @@ impl SessionManager {
             "gaming_mode": self.is_gaming_mode(),
             "gaming_mode_manual": self.gaming_mode_manual(),
             "focus_mode": enabled,
+            "black_overlay_active": enabled && black_overlay,
             "active_sessions_count": active_sessions,
         }));
     }
 
+    pub fn set_black_overlay(&self, enabled: bool) {
+        if enabled && !self.is_focus_mode() {
+            self.set_focus_mode(true, true);
+            return;
+        }
+        self.focus_power.set_black_overlay(enabled);
+        self.broadcast_pc_event(json!({
+            "type": "focus_mode_changed",
+            "enabled": self.is_focus_mode(),
+            "black_overlay_active": enabled,
+            "started_at": self.focus_started_at(),
+        }));
+    }
+
     pub fn turn_off_host_display(&self) {
-        self.focus_power.turn_off_display();
+        // Legacy safe alias: opens reversible pure-black Win32 overlay instead of SC_MONITORPOWER.
+        self.set_black_overlay(true);
     }
 
     pub fn is_gaming_mode(&self) -> bool {
@@ -1438,6 +1556,12 @@ impl SessionManager {
                     }
                 }
             }
+            let persisted_access = if Path::new(&meta.cwd).is_dir() {
+                "ready".to_string()
+            } else {
+                "read_only".to_string()
+            };
+            let full_events: Vec<Value> = replay.iter().cloned().collect();
             let (broadcast_tx, _) = broadcast::channel(256);
             let (cmd_tx, _) = mpsc::channel(1);
             let inner = Arc::new(SessionInner {
@@ -1493,6 +1617,13 @@ impl SessionManager {
                 unattended_latch_tripped: AtomicBool::new(false),
                 approval_timeout_override_secs: None,
                 recent_user_messages: Mutex::new(VecDeque::new()),
+                canonical_id: meta.id.clone(),
+                access_mode: Mutex::new(persisted_access),
+                resume_capable: AtomicBool::new(true),
+                resume_error: Mutex::new(None),
+                full_history: Mutex::new(full_events),
+                sync_revision: AtomicU64::new(max_eid),
+                source_path: Mutex::new(None),
             });
             self.sessions.lock().unwrap().insert(meta.id, inner);
         }
@@ -1532,18 +1663,24 @@ impl SessionManager {
     }
 
     fn find_session(&self, id_or_acp: &str) -> Option<Arc<SessionInner>> {
+        let resolved = self.history_store.resolve_canonical_id(id_or_acp);
         let guard = self.sessions.lock().unwrap();
         if let Some(s) = guard.get(id_or_acp) {
             return Some(Arc::clone(s));
         }
+        if !resolved.is_empty() && resolved != id_or_acp {
+            if let Some(s) = guard.get(&resolved) {
+                return Some(Arc::clone(s));
+            }
+        }
         guard
             .values()
             .find(|s| {
-                s.acp_session_id
-                    .lock()
-                    .unwrap()
-                    .as_deref()
-                    == Some(id_or_acp)
+                s.canonical_id == id_or_acp
+                    || (!resolved.is_empty() && s.canonical_id == resolved)
+                    || s.acp_session_id.lock().unwrap().as_deref() == Some(id_or_acp)
+                    || (!resolved.is_empty()
+                        && s.acp_session_id.lock().unwrap().as_deref() == Some(resolved.as_str()))
             })
             .cloned()
     }
@@ -1978,13 +2115,35 @@ impl SessionManager {
             reopened: AtomicBool::new(false),
             model_changed: AtomicBool::new(false),
             turn_state: Mutex::new(SessionTurnState::default()),
-            parent_session_id,
+            parent_session_id: parent_session_id.clone(),
             nesting_depth,
             unattended: AtomicBool::new(unattended),
             unattended_latch_tripped: AtomicBool::new(false),
             approval_timeout_override_secs,
             recent_user_messages: Mutex::new(VecDeque::new()),
+            canonical_id: session_id.clone(),
+            access_mode: Mutex::new("ready".to_string()),
+            resume_capable: AtomicBool::new(true),
+            resume_error: Mutex::new(None),
+            full_history: Mutex::new(Vec::new()),
+            sync_revision: AtomicU64::new(0),
+            source_path: Mutex::new(None),
         });
+        self.history_store
+            .upsert_conversation(&crate::history_store::CanonicalConversationRecord {
+                canonical_id: session_id.clone(),
+                provider: chosen_provider,
+                native_session_id: None,
+                cwd: inner.cwd.clone(),
+                project_id: project.id.clone(),
+                title: "Cuộc trò chuyện mới".to_string(),
+                access_mode: "ready".to_string(),
+                updated_at: inner.created_at.clone(),
+                last_event_seq: 0,
+                source: "mobile".to_string(),
+                source_path: None,
+                parent_canonical_id: parent_session_id,
+            });
         inner.persist_meta();
         self.enforce_live_session_cap(&session_id);
         self.spawn_provider_loop(Arc::clone(&inner), &cfg_snap, None, cmd_rx);
@@ -2381,30 +2540,96 @@ impl SessionManager {
     }
 
     pub async fn open_conversation(&self, conv_id: &str) -> Result<SessionSummary, String> {
-        if let Some(existing) = self.find_session(conv_id) {
-            self.ensure_live_acp(&existing);
+        let resolved_id = self.history_store.resolve_canonical_id(conv_id);
+        let lookup_id = if resolved_id.is_empty() {
+            conv_id.to_string()
+        } else {
+            resolved_id
+        };
+
+        if let Some(existing) = self
+            .find_session(&lookup_id)
+            .or_else(|| self.find_session(conv_id))
+        {
+            if existing.access_mode.lock().unwrap().as_str() == "ready" {
+                self.ensure_live_acp(&existing);
+            }
             return Ok(existing.to_summary());
         }
 
         let convs = self.list_conversations(false).await;
         let conv = convs
             .into_iter()
-            .find(|c| c.id == conv_id || c.acp_session_id.as_deref() == Some(conv_id))
+            .find(|c| {
+                c.id == conv_id
+                    || c.id == lookup_id
+                    || c.acp_session_id.as_deref() == Some(conv_id)
+                    || c.acp_session_id.as_deref() == Some(lookup_id.as_str())
+            })
+            .or_else(|| {
+                self.history_store.get_conversation(&lookup_id).map(|rec| ConversationSummary {
+                    id: rec.canonical_id.clone(),
+                    acp_session_id: rec.native_session_id,
+                    title: rec.title,
+                    project_id: rec.project_id,
+                    project_name: Path::new(&rec.cwd)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Workspace")
+                        .to_string(),
+                    cwd: rec.cwd.clone(),
+                    model: String::new(),
+                    mode: "default".to_string(),
+                    status: "dormant".to_string(),
+                    source: rec.source,
+                    app_data_dir: String::new(),
+                    updated_at: rec.updated_at,
+                    in_allowed_roots: rec.access_mode == "ready",
+                    active_session_id: None,
+                    pending_approval: None,
+                    provider: rec.provider,
+                })
+            })
             .ok_or_else(|| format!("Conversation '{}' not found", conv_id))?;
 
-        if !conv.in_allowed_roots {
-            return Err(format!(
-                "Workspace '{}' chưa được thêm vào danh sách Project quản lý. Hãy thêm project này trong mục Quản lý Project để mở.",
-                if conv.cwd.is_empty() { "(Ngoài Project)" } else { &conv.cwd }
-            ));
-        }
-
-        let cwd_path = PathBuf::from(&conv.cwd);
-        if !cwd_path.is_dir() {
-            return Err(format!("Workspace directory does not exist: {}", conv.cwd));
-        }
-
         let cfg_snap = self.config.read().unwrap().clone();
+        let norm_cwd = if conv.cwd.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_windows_path_str(&conv.cwd)
+        };
+        let cwd_exists = !norm_cwd.is_empty() && PathBuf::from(&norm_cwd).is_dir();
+        let access_mode = if cwd_exists && conv.in_allowed_roots {
+            "ready".to_string()
+        } else if cwd_exists {
+            "needs_trust".to_string()
+        } else {
+            "read_only".to_string()
+        };
+
+        let native_sid = conv.acp_session_id.clone().or_else(|| Some(conv.id.clone()));
+        let native_source_path = self.history_store.resolve_native_source_path(
+            &conv.id,
+            conv.provider,
+            native_sid.as_deref(),
+            None,
+        );
+        let hydrated_events = self.history_store.load_full_events(
+            &conv.id,
+            conv.provider,
+            native_sid.as_deref(),
+            native_source_path.as_deref(),
+        );
+        let total_hydrated = hydrated_events.len() as u64;
+        let cap = cfg_snap.replay_buffer_size.max(200);
+        let mut replay_q = VecDeque::with_capacity(hydrated_events.len().min(cap));
+        for ev in hydrated_events
+            .iter()
+            .skip(hydrated_events.len().saturating_sub(cap))
+        {
+            replay_q.push_back(ev.clone());
+        }
+
         let app_dir = if conv.app_data_dir.is_empty() {
             if conv.source == "desktop" {
                 "antigravity".to_string()
@@ -2417,18 +2642,23 @@ impl SessionManager {
 
         let (broadcast_tx, _) = broadcast::channel(256);
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
+        let is_ready = access_mode == "ready";
         let inner = Arc::new(SessionInner {
             id: conv.id.clone(),
             provider: conv.provider,
             acp_session_id: Mutex::new(conv.acp_session_id.clone()),
             project_id: conv.project_id.clone(),
             project_name: conv.project_name.clone(),
-            cwd: conv.cwd.clone(),
+            cwd: if norm_cwd.is_empty() { conv.cwd.clone() } else { norm_cwd.clone() },
             title: Mutex::new(conv.title.clone()),
             model: Mutex::new(conv.model.clone()),
             mode: Mutex::new(conv.mode.clone()),
             reasoning_effort: Mutex::new(None),
-            status: Mutex::new("initializing".to_string()),
+            status: Mutex::new(if is_ready {
+                "initializing".to_string()
+            } else {
+                "idle".to_string()
+            }),
             source: Mutex::new(conv.source.clone()),
             app_data_dir: Mutex::new(app_dir.clone()),
             created_at: conv.updated_at.clone(),
@@ -2443,14 +2673,14 @@ impl SessionManager {
             worktree_created_at: Mutex::new(None),
             is_test: false,
             persist_to_disk: self.persist_sessions,
-            next_event_id: AtomicU64::new(1),
-            replay_capacity: cfg_snap.replay_buffer_size.max(200),
-            replay_buffer: Mutex::new(VecDeque::new()),
+            next_event_id: AtomicU64::new(total_hydrated + 1),
+            replay_capacity: cap,
+            replay_buffer: Mutex::new(replay_q),
             pending_approval: Mutex::new(None),
             broadcast_tx,
             pc_events_tx: self.pc_events_tx.clone(),
             shared_commands: Arc::clone(&self.shared_commands),
-            live_loop_running: AtomicBool::new(true),
+            live_loop_running: AtomicBool::new(is_ready),
             cmd_tx: Mutex::new(cmd_tx),
             coalescer: Mutex::new(DeltaCoalescer::default()),
             reopened: AtomicBool::new(true),
@@ -2462,13 +2692,38 @@ impl SessionManager {
             unattended_latch_tripped: AtomicBool::new(false),
             approval_timeout_override_secs: None,
             recent_user_messages: Mutex::new(VecDeque::new()),
+            canonical_id: conv.id.clone(),
+            access_mode: Mutex::new(access_mode.clone()),
+            resume_capable: AtomicBool::new(true),
+            resume_error: Mutex::new(None),
+            full_history: Mutex::new(hydrated_events),
+            sync_revision: AtomicU64::new(total_hydrated),
+            source_path: Mutex::new(native_source_path.clone()),
         });
-        inner.persist_meta();
 
-        self.enforce_live_session_cap(&conv.id);
+        self.history_store
+            .upsert_conversation(&crate::history_store::CanonicalConversationRecord {
+                canonical_id: conv.id.clone(),
+                provider: conv.provider,
+                native_session_id: conv.acp_session_id.clone(),
+                cwd: inner.cwd.clone(),
+                project_id: conv.project_id.clone(),
+                title: conv.title.clone(),
+                access_mode: access_mode.clone(),
+                updated_at: conv.updated_at.clone(),
+                last_event_seq: total_hydrated,
+                source: conv.source.clone(),
+                source_path: native_source_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+                parent_canonical_id: None,
+            });
+        self.history_store.register_alias(conv_id, &conv.id);
 
-        let resume_id = conv.acp_session_id.clone().or_else(|| Some(conv.id.clone()));
-        self.spawn_provider_loop(Arc::clone(&inner), &cfg_snap, resume_id, cmd_rx);
+        if is_ready {
+            inner.persist_meta();
+            self.enforce_live_session_cap(&conv.id);
+            let resume_id = conv.acp_session_id.clone().or_else(|| Some(conv.id.clone()));
+            self.spawn_provider_loop(Arc::clone(&inner), &cfg_snap, resume_id, cmd_rx);
+        }
 
         self.sessions
             .lock()
@@ -2476,6 +2731,180 @@ impl SessionManager {
             .insert(conv.id.clone(), Arc::clone(&inner));
 
         Ok(inner.to_summary())
+    }
+
+    pub fn get_paginated_messages(
+        &self,
+        conv_id: &str,
+        before_seq: Option<u64>,
+        after_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let canon_id = self.history_store.resolve_canonical_id(conv_id);
+        let lookup = if canon_id.is_empty() { conv_id } else { &canon_id };
+
+        if let Some(s) = self.find_session(lookup) {
+            let fh = s.full_history.lock().unwrap();
+            let page = crate::history_store::paginate_events(&fh, before_seq, after_seq, limit);
+            return Ok(json!({
+                "canonical_id": s.canonical_id,
+                "sync_revision": s.sync_revision.load(Ordering::Relaxed),
+                "access_mode": s.access_mode.lock().unwrap().clone(),
+                "resume_capable": s.resume_capable.load(Ordering::Relaxed),
+                "resume_error": s.resume_error.lock().unwrap().clone(),
+                "total_events": page.total_events,
+                "has_more": page.has_more,
+                "oldest_seq": page.oldest_seq,
+                "newest_seq": page.newest_seq,
+                "events": page.events,
+            }));
+        }
+
+        let rec = self
+            .history_store
+            .get_conversation(lookup)
+            .ok_or_else(|| format!("Conversation '{}' not found", conv_id))?;
+        let hint = rec.source_path.as_deref().map(Path::new);
+        let events = self.history_store.load_full_events(
+            &rec.canonical_id,
+            rec.provider,
+            rec.native_session_id.as_deref(),
+            hint,
+        );
+        let page = crate::history_store::paginate_events(&events, before_seq, after_seq, limit);
+        Ok(json!({
+            "canonical_id": rec.canonical_id,
+            "sync_revision": events.len(),
+            "access_mode": rec.access_mode,
+            "resume_capable": true,
+            "resume_error": Value::Null,
+            "total_events": page.total_events,
+            "has_more": page.has_more,
+            "oldest_seq": page.oldest_seq,
+            "newest_seq": page.newest_seq,
+            "events": page.events,
+        }))
+    }
+
+    pub async fn trust_project_from_conversation(&self, conv_id: &str) -> Result<SessionSummary, String> {
+        let s = self
+            .find_session(conv_id)
+            .ok_or_else(|| format!("Conversation '{}' not found", conv_id))?;
+        let cwd = s.cwd.trim().to_string();
+        if cwd.is_empty() || !Path::new(&cwd).is_dir() {
+            return Err("Workspace folder no longer exists on PC".to_string());
+        }
+        {
+            let mut cfg = self.config.write().unwrap();
+            let _ = add_or_update_managed_project(
+                &mut cfg,
+                &cwd,
+                None,
+                "history_trust",
+                None,
+                None,
+                None,
+                false,
+            )?;
+            let _ = save_config(&cfg);
+        }
+        *s.access_mode.lock().unwrap() = "ready".to_string();
+        self.ensure_live_acp(&s);
+        let _ = s.broadcast_tx.send(json!({
+            "type": "session_access_updated",
+            "canonical_id": s.canonical_id,
+            "access_mode": "ready",
+        }));
+        self.notify_projects_updated();
+        Ok(s.to_summary())
+    }
+
+    pub async fn continue_conversation_with_context(
+        &self,
+        conv_id: &str,
+    ) -> Result<SessionSummary, String> {
+        let s = self
+            .find_session(conv_id)
+            .ok_or_else(|| format!("Conversation '{}' not found", conv_id))?;
+        let (summary, _seed_prompt) = self
+            .create_handoff_session(&s.id, s.provider, None, None)
+            .await?;
+        Ok(summary)
+    }
+
+    pub fn live_tailed_native_targets(&self) -> Vec<(String, ProviderId, PathBuf)> {
+        let guard = self.sessions.lock().unwrap();
+        let mut out = Vec::new();
+        for s in guard.values() {
+            if s.is_test {
+                continue;
+            }
+            if !matches!(s.provider, ProviderId::ClaudeCode | ProviderId::Codex) {
+                continue;
+            }
+            let cached = s.source_path.lock().unwrap().clone();
+            let path_opt = cached.or_else(|| {
+                let sid = s.acp_session_id.lock().unwrap().clone();
+                let target = sid.as_deref().unwrap_or(&s.canonical_id);
+                let found = match s.provider {
+                    ProviderId::ClaudeCode => find_claude_jsonl_path(target),
+                    ProviderId::Codex => find_codex_rollout_path(target),
+                    ProviderId::Antigravity => None,
+                };
+                if let Some(ref f) = found {
+                    *s.source_path.lock().unwrap() = Some(f.clone());
+                }
+                found
+            });
+            if let Some(p) = path_opt {
+                out.push((s.canonical_id.clone(), s.provider, p));
+            }
+        }
+        out
+    }
+
+    pub fn append_external_history_events(&self, canonical_id: &str, new_events: Vec<Value>) {
+        if new_events.is_empty() {
+            return;
+        }
+        let Some(s) = self.find_session(canonical_id) else {
+            return;
+        };
+        let recent_users: Vec<String> = s.recent_user_messages.lock().unwrap().iter().cloned().collect();
+        let mut added = Vec::new();
+        for mut ev in new_events {
+            if ev.get("type").and_then(|v| v.as_str()) == Some("user_message") {
+                let txt = ev.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !txt.is_empty() && recent_users.iter().any(|u| u.trim() == txt) {
+                    continue;
+                }
+            }
+            let eid = s.next_event_id.fetch_add(1, Ordering::SeqCst);
+            if let Some(obj) = ev.as_object_mut() {
+                obj.insert("event_id".to_string(), json!(eid));
+                obj.insert("event_seq".to_string(), json!(eid));
+            }
+            {
+                let mut buf = s.replay_buffer.lock().unwrap();
+                if buf.len() >= s.replay_capacity {
+                    buf.pop_front();
+                }
+                buf.push_back(ev.clone());
+            }
+            s.full_history.lock().unwrap().push(ev.clone());
+            s.sync_revision.store(eid, Ordering::SeqCst);
+            added.push(ev);
+        }
+        if added.is_empty() {
+            return;
+        }
+        let rev = s.sync_revision.load(Ordering::Relaxed);
+        let _ = s.broadcast_tx.send(json!({
+            "type": "history_sync_delta",
+            "canonical_id": s.canonical_id,
+            "sync_revision": rev,
+            "events": added,
+        }));
     }
 
     fn ensure_live_acp(&self, inner: &Arc<SessionInner>) {
@@ -2550,6 +2979,13 @@ impl SessionManager {
             unattended_latch_tripped: AtomicBool::new(false),
             approval_timeout_override_secs: Some(approval_timeout_secs),
             recent_user_messages: Mutex::new(VecDeque::new()),
+            canonical_id: session_id.clone(),
+            access_mode: Mutex::new("ready".to_string()),
+            resume_capable: AtomicBool::new(true),
+            resume_error: Mutex::new(None),
+            full_history: Mutex::new(Vec::new()),
+            sync_revision: AtomicU64::new(0),
+            source_path: Mutex::new(None),
         });
 
         let inner_clone = Arc::clone(&inner);
@@ -2732,6 +3168,9 @@ impl SessionManager {
         let s = self
             .find_session(session_id)
             .ok_or_else(|| "Session not found".to_string())?;
+        if s.access_mode.lock().unwrap().as_str() != "ready" {
+            return Err("Workspace requires trust or is read-only. Trust folder first to send messages.".to_string());
+        }
         s.record_human_user_message(&text);
         if s.turn_state
             .lock()
@@ -3884,6 +4323,13 @@ mod tests {
                 unattended_latch_tripped: AtomicBool::new(false),
                 approval_timeout_override_secs: None,
                 recent_user_messages: Mutex::new(VecDeque::new()),
+                canonical_id: id.to_string(),
+                access_mode: Mutex::new("ready".to_string()),
+                resume_capable: AtomicBool::new(true),
+                resume_error: Mutex::new(None),
+                full_history: Mutex::new(Vec::new()),
+                sync_revision: AtomicU64::new(0),
+                source_path: Mutex::new(None),
             })
         };
 

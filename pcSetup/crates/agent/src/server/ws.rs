@@ -18,6 +18,7 @@ pub(super) struct WsQuery {
     token: Option<String>,
     ticket: Option<String>,
     last_event_id: Option<u64>,
+    after_seq: Option<u64>,
 }
 
 pub(super) async fn ws_session(
@@ -44,7 +45,7 @@ pub(super) async fn ws_session(
             )
                 .into_response();
         }
-        let last_eid = q.last_event_id.unwrap_or(0);
+        let last_eid = q.after_seq.or(q.last_event_id).unwrap_or(0);
         let sub = state.sessions.subscribe(&id, last_eid);
         let Some((replay, rx)) = sub else {
             return (
@@ -474,7 +475,8 @@ pub(super) fn parse_ws_auth_frame(
         return None;
     }
     let last_eid = val
-        .get("last_event_id")
+        .get("after_seq")
+        .or_else(|| val.get("last_event_id"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     Some((token, last_eid))

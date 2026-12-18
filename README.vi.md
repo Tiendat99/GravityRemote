@@ -25,7 +25,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 
 | Nền tảng | Tệp cài đặt | Yêu cầu hệ thống | Tải xuống trực tiếp |
 | :--- | :--- | :--- | :--- |
-| **Windows PC** | `Gravity-Remote-Setup.exe` | Windows 10 / 11 (`x86_64`), WebView2 Runtime | [**Tải `.exe`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe) |
+| **Windows PC** | `GravityRemote-PC-v2.5.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Không cần Runtime phụ (Native GPU GPUI)** | [**Tải Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
 | **Android Mobile** | `GravityRemote.apk` | Android 8.0+ (`minSdk 26`, `targetSdk 35`) | [**Tải `.apk`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) |
 | **Mã kiểm tra** | `SHA256SUMS.txt` | Kiểm tra toàn vẹn tệp tải về (tùy chọn) | [**Xem SHA-256**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/SHA256SUMS.txt) |
 
@@ -42,7 +42,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 
 ### Ứng dụng PC Windows (`pcSetup/`)
 - **Đa CLI trên 1 Agent duy nhất (`Antigravity` + `Claude Code` + `OpenAI Codex`)**: Chạy song song cả 3 AI CLI trên cùng 1 `GravityRemoteAgent.exe`, tự động nhận diện qua Win32 Registry PATH, bảng điều khiển 3 thẻ Guided Install/Login, hot-plug không cần restart, đọc lịch sử 0-subprocess (SQLite `conversation_summaries.db` + JSONL) và **Bàn giao phiên (Session Handoff)** chéo CLI (`POST /api/sessions/{id}/handoff`).
-- **Focus Mode & Chế độ Chơi game Không Lag**: Bật **Focus Mode** từ Android hoặc System Tray để tắt màn hình PC ngay lập tức (tự sáng lại khi đụng phím/chuột), giữ PC thức hoàn toàn không ngủ (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`), nâng độ ưu tiên xử lý prompt AI (`NORMAL_PRIORITY_CLASS`) và tạm dừng quét nền thừa. Hỗ trợ **Chế độ Chơi game** tự động (`SHQueryUserNotificationState`), Win32 native IP/MAC, `ProcessJobObject` và tự ngủ phiên nhàn rỗi.
+- **Focus Mode (Chống ngủ S0ix) & Chế độ Chơi game Không Lag**: Bật **Focus Mode** từ Android hoặc System Tray để giữ PC thức hoàn toàn qua Modern Standby S0ix (`PowerCreateRequest` + nhịp tim 45s), tùy chọn bật **Màn hình đen đa màn hình** (chạm phím/chuột tự thoát), hiển thị cảnh báo nguồn/pin, nâng độ ưu tiên AI (`NORMAL_PRIORITY_CLASS`) và tạm dừng quét nền thừa. Hỗ trợ **Chế độ Chơi game** tự động (`SHQueryUserNotificationState`), Win32 native IP/MAC, `ProcessJobObject` và tự ngủ phiên nhàn rỗi.
 - **Đồng bộ Tức thì & Stream Realtime**: Win32 FileSystem Watcher (`config.json`, 3 kho lịch sử CLI, `.git/HEAD`), đồng bộ delta `/ws/events` (`sync_hello`), stream terminal tác vụ ANSI + dừng `Ctrl+C`, nút **Desktop Handoff** trên Tray và phục vụ ảnh `/api/media` an toàn.
 - **Full Commercial PWA (iOS/iPad/Web) & Tailscale Serve HTTPS**: Nút 1 chạm bật `tailscale serve --bg https / http://127.0.0.1:8765` trong PC Setup kèm cách ly loopback chặt chẽ; ứng dụng PWA 100% DOM-safe (`assets/web_ui/`) hỗ trợ offline app-shell, Web Push (VAPID P-256), Multi-CLI Switcher/Handoff, Math/Mermaid SVG/Lightbox/`file:///` Code Viewer, Diff + Git Checkout/Commit/Pull/Push, ANSI Task Terminal, nhập giọng nói Web Speech và khóa **WebAuthn (Face ID / Touch ID)**.
 - **Zero-Payload Push & Local Whisper (`push_service.rs`, `transcribe.rs`)**: Tích hợp sẵn RFC 8291/8188 E2EE Web Push & UnifiedPush/`ntfy` (0 byte mã nguồn/prompt/đường dẫn gửi qua bên thứ 3), dedup chuỗi lỗi & chu kỳ quota, lưu subscription bằng DPAPI gắn theo `token_id`, cùng tùy chọn Local Whisper (`POST /api/transcribe`, `<= 5 MiB`).
@@ -51,7 +51,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **Tối ưu 3-CLI, Warm Pool & Quota thực (`v2.3.0`)**: Harden 3 driver `agy`/`claude`/`codex` (tự retry stall 30s, `auth_verification`, Claude 6 boot kill-switches + `McpReadinessGate`, Codex 27 `optOutNotificationMethods` + backoff `-32001` + mẹo dừng `thread/archive -> unarchive` trên Windows), `DeltaCoalescer` (16ms/50ms), `CrashLoopBreaker`, `WarmPoolManager` + `corpse-adopt` + Idle Auto-Compact + `BurnForecast`, headroom 3 CLI thật + Near-Limit Triage, và thống kê Warm/Cold Cost Insights (`stats.rs`).
 - **In-App MCP Server (`127.0.0.1:0`), Time Machine & Pro Git (`v2.3.0`)**: Streamable-HTTP MCP server (`wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`) bảo vệ bằng Origin/Host/Bearer 32-byte constant-time & giới hạn tool sub-agent; `StatusMachine` + `PromptMirror` đồng bộ khi reconnect; Read-Only Side Chats (`Asides`), `SteerFloat`/`QueueTail`/Early-Stop Unsend, Cross-Engine Turn Fork (`<= 8 KB` ngữ cảnh); Time Machine JSONL Byte-Offset (`timeline.rs`) + Two-Tier Rewind (**FR-34 Provenance Gate** `409`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit (+ cảnh báo Build-Break), và chẩn đoán 7 lỗi `git push` kèm khôi phục 1 chạm.
 - **Smart Run, PowerShell OSC 133, Schedules `/loop`, Orchestration, Tìm kiếm 3 CLI & Local Proxy (`v2.4.0`)**: **Smart Run Engine** tự fingerprint (Task/Service, tự bắt URL `localhost:<port>`, Stdin Quick-Reply sau `1.2s`, chẩn đoán lỗi memoized, MCP `read_run_output`); Windows **PowerShell ConPTY OSC 133** ẩn (`133;A/B/C/D;<exit>;gravity`) + Credit Backpressure `200KB/20KB` + `typing-guard` & 5 tool terminal MCP; **Scheduler** cron/`/loop` (hồi phục sau sleep `5p` chờ `60s`, `EngineHolds`, Bypass Safety, Unattended `45m` Latch); điều phối **`#session` & Depth-1** (`PeerLoopGuard` + `ask-gate`); **Tìm kiếm toàn văn 3 CLI** đọc delta anchor 256B + raw pre-filter; và tùy chọn **Local Provider Proxy** (Anthropic <-> OpenAI SSE/tools + Windows DPAPI + HTTPS-only ra Internet).
-- **Tự cập nhật từ xa & tại chỗ an toàn**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc chạy `Gravity Remote Setup.exe` — tải HTTPS từ GitHub Releases, xác thực **SHA-256 + chữ ký Ed25519**, dừng gọn listener cũ, giữ nguyên cấu hình & token DPAPI, thay binary ngầm và tự khởi chạy lại agent.
+- **Tự cập nhật Portable ZIP từ xa & tại chỗ (`v2.5.0`)**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc qua `GravityRemote.exe` (**Native Rust GPUI → Chẩn đoán & Cập nhật**) — tải `.zip` Portable HTTPS từ GitHub Releases, xác thực **SHA-256 + chữ ký Ed25519**, kiểm tra chống Zip-Slip/symlink, dừng gọn tiến trình nền, bảo toàn thư mục `data/`, thay thế nhị phân và tự khởi chạy lại.
 
 </td>
 <td width="50%" valign="top">
@@ -85,10 +85,10 @@ flowchart LR
 
     subgraph PC["PC Windows (Rust Workspace)"]
         Axum["GravityRemoteAgent (:8765)<br/>Axum REST + WebSocket"]
-        Auth["AuthManager<br/>PIN Rate-Limit + SHA-256 Tokens"]
-        Sess["SessionManager + Git Service"]
+        Auth["AuthManager<br/>Thuần QR v2 + SAS + Token SHA-256"]
+        Sess["SessionManager + HistoryStore (WAL)"]
         ACP["AcpProcess (agy acp --stdio)"]
-        Setup["Gravity Remote Setup.exe<br/>WebView2 Wizard + Updater"]
+        Setup["GravityRemote.exe<br/>Native Rust GPUI + Portable Updater"]
     end
 
     UI <--> Coord
@@ -105,15 +105,15 @@ flowchart LR
 
 ## Bắt Đầu Nhanh
 
-1. **Trên PC Windows**:
-   - Tải và chạy [`Gravity-Remote-Setup.exe`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/Gravity-Remote-Setup.exe).
-   - Làm theo trình hướng dẫn để chọn thư mục dự án (`allowed_roots`), đặt mã PIN 6 số, mở Firewall và khởi chạy dịch vụ nền (`GravityRemoteAgent.exe --agent --tray`).
-   - Giữ sẵn mã QR hoặc mã PIN trên màn hình.
+1. **Trên PC Windows (100% Portable ZIP)**:
+   - Tải và giải nén `GravityRemote-PC-v2.5.0-win64-portable.zip` vào bất kỳ thư mục có quyền ghi nào, sau đó chạy `GravityRemote.exe` (mọi cấu hình & lịch sử nằm gọn trong `data/`).
+   - Chọn thư mục dự án (`allowed_roots`) và bật dịch vụ nền (`GravityRemote.exe --agent --tray`) — **không cần WebView2 hay cài đặt vào Windows Registry**.
+   - Giữ thẻ **QR v2** mở trên giao diện GPUI (`LAN` / `Tailscale` / `PWA Magic-Link`) — phương thức nhập tay & PIN 6 số đã bị loại bỏ hoàn toàn (`POST /api/pair` trả `410 Gone`).
 2. **Trên điện thoại Android**:
    - Tải và cài đặt [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (bật *Cài đặt ứng dụng không xác định* nếu hệ thống hỏi).
-   - Mở **Gravity Remote** — ứng dụng sẽ tự động quét mạng Wi-Fi LAN / mDNS để tìm PC, hoặc bấm **Quét QR** để ghép đôi ngay lập tức.
+   - Mở **Gravity Remote** và bấm **Quét QR** (camera trực tiếp hoặc **Chọn ảnh QR từ thư viện**) để ghép đôi qua `gravity://pair/v2`, rồi xác nhận khớp **mã SAS 6 ký tự** trên PC.
 3. **Trên iPhone / iPad / Trình duyệt Web PWA (Tùy chọn)**:
-   - Trong ứng dụng PC Setup (`Gravity Remote Setup.exe`), bấm **Bật Tailscale Serve HTTPS** (hoặc dùng trong LAN) rồi mở `https://<pc>.<tailnet>.ts.net` bằng Safari/Chrome → **Thêm vào Màn hình chính (Add to Home Screen)** để dùng PWA, nhận Web Push và khóa Face ID / Touch ID.
+   - Trong GPUI (`GravityRemote.exe`), vào **Bảo mật & Cài đặt** → **Bật Tailscale Serve HTTPS**, rồi dùng camera điện thoại quét **QR Magic-Link PWA** (`#pair=...`) và bấm xác nhận SAS 6 ký tự trên PC. Mở bằng Safari/Chrome → **Thêm vào Màn hình chính** để dùng PWA, Web Push và khóa Face ID / Touch ID.
 4. **Truy cập từ xa ngoài Wi-Fi**:
    - Dùng **Embedded Iroh 4G/5G** có sẵn (Android) hoặc **Tailscale Serve HTTPS** (iOS PWA / Web) mà không cần mở port router.
 
@@ -124,13 +124,13 @@ flowchart LR
 Cả ứng dụng **PC** và **Android** kiểm tra phiên bản mới trực tiếp qua GitHub Releases API của [`Tiendat99/GravityRemote`](https://github.com/Tiendat99/GravityRemote/releases):
 
 - **Kiểm tra chủ động (Manual-Only Check)**: Ứng dụng **không tự động gọi API khi khởi động**. Việc kiểm tra chỉ chạy khi bạn chủ động bấm nút:
-  - **Trên PC**: Mở `Gravity Remote Setup.exe` → **Cài đặt → Cập nhật ứng dụng → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), chạy CLI `Gravity Remote Setup.exe --check-update`, hoặc bấm trực tiếp từ Android (**Máy tính → Cập nhật Host**).
+  - **Trên PC**: Mở `GravityRemote.exe` (GPUI) → **Chẩn đoán & Cập nhật → Kiểm tra cập nhật**, menu System Tray (**Kiểm tra cập nhật...**), chạy CLI `GravityRemote.exe --check-update`, hoặc bấm trực tiếp từ Android (**Máy tính → Cập nhật Host**).
   - **Trên Android**: Mở **Cài đặt → Cập nhật ứng dụng (GitHub Releases) → Kiểm tra cập nhật**.
 - **Xác thực toàn vẹn**:
   - Chỉ cho phép tải qua `HTTPS` từ GitHub Releases.
-  - Đối chiếu mã băm **SHA-256** từ `SHA256SUMS.txt` / release asset digest và kiểm tra chữ ký định dạng tệp (`MZ` PE executable trên Windows; `PK` ZIP + `applicationId` `com.gravity.remote` trên Android).
-- **Nâng cấp liền mạch trên PC**:
-  - Khi chạy `Gravity Remote Setup.exe` phiên bản mới hơn (qua GUI, `--auto-update` hoặc cập nhật trong app), trình cài đặt tự động dừng `GravityRemoteAgent.exe` và Scheduled Task, giữ nguyên `%LOCALAPPDATA%\GravityRemote\` (`config.json`, `tokens.json`, lịch sử phiên), cập nhật tệp nhị phân trong `%LOCALAPPDATA%\Programs\GravityRemote\`, rồi khởi chạy lại `GravityRemoteAgent.exe --agent --tray` và kiểm tra `/api/health`.
+  - Đối chiếu mã băm **SHA-256** + chữ ký **Ed25519** từ `SHA256SUMS.txt` / tệp `.sig` và kiểm tra cấu trúc gói (chống Zip-Slip & symlink trên Portable `.zip`; `PK` ZIP + `applicationId` `com.gravity.remote` trên Android).
+- **Nâng cấp liền mạch trên PC Portable**:
+  - Khi cập nhật từ gói Portable `.zip` mới hơn (qua GPUI, `--apply-portable-update` hoặc kích hoạt từ Android), trình cập nhật tự kiểm tra chữ ký, dừng listener nền an toàn, bảo toàn thư mục `data/` (`config.json`, `host_status.json`, `history_index.db`, token DPAPI), thay `GravityRemote.exe` và tự khởi chạy lại agent.
 
 ---
 
@@ -211,7 +211,7 @@ cd mobileSetup
 
 ## Quy Trình Phát Hành Bản Mới (GitHub Actions CI/CD)
 
-Workflow [`.github/workflows/release.yml`](./.github/workflows/release.yml) tự động build **`Gravity-Remote-Setup.exe`**, **`GravityRemote.apk`** và tệp kiểm tra **`SHA256SUMS.txt`** khi đẩy tag `vX.Y.Z` (hoặc chạy thủ công qua `workflow_dispatch`).
+Workflow [`.github/workflows/release.yml`](./.github/workflows/release.yml) tự động build **`GravityRemote-PC-vX.Y.Z-win64-portable.zip`**, **`GravityRemote.apk`**, **`SHA256SUMS.txt`** và chữ ký Ed25519 `.sig` khi đẩy tag `vX.Y.Z` (hoặc chạy thủ công qua `workflow_dispatch`).
 
 ### 1. Cấu hình Secret ký APK trên GitHub (làm 1 lần)
 

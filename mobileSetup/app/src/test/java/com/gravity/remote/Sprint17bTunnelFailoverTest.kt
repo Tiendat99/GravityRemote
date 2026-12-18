@@ -8,7 +8,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import coil3.annotation.ExperimentalCoilApi
 import com.gravity.remote.data.local.AppPreferencesRepository
-import com.gravity.remote.data.local.ConversationCacheRepository
 import com.gravity.remote.data.local.CryptoTokenVault
 import com.gravity.remote.data.model.AppLanguage
 import com.gravity.remote.data.model.HealthResponse
@@ -373,7 +372,6 @@ class Sprint17bTunnelFailoverTest {
                 appContext = ctx,
                 prefs = prefs,
                 apiClient = GravityApiClient(),
-                conversationCache = ConversationCacheRepository(ctx),
                 tunnelBridge = fakeBridge,
                 pairV2PollIntervalMs = 50L,
             )
@@ -454,5 +452,65 @@ class Sprint17bTunnelFailoverTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Iroh P2P · 24ms").assertIsDisplayed()
         composeRule.onNodeWithText("ABC-7XY").assertIsDisplayed()
+    }
+
+    @Test
+    fun legacyConversationCacheDirIsPurgedOnInitAndSyncEventsDecodeCleanly() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val legacyDir = java.io.File(ctx.filesDir, "gravity_conversations")
+        legacyDir.mkdirs()
+        java.io.File(legacyDir, "stale_chat.json").writeText("[]")
+        assertTrue("Legacy dir should exist before coordinator init", legacyDir.exists())
+
+        val testStoreFile = java.io.File(ctx.filesDir, "test_prefs_purge_${System.nanoTime()}.preferences_pb")
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        )
+        val ds = PreferenceDataStoreFactory.create(scope = testScope) { testStoreFile }
+        val prefs = AppPreferencesRepository(ctx, ds)
+        val c = MultiPcCoordinator(
+            appContext = ctx,
+            prefs = prefs,
+            apiClient = GravityApiClient(),
+        )
+        try {
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (legacyDir.exists() && System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+                Thread.sleep(20L)
+            }
+            assertFalse("Legacy gravity_conversations dir must be deleted on init (EC-106)", legacyDir.exists())
+
+            val deltaJson = """
+                {
+                  "type": "history_sync_delta",
+                  "canonical_id": "conv_1",
+                  "sync_revision": 12,
+                  "events": [
+                    { "type": "user_message", "event_id": 11, "text": "Synced from PC" },
+                    { "type": "text_delta", "event_id": 12, "text": "Answer from PC" }
+                  ]
+                }
+            """.trimIndent()
+            val deltaEv = com.gravity.remote.data.model.WsProtocol.parseIncoming(deltaJson) as? com.gravity.remote.data.model.WsEvent.HistorySyncDelta
+            assertNotNull("history_sync_delta must decode", deltaEv)
+            assertEquals("conv_1", deltaEv!!.canonicalId)
+            assertEquals(12L, deltaEv.syncRevision)
+            assertEquals(2, deltaEv.events.size)
+
+            val accessEv = com.gravity.remote.data.model.WsProtocol.parseIncoming(
+                """{"type":"session_access_updated","canonical_id":"conv_1","access_mode":"ready"}"""
+            ) as? com.gravity.remote.data.model.WsEvent.SessionAccessUpdated
+            assertEquals("ready", accessEv?.accessMode)
+
+            val resumeEv = com.gravity.remote.data.model.WsProtocol.parseIncoming(
+                """{"type":"resume_unavailable","canonical_id":"conv_1","reason":"CLI locked"}"""
+            ) as? com.gravity.remote.data.model.WsEvent.ResumeUnavailable
+            assertEquals("CLI locked", resumeEv?.reason)
+        } finally {
+            c.shutdown()
+            testScope.cancel()
+            runCatching { testStoreFile.delete() }
+        }
     }
 }

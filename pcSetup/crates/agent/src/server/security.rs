@@ -547,6 +547,126 @@ pub(super) async fn api_pair_v2_reject(
     Ok(Json(json!({ "rejected": rejected })))
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct PwaMagicStartReq {
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
+/// `POST /api/pair/pwa/start` — issues a single-use `#pair=<challenge_id>.<otpt>` Magic-Link QR (`EC-115`).
+pub(super) async fn api_pair_pwa_start(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Option<Json<PwaMagicStartReq>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_loopback_or_bearer(addr, &headers, &state)?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let cfg = state.config_snapshot();
+    let resolved_base = req
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            network::inspect_network(cfg.port)
+                .ok()
+                .and_then(|ns| {
+                    ns.tailscale_urls(cfg.port)
+                        .into_iter()
+                        .next()
+                        .or_else(|| ns.lan_urls(cfg.port).into_iter().next())
+                })
+                .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port))
+        });
+
+    match state.auth.start_pwa_magic_link(&resolved_base) {
+        Ok(info) => {
+            state.audit.record(
+                "pair_pwa_magic_started",
+                Some(&addr.ip().to_string()),
+                json!({ "expires_in_seconds": info.expires_in_seconds }),
+            );
+            Ok(Json(serde_json::to_value(info).unwrap_or_else(|_| json!({}))))
+        }
+        Err(PairError::CircuitBreaker(secs)) => Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("Global circuit breaker active. Locked for {}s.", secs),
+                "circuit_breaker_remaining_seconds": secs,
+            })),
+        )),
+        Err(_) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Could not open PWA magic link window" })),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PwaMagicExchangeReq {
+    challenge_id: String,
+    otpt: String,
+    hmac: String,
+    #[serde(default)]
+    device_name: Option<String>,
+}
+
+/// `POST /api/pair/pwa/exchange` — validates PWA Magic-Link OTPT + HMAC and queues SAS confirmation (`EC-115`).
+pub(super) async fn api_pair_pwa_exchange(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(req): Json<PwaMagicExchangeReq>,
+) -> Response {
+    let ip = addr.ip().to_string();
+    match state.auth.exchange_pwa_magic_link(
+        &req.challenge_id,
+        &req.otpt,
+        &req.hmac,
+        req.device_name.as_deref(),
+        &ip,
+    ) {
+        Ok(ch) => {
+            state.audit.record(
+                "pair_pwa_magic_pending",
+                Some(&ip),
+                json!({ "device_name": ch.device_name, "sas": ch.sas }),
+            );
+            Json(json!({
+                "status": "pending_pc_confirm",
+                "challenge_id": ch.challenge_id,
+                "sas": ch.sas,
+                "expires_in_seconds": 120,
+            }))
+            .into_response()
+        }
+        Err(PairError::WindowClosed) => (
+            StatusCode::GONE,
+            Json(json!({ "error": "PWA magic link expired or already used" })),
+        )
+            .into_response(),
+        Err(PairError::InvalidProof) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid PWA magic link proof" })),
+        )
+            .into_response(),
+        Err(PairError::CircuitBreaker(secs)) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("Pairing circuit breaker active for {}s", secs),
+                "circuit_breaker_remaining_seconds": secs,
+            })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "PWA magic link exchange rejected" })),
+        )
+            .into_response(),
+    }
+}
+
 /// `GET /api/security/status` — returns security posture (circuit breaker, remote pause, paired count).
 pub(super) async fn api_security_status(
     State(state): State<AppState>,
@@ -567,6 +687,7 @@ pub(super) async fn api_security_status(
     Ok(Json(json!({
         "pc_node_id": snap.pc_node_id,
         "pc_fingerprint": state.auth.pc_fingerprint_12(),
+        "dpapi_migrated": state.auth.is_dpapi_migrated(),
         "remote_paused": state.remote_paused.load(Ordering::Relaxed),
         "remote_tunnel_active": tunnel_active,
         "active_remote_peers": active_remote_peers,
@@ -768,26 +889,38 @@ mod tests {
         .await;
         assert_eq!(code, 403);
 
-        // 3. EC-74: Spoofed X-Forwarded-For / CF-Connecting-IP does NOT bypass PIN rate limit!
-        for i in 0..5 {
+        // 3. EC-113: Manual PIN pairing endpoint returns 410 Gone unconditionally,
+        // and spoofed X-Forwarded-For / CF-Connecting-IP does NOT bypass PairV2 brute-force breaker!
+        let (gone_code, _, gone_body) = raw_http_request(
+            addr,
+            "POST",
+            "/api/pair",
+            &[],
+            Some(r#"{"pin":"135790"}"#),
+        )
+        .await;
+        assert_eq!(gone_code, 410);
+        assert_eq!(gone_body["code"], "pair_pin_removed");
+
+        for i in 0..10 {
             let fake_ip = format!("203.0.113.{}", i + 1);
             let (c, _, _) = raw_http_request(
                 addr,
                 "POST",
-                "/api/pair",
+                "/api/pair/v2/hello",
                 &[("X-Forwarded-For", &fake_ip), ("CF-Connecting-IP", &fake_ip)],
-                Some(r#"{"pin":"000000"}"#),
+                Some(r#"{"mobile_node_id":"bad_nid","proof":"deadbeef"}"#),
             )
             .await;
-            if i < 4 {
-                assert_eq!(c, 401);
+            if i < 9 {
+                assert!(c == 403 || c == 401, "expected 403/401 before breaker, got {}", c);
             } else {
-                assert_eq!(c, 429, "5th attempt from same socket must lock out despite spoofed XFF");
+                assert_eq!(c, 429, "10th failed PairV2 attempt must trip global circuit breaker despite spoofed XFF");
             }
         }
 
         // 4. Issue valid token directly & test EC-72 WS ?token= rejection + ws-ticket single-use
-        let issued = state.auth.pair_with_pin_full("10.0.0.5", "135790", Some("Phone")).unwrap();
+        let issued = state.auth.issue_ephemeral_test_token("10.0.0.5", Some("Phone")).unwrap();
         let auth_hdr = format!("Bearer {}", issued.access_token);
         let (code, _, ticket_resp) = raw_http_request(
             addr,
@@ -993,7 +1126,7 @@ mod tests {
             .await;
         });
 
-        let issued = state.auth.pair_with_pin_full("127.0.0.1", "554433", Some("Phone")).unwrap();
+        let issued = state.auth.issue_ephemeral_test_token("127.0.0.1", Some("Phone")).unwrap();
         let auth_hdr = format!("Bearer {}", issued.access_token);
 
         // 1. Trigger a dangerous approval (`rm -rf`) and submit `allow_always` -> server clamps to `allow_once`

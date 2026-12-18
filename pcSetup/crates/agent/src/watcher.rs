@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -9,8 +10,13 @@ use serde_json::json;
 
 use gravity_remote_core::acp;
 use gravity_remote_core::config::{config_file_path, discover_projects_with_config};
-use gravity_remote_core::providers::claude::claude_conversations_fingerprint;
-use gravity_remote_core::providers::codex::codex_conversations_fingerprint;
+use gravity_remote_core::providers::claude::{
+    claude_conversations_fingerprint, load_claude_jsonl_messages_from_path,
+};
+use gravity_remote_core::providers::codex::{
+    codex_conversations_fingerprint, load_codex_jsonl_messages_from_path,
+};
+use gravity_remote_core::providers::ProviderId;
 
 use crate::git_service;
 use crate::server::AppState;
@@ -90,6 +96,7 @@ pub fn spawn_state_watcher(state: AppState) -> WatcherHandle {
             ^ claude_conversations_fingerprint().rotate_left(21)
             ^ codex_conversations_fingerprint().rotate_left(43);
         let mut last_git_fps: HashMap<String, u64> = HashMap::new();
+        let mut live_tails: HashMap<PathBuf, (u64, Vec<u8>)> = HashMap::new();
 
         // Optional Win32 directory change notification handles for sub-second wakeups with ~0% CPU
         #[cfg(windows)]
@@ -122,6 +129,19 @@ pub fn spawn_state_watcher(state: AppState) -> WatcherHandle {
                     "type": "pc_config_updated",
                     "sync_version": sync_v,
                 }));
+            }
+
+            // 1b. Live 2-way Incremental Byte-Offset Tailer (`EC-112`) for currently open Claude/Codex sessions
+            if !state.sessions.is_gaming_mode() {
+                for (canon_id, prov, path) in state.sessions.live_tailed_native_targets() {
+                    if let Some(new_events) = tail_native_jsonl_delta(&path, prov, &mut live_tails) {
+                        if !new_events.is_empty() {
+                            state
+                                .sessions
+                                .append_external_history_events(&canon_id, new_events);
+                        }
+                    }
+                }
             }
 
             // Skip passive disk scans during Gaming Mode (zero FPS impact) or Focus Mode
@@ -180,6 +200,65 @@ pub fn spawn_state_watcher(state: AppState) -> WatcherHandle {
     });
 
     WatcherHandle { stop }
+}
+
+fn tail_native_jsonl_delta(
+    path: &Path,
+    provider: ProviderId,
+    tails: &mut HashMap<PathBuf, (u64, Vec<u8>)>,
+) -> Option<Vec<serde_json::Value>> {
+    let meta = fs::metadata(path).ok()?;
+    let len = meta.len();
+    let entry = tails.entry(path.to_path_buf()).or_insert_with(|| (len, Vec::new()));
+
+    if len == entry.0 {
+        return None;
+    }
+    if len < entry.0 {
+        // File truncated/rotated: reset tail cursor cleanly
+        entry.0 = len;
+        entry.1.clear();
+        return None;
+    }
+
+    let mut file = fs::File::open(path).ok()?;
+    // Verify 256B anchor before reading appended tail
+    if !entry.1.is_empty() && entry.0 >= entry.1.len() as u64 {
+        let anchor_start = entry.0 - entry.1.len() as u64;
+        if file.seek(SeekFrom::Start(anchor_start)).is_ok() {
+            let mut probe = vec![0u8; entry.1.len()];
+            if file.read_exact(&mut probe).is_ok() && probe != entry.1 {
+                entry.0 = len;
+                entry.1.clear();
+                return None;
+            }
+        }
+    }
+
+    if file.seek(SeekFrom::Start(entry.0)).is_err() {
+        return None;
+    }
+    let delta_len = (len - entry.0).min(1024 * 1024) as usize;
+    let mut delta_buf = vec![0u8; delta_len];
+    let n = file.read(&mut delta_buf).ok()?;
+    delta_buf.truncate(n);
+    entry.0 += n as u64;
+
+    // Update trailing 256B anchor
+    let keep = delta_buf.len().min(256);
+    entry.1 = delta_buf[delta_buf.len() - keep..].to_vec();
+
+    let tmp_path = std::env::temp_dir().join(format!("gr_tail_{}.jsonl", std::process::id()));
+    if fs::write(&tmp_path, &delta_buf).is_err() {
+        return None;
+    }
+    let parsed = match provider {
+        ProviderId::ClaudeCode => load_claude_jsonl_messages_from_path(&tmp_path).ok(),
+        ProviderId::Codex => load_codex_jsonl_messages_from_path(&tmp_path).ok(),
+        ProviderId::Antigravity => None,
+    };
+    let _ = fs::remove_file(&tmp_path);
+    parsed
 }
 
 #[cfg(windows)]

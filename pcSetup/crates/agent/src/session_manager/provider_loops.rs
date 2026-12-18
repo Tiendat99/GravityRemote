@@ -897,7 +897,11 @@ async fn run_codex_app_server_loop(
                 match maybe_msg {
                     Some(AcpIncoming::Response { id, result, error }) => {
                         if id.as_u64() == thread_req_id {
-                            if let Some(tid) = result
+                            if let Some(err) = error {
+                                if resume_session_id.is_some() {
+                                    inner.mark_resume_unavailable(format!("Codex thread/resume unavailable: {}", err));
+                                }
+                            } else if let Some(tid) = result
                                 .as_ref()
                                 .and_then(|r| r.get("thread").and_then(|t| t.get("id")).or_else(|| r.get("threadId")))
                                 .and_then(|v| v.as_str())

@@ -77,7 +77,9 @@ data class HealthResponse(
     val gaming_mode: Boolean = false,
     val gaming_mode_manual: Boolean = false,
     val focus_mode: Boolean = false,
+    val black_overlay_active: Boolean = false,
     val focus_started_at: String? = null,
+    val power_warnings: List<String> = emptyList(),
     val host_update_status: String = "idle",
     val pc_fingerprint: String? = null,
     val mac_addresses: List<String> = emptyList(),
@@ -87,21 +89,31 @@ data class HealthResponse(
 @Serializable
 data class FocusModeRequest(
     val enabled: Boolean,
-    val turn_off_display: Boolean = true,
+    val black_overlay: Boolean = false,
+    val turn_off_display: Boolean = false,
+)
+
+@Serializable
+data class FocusOverlayRequest(
+    val enabled: Boolean,
 )
 
 @Serializable
 data class FocusModeResponse(
     val focus_mode: Boolean = false,
+    val black_overlay_active: Boolean = false,
     val started_at: String? = null,
     val gaming_mode: Boolean = false,
+    val overlay_supported: Boolean = true,
     val display_off_supported: Boolean = true,
+    val power_warnings: List<String> = emptyList(),
 )
 
 @Serializable
 data class FocusDisplayOffResponse(
     val ok: Boolean = false,
     val focus_mode: Boolean = false,
+    val black_overlay_active: Boolean = false,
     val display_off_supported: Boolean = true,
 )
 
@@ -533,6 +545,12 @@ data class SessionSummaryDto(
     val worktree_owner_session_id: String? = null,
     val worktree_created_at: String? = null,
     val burn_forecast: BurnForecastDto? = null,
+    val canonical_id: String? = null,
+    val access_mode: String = "ready",
+    val resume_capable: Boolean = true,
+    val resume_error: String? = null,
+    val sync_revision: Long = 0L,
+    val total_events: Int = 0,
 )
 
 @Serializable
@@ -579,6 +597,26 @@ data class OpenConversationResponse(
     val app_data_dir: String = "",
     val provider: String = "antigravity",
     val provider_session_id: String? = null,
+    val canonical_id: String? = null,
+    val access_mode: String = "ready",
+    val resume_capable: Boolean = true,
+    val resume_error: String? = null,
+    val sync_revision: Long = 0L,
+    val total_events: Int = 0,
+)
+
+@Serializable
+data class ConversationMessagesResponse(
+    val canonical_id: String = "",
+    val sync_revision: Long = 0L,
+    val access_mode: String = "ready",
+    val resume_capable: Boolean = true,
+    val resume_error: String? = null,
+    val total_events: Int = 0,
+    val has_more: Boolean = false,
+    val oldest_seq: Long? = null,
+    val newest_seq: Long? = null,
+    val events: List<JsonObject> = emptyList(),
 )
 
 @Serializable

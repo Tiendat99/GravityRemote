@@ -182,12 +182,14 @@ sealed class WsEvent {
         val gamingMode: Boolean = false,
         val gamingModeManual: Boolean = false,
         val focusMode: Boolean? = null,
+        val blackOverlayActive: Boolean? = null,
         val activeSessionsCount: Int = 0,
     ) : WsEvent()
 
     data class FocusModeChanged(
         override val eventId: Long = 0L,
         val enabled: Boolean = false,
+        val blackOverlayActive: Boolean? = null,
         val startedAt: String? = null,
     ) : WsEvent()
 
@@ -317,6 +319,25 @@ sealed class WsEvent {
         val projectName: String,
         val title: String,
         val inner: WsEvent,
+    ) : WsEvent()
+
+    data class HistorySyncDelta(
+        override val eventId: Long = 0L,
+        val canonicalId: String = "",
+        val syncRevision: Long = 0L,
+        val events: List<WsEvent> = emptyList(),
+    ) : WsEvent()
+
+    data class ResumeUnavailable(
+        override val eventId: Long = 0L,
+        val canonicalId: String = "",
+        val reason: String = "",
+    ) : WsEvent()
+
+    data class SessionAccessUpdated(
+        override val eventId: Long = 0L,
+        val canonicalId: String = "",
+        val accessMode: String = "ready",
     ) : WsEvent()
 }
 
@@ -541,20 +562,37 @@ object WsProtocol {
             "choice_prompt" -> {
                 val questions = (obj["questions"] as? JsonArray)?.mapNotNull { el ->
                     val o = el as? JsonObject ?: return@mapNotNull null
-                    val qText = o.str("question").ifBlank { return@mapNotNull null }
+                    val qText = o.str("question").trim().ifBlank { return@mapNotNull null }
+                    val seenOpts = linkedSetOf<String>()
                     val opts = (o["options"] as? JsonArray)?.mapNotNull { opt ->
-                        (opt as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val text = when (opt) {
+                            is JsonPrimitive -> opt.contentOrNull?.trim().orEmpty()
+                            is JsonObject -> {
+                                val label = opt.str("label").trim()
+                                val desc = opt.str("description").trim()
+                                when {
+                                    label.isNotBlank() && desc.isNotBlank() -> "$label — $desc"
+                                    label.isNotBlank() -> label
+                                    else -> opt.str("text").trim()
+                                }
+                            }
+                            else -> ""
+                        }
+                        if (text.isBlank()) null
+                        else if (seenOpts.add(text.lowercase())) text else null
                     }.orEmpty()
+                    val multi = o["is_multi_select"]?.jsonPrimitive?.booleanOrNull == true ||
+                        o["multiSelect"]?.jsonPrimitive?.booleanOrNull == true
                     InteractiveQuestionItem(
                         question = qText,
                         options = opts,
-                        isMultiSelect = o["is_multi_select"]?.jsonPrimitive?.booleanOrNull == true,
+                        isMultiSelect = multi,
                     )
                 }.orEmpty()
                 if (questions.isEmpty()) null
                 else WsEvent.ChoicePromptEvent(
                     eventId = eventId,
-                    callId = obj.str("call_id"),
+                    callId = obj.str("call_id").trim(),
                     questions = questions,
                 )
             }
@@ -623,11 +661,13 @@ object WsProtocol {
                 gamingMode = obj["gaming_mode"]?.jsonPrimitive?.booleanOrNull == true,
                 gamingModeManual = obj["gaming_mode_manual"]?.jsonPrimitive?.booleanOrNull == true,
                 focusMode = obj["focus_mode"]?.jsonPrimitive?.booleanOrNull,
+                blackOverlayActive = obj["black_overlay_active"]?.jsonPrimitive?.booleanOrNull,
                 activeSessionsCount = obj["active_sessions_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
             )
             "focus_mode_changed" -> WsEvent.FocusModeChanged(
                 eventId = eventId,
                 enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull == true,
+                blackOverlayActive = obj["black_overlay_active"]?.jsonPrimitive?.booleanOrNull,
                 startedAt = obj.str("started_at").takeIf { it.isNotBlank() },
             )
             "host_update_status" -> WsEvent.HostUpdateStatus(
@@ -774,6 +814,28 @@ object WsProtocol {
                     inner = inner,
                 )
             }
+            "history_sync_delta" -> {
+                val arr = obj["events"] as? JsonArray
+                val list = arr?.mapNotNull { el ->
+                    (el as? JsonObject)?.let { parseObject(it, nowMs) }
+                }.orEmpty()
+                WsEvent.HistorySyncDelta(
+                    eventId = eventId,
+                    canonicalId = obj.str("canonical_id"),
+                    syncRevision = obj["sync_revision"]?.jsonPrimitive?.longOrNull ?: eventId,
+                    events = list,
+                )
+            }
+            "resume_unavailable" -> WsEvent.ResumeUnavailable(
+                eventId = eventId,
+                canonicalId = obj.str("canonical_id"),
+                reason = obj.str("reason"),
+            )
+            "session_access_updated" -> WsEvent.SessionAccessUpdated(
+                eventId = eventId,
+                canonicalId = obj.str("canonical_id"),
+                accessMode = obj.str("access_mode").ifBlank { "ready" },
+            )
             else -> null
         }
     }

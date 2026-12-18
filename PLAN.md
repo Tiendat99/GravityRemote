@@ -1,11 +1,11 @@
 # KẾ HOẠCH TỐI ƯU & MỞ RỘNG DỰ ÁN: **REMOTE-ANTIGRAVITY (GRAVITY REMOTE v2)**
 
-> **Trạng thái hiện tại (`v2.4.0` — Hoàn tất 100% Lộ trình 5/5 Giai đoạn `v2.0.0 → v2.4.0` · `Sprint 13–25` · `EC-43..EC-98` ✅):**
-> - **Repository chính thức (`Tiendat99/GravityRemote`):** Đã hoàn tất `v1.0.0 → v2.0.0` (bao gồm toàn bộ **Giai đoạn 7 / `Sprint 13–15`**: Đa CLI Provider `Antigravity` + `Claude Code` + `OpenAI Codex`, Guided Setup Dashboard, Session Handoff, Sub-Account 2 tầng `PC -> CLI`, Deterministic Smart Startup, **Remote Host Self-Update từ GitHub Releases** & **Windows Focus Mode**), CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), bộ kiểm thử tự động (`cargo test --workspace --locked`: **51/51 đạt**, `cargo clippy --workspace --all-targets -- -D warnings`: **0 cảnh báo**; `gradlew testDebugUnitTest` với JDK 21: **67/67 đạt**) và phát hành OTA qua GitHub Releases.
+> **Trạng thái hiện tại (`v2.5.0` ✅ Đã hoàn tất 6/6 Giai đoạn `v2.0.0 → v2.5.0` · `Sprint 13–29` · `EC-43..EC-124`):**
+> - **Repository chính thức (`Tiendat99/GravityRemote`):** Đã hoàn tất toàn bộ 12 Giai đoạn (`v1.0.0 → v2.5.0` / `Sprint 1–29` / `EC-01..EC-124`), CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), phát hành PC Portable ZIP + Android APK qua GitHub Releases.
 > - **PC (`pcSetup/` — Rust Workspace):**
->   - `crates/core`: `i18n.rs`, `updater.rs`, `diagnostics.rs` (kèm trạng thái 3 CLI `providers`), `config.rs` (`default_provider`, `providers`, `max_live_sessions` alias, `default_provider` trên project), `win.rs` (`ProcessJobObject` + `SingleInstanceGuard` + `SHQueryUserNotificationState` + Win32 native Registry PATH reader không dùng PowerShell + **`FocusPowerGuard` thread-affine `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` & `SC_MONITORPOWER` + `ProcessPriorityMode`**), `network.rs` (Win32 `GetAdaptersAddresses`), `acp.rs` (**đọc trực tiếp `conversation_summaries.db` qua `rusqlite` in-process < 3ms, 0 subprocess**), `agy.rs`, và đầy đủ tầng **`providers/{mod,antigravity,claude,codex,registry}.rs`** (`ProviderId`, `ProviderEvent`, `ProviderDriver`, `ProviderRegistry`, `ClaudeProcess` stream-json hai chiều, `CodexAppServerProcess` JSON-RPC 2.0 + fallback `codex exec --json`, đọc lịch sử 0-subprocess và quét capabilities cho cả 3 CLI).
+>   - `crates/core`: `i18n.rs`, `updater.rs`, `diagnostics.rs` (kèm trạng thái 3 CLI `providers`), `config.rs` (`default_provider`, `providers`, `max_live_sessions` alias, `default_provider` trên project), `win.rs` (`ProcessJobObject` + `SingleInstanceGuard` + `SHQueryUserNotificationState` + Win32 native Registry PATH reader không dùng PowerShell + **`FocusPowerGuard` thread-affine `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` & `SC_MONITORPOWER` *(nâng cấp ở `v2.5.0` / Sprint 26: bỏ `SC_MONITORPOWER` gây Modern Standby S0ix Sleep, thay bằng `PowerCreateRequest` + Black Screen Overlay tùy chọn)* + `ProcessPriorityMode`**), `network.rs` (Win32 `GetAdaptersAddresses`), `acp.rs` (**đọc trực tiếp `conversation_summaries.db` qua `rusqlite` in-process < 3ms, 0 subprocess**), `agy.rs`, và đầy đủ tầng **`providers/{mod,antigravity,claude,codex,registry}.rs`** (`ProviderId`, `ProviderEvent`, `ProviderDriver`, `ProviderRegistry`, `ClaudeProcess` stream-json hai chiều, `CodexAppServerProcess` JSON-RPC 2.0 + fallback `codex exec --json`, đọc lịch sử 0-subprocess và quét capabilities cho cả 3 CLI).
 >   - `crates/agent`: Axum HTTP/WS đã mô-đun hóa (`server/{mod,projects,providers,host_control,ws,media,tasks}.rs`) với `GET /api/providers`, `POST /api/providers/{id}/refresh`, `POST /api/sessions/{id}/handoff`, **`GET/POST /api/focus-mode`, `POST /api/focus-mode/display-off`, `GET /api/host/update`, `POST /api/host/update/apply`**, mở rộng `/api/health`, `/api/models`, `/api/usage`, `/api/conversations`, `/api/projects/{id}/capabilities?provider=...`, `/api/sessions` và `/ws/events`; `session_manager/{mod,acp_loop,acp_codec,provider_loops}.rs` chạy đồng thời cả 3 CLI dùng chung `ReplayBuffer` + JSONL + `PendingApproval` + LRU Reaper + Gaming Mode / **Focus Mode** + `create_handoff_session`; `watcher.rs` theo dõi cả `~/.gemini/antigravity*`, `~/.claude/projects` và `~/.codex/sessions` (tự tạm dừng quét nền khi Gaming/Focus Mode); `tray.rs` hiển thị phân rã phiên theo engine + nút **Focus Mode** + nút **Desktop Handoff** mở Terminal tại project gần nhất.
->   - `crates/setup`: WebView2 Dashboard VI/EN 3 trang + thẻ **AI CLI Engines** (3 CLI Auto-Detect, bật/tắt, Guided Install/Login mở PowerShell với lệnh chính chủ, "Xác minh & Đồng bộ" không cần restart Agent) + quét project hợp nhất 3 CLI 0-subprocess + Loading Spinner/Toast + nâng cấp in-place.
+>   - `crates/setup`: **Native Rust GPUI (`0.3.0`)** UI (`1080×720`, DirectX 11 / DirectWrite, không dùng WebView2) VI/EN 4 trang + thẻ QR v2 thuần GPU (`LAN`/`Tailscale`/`PWA Magic-Link`) + xác nhận SAS 6 ký tự + chọn thư mục gốc & cổng +/- + chuyển dữ liệu Portable 1 chạm + nâng cấp In-Place ZIP.
 > - **Mobile (`mobileSetup/` — Native Kotlin + Jetpack Compose):**
 >   - Ứng dụng `Gravity Remote` (`com.gravity.remote`) song ngữ VI/EN, **Chat Engine AST thế hệ mới** (`org.jetbrains:markdown:0.7.3` + Incremental Cache + Streaming Closure Buffer + `parseSafe()` fallback + 2-pass Table + oversized table guard + Nested Lists + **100% Native Pure-Compose LaTeX & Mermaid** tại `MathMermaidViews.kt` + `<details>`).
 >   - **Đa CLI Sub-Account 2 tầng & Smart Startup (`v2.0.0`):** `AiProvider` (`AGY`/`CLD`/`CDX`) với bảng màu WCAG AA Light/Dark (`Theme.kt`), `CliAccountKey`, bộ chuyển Sub-Account 2 tầng + bộ lọc *"Tất cả CLI"* trong `HistoryDrawer.kt`, Context Ribbon + **Smart Startup Banner** (`SmartStartupResolver.kt`, grace window `1.5s`, Soft Auto-Switch không ghi đè `lastActivePcId`, Anti-Surprise chip khi PC cũ online lại) trong `WorkspaceScreen.kt`, chọn Reasoning Effort + nút **Handoff** sang CLI khác trong `SessionControlSheet.kt`, và Deep-Link đính `EXTRA_PROVIDER_ID` (`ApprovalNotifier.kt`, `MainActivity.kt`).
@@ -16,13 +16,18 @@
 > **Nợ kỹ thuật & khoảng trống kỹ thuật cần giải quyết trong lộ trình sắp tới:**
 > 1. ~~`acp.rs::list_all_acp_conversations` spawn 2 tiến trình `agy acp --stdio`~~ → **ĐÃ XỬ LÝ XONG ở Sprint 13** (chuyển sang đọc trực tiếp SQLite `conversation_summaries.db` in-process `< 3ms`, 0 subprocess; thay `read_process_path_from_registry()` từ PowerShell sang Win32 Registry API).
 > 2. ~~`web_ui/app.js` vẫn dùng `.innerHTML` ở ~15 vị trí (kể cả nội dung Markdown AI)~~ → **ĐÃ XỬ LÝ XONG ở Sprint 16** (chuyển 100% sang DOM-safe `renderMarkdownDom` + `replaceChildren` + Strict CSP; test tự động chặn tái phát `.innerHTML`/`insertAdjacentHTML`).
-> 3. **Harden 3-CLI Drivers & Streaming (phát hiện qua đối chiếu kiến trúc đa-engine):** Hiện `provider_loops.rs` chưa gộp delta (`16ms/50ms`) trước khi đẩy WS, chưa có `CrashLoop` breaker & `Warm Park` giữ Prompt Cache; `claude.rs` chưa gắn boot kill-switches & MCP Readiness Gate; `codex.rs` chưa bật `optOutNotificationMethods` & fallback `thread/archive -> unarchive` khi lệnh con treo trên Windows → **Giải quyết dứt điểm ở Sprint 21**.
+> 3. ~~**Harden 3-CLI Drivers & Streaming (phát hiện qua đối chiếu kiến trúc đa-engine):** Hiện `provider_loops.rs` chưa gộp delta (`16ms/50ms`) trước khi đẩy WS, chưa có `CrashLoop` breaker & `Warm Park` giữ Prompt Cache; `claude.rs` chưa gắn boot kill-switches & MCP Readiness Gate; `codex.rs` chưa bật `optOutNotificationMethods` & fallback `thread/archive -> unarchive` khi lệnh con treo trên Windows~~ → **ĐÃ XỬ LÝ XONG ở Sprint 21**.
+> 4. ~~**Focus Mode kích hoạt nhầm Sleep / Modern Standby S0ix (`win.rs`, `PcFleetScreen.kt`)**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 26** (`PowerCreateRequest` + Black Screen Overlay đa màn hình + Power Telemetry).
+> 5. ~~**Đồng bộ lịch sử PC ↔ Android chưa nhất quán & lỗi nối lại chat cũ**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 27** (`history_index.db` WAL SQLite trên PC, đọc 3-CLI JSONL 0-subprocess, live-tailer `history_sync_delta`, xóa hoàn toàn `ConversationCacheRepository` trên Android).
+> 6. ~~**Phân phối Host PC dạng `.exe` cài vào `%LOCALAPPDATA%` thay vì Portable ZIP tự chứa**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 26** (`GravityRemote-PC-v2.5.0-win64-portable.zip`, `data/host_status.json`, In-Place ZIP Self-Update).
+> 7. ~~**Vẫn tồn tại luồng kết nối nhập tay / PIN 6 số & PC Setup chưa phát QR v2**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 28** (khóa `POST /api/pair` trả `410 Gone`, thuần QR `gravity://pair/v2` + chọn ảnh từ thư viện, Web PWA `#pair=` Magic-Link + SAS 6 ký tự).
+> 8. ~~**Selection Option bị trùng lặp (dup) & lỗi hiển thị + UI Mobile/PC cần tối giản chuẩn thực chiến**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 29** (`InteractiveChoiceCard` + `InlineMarkdownChoiceBar` chống dup, OLED Obsidian UI tối giản, Native GPUI PC App).
 
 ---
 
-## Tổng quan Lộ trình Tiếp theo (5 Giai đoạn · `Sprint 13 → Sprint 25` · `EC-43 → EC-98`)
+## Tổng quan Lộ trình Tiếp theo (6 Giai đoạn · `Sprint 13 → Sprint 29` · `EC-43 → EC-124`)
 
-> **Lưu ý bản quyền tham chiếu:** Các nâng cấp kiến trúc từ `Sprint 16–25` được thiết kế **clean-room bằng Rust + Kotlin** dựa trên giao thức chuẩn mở (ACP, Claude `stream-json`, Codex `app-server`, MCP Streamable HTTP, PowerShell OSC 133, Git plumbing, RFC 8291) và nguyên lý UX thực chiến — không sao chép mã nguồn dự án ngoài.
+> **Lưu ý bản quyền tham chiếu:** Các nâng cấp kiến trúc từ `Sprint 16–29` được thiết kế **clean-room bằng Rust + Kotlin** dựa trên giao thức chuẩn mở (ACP, Claude `stream-json`, Codex `app-server`, MCP Streamable HTTP, PowerShell OSC 133, Win32 Power Requests, GPUI DirectX 11/DirectWrite, Git plumbing, RFC 8291) và nguyên lý UX thực chiến — không sao chép mã nguồn dự án ngoài.
 
 | Phiên bản | Giai đoạn | Sprint | Trọng tâm chính | Phạm vi Edge Cases |
 | :--- | :--- | :---: | :--- | :---: |
@@ -33,6 +38,7 @@
 | **`v2.2.0`** *(Đã xong)* | **Giai đoạn 9 (Mục 3)** | `Sprint 18–20` ✅ | Push Zero-Payload (VAPID RFC 8291 + UnifiedPush/`ntfy` + Streak Dedup + *"Needs You"* Priority + Adaptive 5m Sleep ✅), Full PWA cho iOS/Web qua Tailscale Serve HTTPS ✅, **Git Worktree Isolation Pro** (`.worktreeinclude`, stash `carryChanges` có rollback, ownership handover), Voice Streaming & Local Whisper (`79/79` Rust + `83/83` Android tests). | `EC-76..EC-79` |
 | **`v2.3.0`** *(Đã xong)* | **Giai đoạn 10 (Mục 4)** | `Sprint 21–23` ✅ | **Engine Intelligence & Mobile UX Pro:** 3-CLI Driver Hardening, Warm Pool + `corpse-adopt` + Idle Auto-Compact + `BurnForecast`, Real 3-CLI Quota + Near-Limit Triage + Warm/Cold Cost Insights, **In-App MCP Server (`127.0.0.1:0`: `wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`)**, `StatusMachine` + `PromptMirror`, **Side Chats (Asides `Simple`)**, Steer Float/Queue/Unsend, Sticky Prompt + ActionFolds, Cross-Engine Turn Fork, **Time Machine JSONL Byte-Offset + Two-Tier Rewind (FR-34 Provenance Gate)**, Guided Code Review Walk-Through (`FindingsBar` + `Branch-Safety Guard`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit & Push Diagnosis (`93/93` Rust + `93/93` Android tests across 20 suites). | `EC-80..EC-91` |
 | **`v2.4.0`** *(Đã xong)* | **Giai đoạn 11 (Mục 5)** | `Sprint 24–25` ✅ | **Automation, Smart Terminal & Multi-Session Orchestration:** Smart Run Launcher (Task/Service, URL `localhost:<port>`, `1.2s` Stdin Quick-Reply, AI Failure Diagnosis memoized), **PowerShell OSC 133 Shell Integration** (Windows ConPTY ẩn + `133;A/B/C/D;<exit>;gravity`) + Credit-Based Backpressure (`200KB/20KB`) + `$terminal` chip/MCP (`typing-guard`), **Scheduled Tasks & `/loop`** (Sleep/Wake Catch-up, `EngineHolds`, Unattended 45m Latch, Bypass Safety), Cross-Session Messaging (`#session`), Depth-1 Nested Sessions (`PeerLoopGuard` + `ask-gate`), 3-CLI Anchor-Verified Full-Text Search & Local Loopback Provider Proxy DPAPI (`103/103` Rust + `97/97` Android tests across 22 suites). | `EC-92..EC-98` |
+| **`v2.5.0`** *(Đã xong)* | **Giai đoạn 12 (Mục 6)** | `Sprint 26–29` ✅ | **Ổn định Thực chiến, Chuẩn hóa Vận hành & Tái thiết kế UI/UX Đỉnh cao:** Focus Mode chống Sleep/Modern Standby S0ix (`PowerCreateRequest` + `Black Screen Overlay` tùy chọn, bỏ `SC_MONITORPOWER`), Host PC **100% Portable ZIP** trên GitHub Releases (`GravityRemote.exe` + `data/host_status.json` + In-Place ZIP Self-Update), **PC-Authoritative Canonical History & 2-Way Sync** (xóa cache đĩa Android, đọc đủ 3 CLI + phân trang cursor + nối chat cũ & live-tail `< 1s`), **Thuần QR v2 + PWA Magic-Link**, kèm **Sprint 29**: Vá Selection Options dup + Tối giản Mobile UI (Gemini · ChatGPT · Claude Mobile) & nâng cấp PC Setup lên **Native Rust GPUI**. | `EC-99..EC-124` |
 
 ---
 
@@ -164,6 +170,7 @@ flowchart LR
        CheckOther -- "CÓ" --> PickBest["Chọn PC ONLINE có lastActivityAt gần nhất<br/>(ưu tiên phiên running/approval) -> Mở thẳng Sub-Account gần nhất<br/>+ Banner 5s [Quay lại / Đánh thức PC cũ (WoL)]<br/>KHÔNG ghi đè preferredLastPcId trước khi user thao tác"]
        CheckOther -- "KHÔNG" --> StayOffline["Giữ nguyên (lastPc, lastConv) chế độ Cache Offline + WoL"]
    ```
+   > *(Cập nhật từ `v2.5.0` / Giai đoạn 12: xóa bỏ hoàn toàn lưu trữ lịch sử chat cục bộ `ConversationCacheRepository` trên Android; Bước 1 chỉ nạp profile PC đã pair + con trỏ ID phiên gần nhất, khi tất cả PC đều tắt hiển thị màn hình Offline + nút Thử lại & WoL thay cho Cache Offline.)*
    - Mở rộng `WorkspaceSessionState`: `lastActiveProviderId`, `lastProjectBySubAccount`, `lastConversationByScope` (`pcId:providerId:projectId`), `lastEffortByScope`, `lastInteractionAtByPc`, `lastInteractionAtBySubAccount`, `drawerScopeAllProviders`, `autoSwitchToOnlinePcOnStart = true`.
    - **Anti-Surprise Rule:** Khi đã auto-switch sang `PC-Home`, nếu 30 giây sau `PC-Work` bật lại -> **không** giật màn hình ngược về `PC-Work`, chỉ hiện chip gợi ý *"PC-Work vừa trực tuyến · Quay lại"*.
 
@@ -190,7 +197,7 @@ flowchart LR
 | **EC-57** | Handoff | Bấm Handoff từ Antigravity sang Claude Code / Codex trên cùng Project | Tạo phiên mới kèm tóm tắt ngữ cảnh cắt ngưỡng an toàn + `git status`, giữ nguyên phiên gốc. |
 | **EC-58** | Smart Startup | `PC-Work` (PC cuối) tắt nguồn; `PC-Home` (lịch sử 10 phút trước) & `PC-Lab` (2 ngày trước) đang bật -> mở app | Đợi grace `1.5s` xác nhận `PC-Work` tắt -> nhảy sang `PC-Home`, hiện Banner 5s [Quay lại / WoL], không ghi đè sớm `preferredLastPcId`. |
 | **EC-59** | Slow Wi-Fi | `PC-Work` (PC cuối) phản hồi `700ms` qua Tailscale, `PC-Home` phản hồi `10ms` qua LAN | Grace window `1.5s` giữ chờ -> vào đúng `PC-Work`, không nhảy nhầm `PC-Home`. |
-| **EC-60** | All Offline | Tất cả PC đều tắt / chế độ máy bay -> mở app | Giữ nguyên `(lastPc, lastProvider, lastProject, lastConv)` chế độ cache offline + nút Thử lại & WoL. |
+| **EC-60** | All Offline | Tất cả PC đều tắt / chế độ máy bay -> mở app | Giữ nguyên `(lastPc, lastProvider, lastProject, lastConv)` chế độ cache offline + nút Thử lại & WoL. *(Cập nhật từ `v2.5.0` / Giai đoạn 12: bỏ Cache Offline lịch sử tin nhắn trên đĩa Android, chỉ giữ con trỏ ID phiên + màn hình Offline + Thử lại & WoL.)* |
 | **EC-61** | Late Online | Đã auto-switch sang `PC-Home`; 30s sau `PC-Work` online trở lại | Không tự giật màn hình về `PC-Work`, chỉ hiện chip gợi ý nhẹ *"PC-Work vừa trực tuyến · Quay lại"*. |
 | **EC-62** | Guided Setup | Bấm Guided Install / Login cho Claude hoặc Codex trên Windows sạch -> bấm *Xác minh & Đồng bộ* | Mở terminal lệnh chính chủ, kiểm tra Git/Node, đọc Registry PATH mới không cần restart PC, tự bật Sub-Account & đẩy `providers_updated`. |
 | **EC-63** | Hot-Plug | Người dùng tự cài thêm `claude`/`codex` bằng tay khi Agent đang chạy -> bấm *Kiểm tra lại* | `ProviderRegistry` quét Registry PATH mới nhất không cần khởi động lại Agent, đẩy realtime lên Mobile. |
@@ -221,7 +228,7 @@ Vì PC Agent điều khiển trực tiếp AI CLI, chạy terminal task và thao
 2. **Don't Roll Your Own Crypto:** Toàn bộ mã hóa đường truyền dùng chuẩn **TLS 1.3 Mutual Authentication trên QUIC** của crate `iroh` (`quinn` + `rustls`), định danh thiết bị bằng **Ed25519**.
 3. **Zero-Knowledge (Blind) Relay:** Iroh Relay chỉ hỗ trợ bắt tay NAT hole-punching và chuyển tiếp QUIC/TLS 1.3 ciphertext. Ngay cả khi Relay bị xâm nhập hoàn toàn, kẻ tấn công không thể giải mã prompt/code/token và không thể giả mạo thiết bị.
 4. **Default-Deny Handshake:** PC duy trì `allowlist` gồm các `mobile_node_id` (Ed25519 Public Key) đã duyệt. Kết nối từ Public Key lạ bị ngắt ngay tại tầng QUIC handshake (`403`), không bao giờ chạm tới Axum HTTP router.
-5. **Ephemeral Out-of-Band Pairing + Hardening:** Bỏ phụ thuộc PIN 6 số tĩnh cho remote (`config.rs` giữ PIN chỉ như tùy chọn legacy trên LAN nội bộ). Cổng ghép đôi mặc định **ĐÓNG**, chỉ mở **120 giây** khi bấm nút trên PC, yêu cầu QR chứa **OTPT 256-bit** (`OsRng`) + so sánh **constant-time (`subtle`)** + đối chiếu mã **SAS 6 ký tự** + bấm **Chấp nhận** vật lý trên PC.
+5. **Ephemeral Out-of-Band Pairing + Hardening:** Bỏ phụ thuộc PIN 6 số tĩnh cho remote (`config.rs` giữ PIN chỉ như tùy chọn legacy trên LAN nội bộ). Cổng ghép đôi mặc định **ĐÓNG**, chỉ mở **120 giây** khi bấm nút trên PC, yêu cầu QR chứa **OTPT 256-bit** (`OsRng`) + so sánh **constant-time (`subtle`)** + đối chiếu mã **SAS 6 ký tự** + bấm **Chấp nhận** vật lý trên PC. *(Cập nhật từ `v2.5.0` / Giai đoạn 12: xóa bỏ hoàn toàn cả PIN 6 số legacy trên LAN và `POST /api/pair`; 100% Android dùng QR `gravity://pair/v2` và Web PWA dùng 1-time QR Magic-Link `#pair=`.)*
 6. **Fail-Closed Secret Storage:** Khóa riêng PC + allowlist bọc bằng **Windows DPAPI** (`CryptProtectData`, `CurrentUser`); Android dùng **Android Keystore (StrongBox / AES-256-GCM)** đã vá fail-closed từ `v1.5.0` + `allowBackup="false"` kèm `dataExtractionRules`.
 7. **Defense-in-Depth ở Tầng Ứng dụng:** Cấm `?token=` dài hạn qua remote (thay bằng `POST /api/auth/ws-ticket` 30s 1-use & First-Frame Auth), Dual Rate Limit + Global Circuit Breaker, redacted `/api/health` khi chưa xác thực trên remote, Scoped Tokens + Refresh Rotation, **Step-Up Biometric Auth + Server-Side Danger Clamp** (phân loại **14 nhóm rủi ro `DangerKind`**: `deletes-files`, `rewrites-history`, `runs-as-root`, `egress`, `writes-outside-project`, ...; PC Agent **tự ép về `allow-once`** bất kể client gửi `allow-always`, hạ grant `Edit`/`Write` từ session xuống turn, khóa Bash grant theo `commandPrefix`, và chặn fail-closed mọi `.mcp.json` project server chưa được user phê duyệt), **loại bỏ toàn bộ `.innerHTML` trong `web_ui/app.js` + Strict CSP**, HTTP Security Headers / Host+Origin check, **Privacy-Safe Error Scrubber (`error_scrub.rs`)** lọc sạch đường dẫn/username/token (`sk-`, `gh*_`, `AKIA*`, JWT `eyJ...`, `Bearer`) khỏi mọi gói log chẩn đoán, **Ed25519 Signature Verification** cho Host Self-Update kèm **`renameRetrying` (5×200ms chống Windows Defender lock)**, Kill-Switch (`Pause Remote` / `Revoke All`), và nhật ký kiểm toán append-only `audit.jsonl` (tự xoay vòng 10 MB).
 
@@ -320,7 +327,7 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 | **EC-66** | Local Proxy | Chạy `adb shell curl http://127.0.0.1:<proxy_port>/api/health` từ ngoài app (thiếu `X-Gravity-Local-Secret`) | `mobile-bridge` đóng TCP tức thì (`RST`), 0 byte forward sang PC; ảnh tải qua Coil 3 `GravityMediaLoader` trong app vẫn hiển thị bình thường. |
 | **EC-67** | E2EE Integrity | Bắt gói tin (Wireshark/tcpdump) giữa Android 4G/5G và Iroh Relay | 100% QUIC/TLS 1.3 ciphertext; không lộ HTTP header, token, tên file hay prompt. |
 | **EC-68** | Instant Revoke | Đang stream chat 4G -> bấm **Revoke** hoặc **Pause Remote** trên PC Tray | QUIC & WebSocket cắt trong `< 1s`; mọi reconnect đều bị từ chối. |
-| **EC-69** | DPAPI Storage | Đọc `%LOCALAPPDATA%\GravityRemote\pc_identity.dpapi` từ tài khoản khác / text editor | Không đọc được khóa riêng dạng rõ; chỉ giải mã trong đúng phiên Windows User tạo ra. |
+| **EC-69** | DPAPI Storage | Đọc `%LOCALAPPDATA%\GravityRemote\pc_identity.dpapi` *(từ `v2.5.0` Portable chuyển sang `<portable_dir>\data\pc_identity.dpapi`)* từ tài khoản khác / text editor | Không đọc được khóa riêng dạng rõ; chỉ giải mã trong đúng phiên Windows User tạo ra. |
 | **EC-70** | Seamless Roaming | Đang stream AI trên Wi-Fi (LAN) -> tắt Wi-Fi sang 4G/5G -> bật lại Wi-Fi | Chuyển mạch `LAN -> Iroh (Relay/P2P) -> LAN` mượt, `sync_hello` + `last_event_id` không mất/lặp tin, không flapping nhờ hysteresis 10s. |
 | **EC-71** | Strict LAN-Off | Bật `allow_lan = false` trong PC Settings | PC không mở cổng `:8765` trên card mạng LAN; chỉ hoạt động qua Iroh E2EE mTLS. |
 | **EC-72** | Zero Info Leak | Request từ remote chưa xác thực gọi `GET /api/health` hoặc truyền `?token=...` trên URL WS | `/api/health` chỉ trả `{"status":"ok"}` (0 lộ hostname/MAC/providers); WS từ chối `?token=` dài hạn, yêu cầu `ws-ticket` / First-Frame Auth. |
@@ -350,7 +357,7 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 - **Failure-Streak Dedup & *"Needs You"* Priority Sorting:** Giảm ồn thông báo bằng cách chỉ đẩy 1 lần cho mỗi chuỗi lỗi liên tiếp cùng nguyên nhân (tự reset khi chạy thành công) và chặn push trùng chu kỳ quota (`resetsAt` ±10p). Trên Android Drawer/Quick Switcher/Notification, luôn đưa các phiên `awaiting_permission` / `awaiting_input` lên đầu danh sách kèm nhãn thời gian chờ (*"Cần bạn duyệt · 2p"*).
 - Khi nhận Push (kể cả lúc Android Doze / MIUI ngủ sâu hoặc iPhone khóa màn hình), thiết bị thức dậy `< 1s`, gọi thẳng về PC qua kênh mã hóa (Iroh / LAN / Tailscale) để kéo chi tiết thật và hiển thị thông báo kèm nút duyệt nhanh.
 - **2 Kênh Push ưu tiên (0 server phải tự vận hành):**
-  1. **Web Push API chuẩn RFC 8291 (VAPID + E2EE P-256 tích hợp sẵn trên PC):** Tự sinh khóa VAPID tại `%LOCALAPPDATA%\GravityRemote\vapid.json`; gắn `PushSubscription` theo `token_id` (thu hồi thiết bị = xóa subscription); hoạt động native trên iOS 16.4+ Safari PWA & Chrome.
+  1. **Web Push API chuẩn RFC 8291 (VAPID + E2EE P-256 tích hợp sẵn trên PC):** Tự sinh khóa VAPID tại `%LOCALAPPDATA%\GravityRemote\vapid.json` *(từ `v2.5.0` Portable chuyển sang `<portable_dir>\data\vapid.json`)*; gắn `PushSubscription` theo `token_id` (thu hồi thiết bị = xóa subscription); hoạt động native trên iOS 16.4+ Safari PWA & Chrome.
   2. **UnifiedPush / `ntfy` (Privacy-First cho Android):** Hỗ trợ distributor UnifiedPush hoặc topic ngẫu nhiên 256-bit có auth token cho máy MIUI/HyperOS hoặc không có Google Play Services *(cung cấp màn hình hướng dẫn cài `ntfy` 1 bước; nếu người dùng không cài distributor, ứng dụng giữ nguyên chế độ WS nền `AgentMonitorService` hiện tại mà không giảm trải nghiệm)*.
 - **Adaptive Power Mode (`AgentMonitorService.kt`):** Khi đã bật Push Channel và không có phiên nào đang `running`, sau 5 phút tắt màn hình tự đóng WS nền (tiêu thụ pin nền ~0%).
 
@@ -362,7 +369,7 @@ gravity://pair/v2?nid=<pc_node_id_base32>&sec=<32byte_base64url>&exp=<unix_ts>&l
 
 ### 3.3. Trụ cột C — Git Worktree Isolation & Nâng cấp Voice-to-Prompt
 1. **Git Worktree Isolation Pro (`git_service.rs`, `session_manager/`, `server/`):**
-   - `POST /api/sessions` hỗ trợ `use_worktree: true` -> tạo thư mục cô lập tại `%LOCALAPPDATA%\GravityRemote\worktrees\<project_id>\<session_id>` (kiểm tra dung lượng trống >= 500 MB) với nhánh `gr/<provider>/<short_id>` (`git worktree add`, chạy ẩn `HIDDEN_BG_CREATION_FLAGS`).
+   - `POST /api/sessions` hỗ trợ `use_worktree: true` -> tạo thư mục cô lập tại `%LOCALAPPDATA%\GravityRemote\worktrees\<project_id>\<session_id>` *(từ `v2.5.0` Portable chuyển sang `<portable_dir>\data\worktrees\<project_id>\<session_id>`)* (kiểm tra dung lượng trống >= 500 MB) với nhánh `gr/<provider>/<short_id>` (`git worktree add`, chạy ẩn `HIDDEN_BG_CREATION_FLAGS`).
    - **`.worktreeinclude` Seeding:** Tự đọc tệp `.worktreeinclude` (hỗ trợ đầy đủ cú pháp `.gitignore`, `!` negation, `**`) đối chiếu `git ls-files --others --ignored --exclude-standard` để tự động sao chép các tệp cấu hình cục bộ bị ignore (như `.env.local`, chứng chỉ dev) vào worktree mới tạo.
    - **1-Tap *"Chuyển sang Worktree mới"* (`carryChanges`):** Nếu người dùng đã có tệp sửa dở / untracked trên nhánh chính, đóng gói tạm bằng stash gắn UUID (`git stash push --include-untracked -m gravity-move-<uuid>`), `apply --index` sang worktree mới, **tự rollback (`giveBack`)** nếu apply lỗi, chỉ drop stash khi thành công 100%.
    - **An toàn Vòng đời & Ownership Handover:** `GET /api/sessions/{id}/worktree/facts` trả chính xác `uncommittedFiles`, `untrackedFiles`, `branchOnlyCommits` và số phiên đang sống trước khi xóa; nếu xóa phiên cha đang giữ worktree được phiên con mượn -> tự động bàn giao quyền sở hữu sang phiên con cũ nhất thay vì xóa mất code.
@@ -493,7 +500,7 @@ flowchart LR
 ### 4.3. Trụ cột C — Time Machine, Two-Tier Rewind, Guided Code Review & Pro Git (`Sprint 23`)
 
 1. **Time Machine — Append-Only JSONL Byte-Offset Index (`crates/agent/src/timeline.rs`):**
-   - Lưu lịch sử diff theo từng turn vào `%LOCALAPPDATA%\GravityRemote\timelines\<project_id>.jsonl` cho **cả 3 CLI** (bắt cặp `Edit`/`Write` trên Claude, `fileChange` trên Codex, `tool_call` diff trên Antigravity).
+   - Lưu lịch sử diff theo từng turn vào `%LOCALAPPDATA%\GravityRemote\timelines\<project_id>.jsonl` *(từ `v2.5.0` Portable chuyển sang `<portable_dir>\data\timelines\<project_id>.jsonl`)* cho **cả 3 CLI** (bắt cặp `Edit`/`Write` trên Claude, `fileChange` trên Codex, `tool_call` diff trên Antigravity).
    - **Tối ưu RAM tuyệt đối:** Khi nạp chỉ giữ trong RAM bảng tóm tắt không chứa hunk + `{ byte_offset, byte_len }`; chỉ khi Mobile chạm vào 1 mốc thời gian mới `seek + read_exact` đúng 1 dòng để trả diff. Tự động tỉa dữ liệu quá `30 ngày` bằng atomic tail-rewrite.
    - Trên mỗi turn có sửa code hiện chip **`TurnGloss` (`3 tệp +42 −8`)** -> chạm nhảy thẳng vào đúng mốc Time Machine; hỗ trợ thanh tua **`← / → / Go live`** và tùy chọn AI tạo **Gloss** (tóm tắt 1 câu về thay đổi của turn đó, cache sidecar).
 
@@ -600,9 +607,260 @@ flowchart LR
 
 ---
 
-## 6. Nguyên tắc Kiến trúc Loại trừ Có Chủ đích (Out-of-Scope Guardrails)
+## 6. Giai đoạn 12 — Ổn định Thực chiến: Focus Mode Chống Sleep, Host PC Portable ZIP, PC-Authoritative Sync & Thuần QR v2 (`v2.5.0` · Sprint 26–28)
+
+> **Mục tiêu:** Giải quyết triệt để 4 nút thắt thực chiến sau `v2.4.0`: (1) sửa dứt điểm lỗi Focus Mode kích hoạt Modern Standby S0ix Sleep làm rớt kết nối, (2) đóng gói Host PC thành **100% Portable ZIP** tự chứa toàn bộ file trạng thái tại `data/` và tự cập nhật in-place an toàn, (3) đưa toàn bộ lịch sử trò chuyện về **PC làm nguồn chân lý duy nhất** kèm đồng bộ hai chiều thời gian thực và nối lại chat cũ cho cả 3 CLI, và (4) loại bỏ hoàn toàn kết nối nhập tay / PIN tĩnh, chuẩn hóa 100% **QR `gravity://pair/v2` + QR Magic-Link PWA**.
+
+```mermaid
+flowchart LR
+    subgraph PortablePC["PC Host Portable (GravityRemote.exe + data/)"]
+        DataDir["data/ (host_status.json, config.json, dpapi, webview2/, sessions/)"]
+        Power["FocusPowerGuard v2 (PowerCreateRequest + Black Overlay tuy chon)"]
+        Hist["Canonical HistoryStore (history_index.db + 3 CLI Readers + Live Tailer)"]
+        PairV2["QR v2 Pair Gate (120s OTPT + SAS) + PWA Magic-Link (#pair=)"]
+        Upd["In-Place ZIP Updater (SHA-256 + Ed25519 + Zip-Slip Guard)"]
+    end
+
+    subgraph Clients["Clients (Zero Local Chat DB & Zero Manual Entry)"]
+        Android["Android App (RAM-Only Messages + QrScannerSheet + PickVisualMedia)"]
+        PWA["iOS / Web PWA (1-Time #pair= Hash + DOM-Safe Sync)"]
+    end
+
+    Power -->|"Giu thuc S0ix/S3 + 0 Sleep"| DataDir
+    Hist <-->|"Pre-Hydrated Open + Cursor + event_seq <1s"| Android
+    Hist <-->|"Pre-Hydrated Open + Cursor + event_seq <1s"| PWA
+    PairV2 -->|"LAN IP auto-refresh + Iroh mTLS"| Android
+    PairV2 -->|"Tailscale HTTPS + Scoped Token"| PWA
+    Upd -->|"Giu nguyen 100% data/"| DataDir
+```
+
+---
+
+### 6.1. Trụ cột A — Vá triệt để Focus Mode: Chống Sleep / Modern Standby (S0ix) & Black Screen Overlay tùy chọn (`Sprint 26`)
+
+**Phân tích nguyên nhân gốc rễ hiện tại:**
+- Tại `pcSetup/crates/core/src/win.rs` (`FocusPowerGuard::Enable`) và `mobileSetup/.../PcFleetScreen.kt` (`onToggleFocus`), mặc định bật Focus Mode gửi `turn_off_display = true`, gọi `SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)` trong khi chỉ giữ `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`.
+- Trên Windows 10/11 dùng **Modern Standby (`S0 Low Power Idle` / `AoAc`)**, hành vi tắt màn hình phần cứng (`SC_MONITORPOWER = 2`) kích hoạt chuyển pha màn hình tắt sang S0ix và Desktop Activity Moderator (DAM) -> Windows bỏ qua cờ `ES_SYSTEM_REQUIRED` thông thường, đóng băng tiến trình `GravityRemoteAgent.exe` và ngắt Wi-Fi/LAN/Iroh ngay lập tức.
+
+**Giải pháp kiến trúc bắt buộc:**
+1. **Loại bỏ hoàn toàn `SC_MONITORPOWER = 2`:** Xóa bỏ lệnh tắt nguồn màn hình phần cứng khỏi `FocusPowerGuard` và đường dẫn API bình thường (`turn_off_monitor_now()` không còn được gọi bởi Focus Mode).
+2. **`FocusPowerGuard` v2 dùng Win32 Power Availability Requests (`crates/core/src/win.rs`):**
+   - Trên OS thread chuyên biệt `gravity-focus-power`, gọi `PowerCreateRequest` (`REASON_CONTEXT` với chuỗi mô tả `"Gravity Remote Focus Mode active session"`) kết hợp `PowerSetRequest` cho **3 cờ**: `PowerRequestSystemRequired`, `PowerRequestExecutionRequired` (bắt buộc để ngăn DAM đóng băng tiến trình nền trên Modern Standby S0ix), và `PowerRequestDisplayRequired` (ngăn Windows tự tắt màn hình theo idle timeout gây S0ix).
+   - Giữ song song `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` và vòng lặp heartbeat làm mới mỗi `45s` để chống rớt trạng thái sau khóa màn hình hoặc thay đổi power scheme; tự `PowerClearRequest` + `CloseHandle` sạch khi tắt Focus Mode hoặc thoát tiến trình.
+3. **Hành vi mặc định an toàn & tùy chọn riêng Black Screen Overlay:**
+   - Khi bật **Focus Mode** (từ Android hoặc PC Tray): mặc định **CHỈ giữ máy thức** + nâng ưu tiên tiến trình `ProcessPriorityMode::Normal` + tạm dừng quét nền không cần thiết (màn hình PC vẫn hoạt động bình thường, không làm tối hoặc tắt màn hình).
+   - Bổ sung tùy chọn độc lập **Màn hình đen (`Black Screen Overlay`)**: mở cửa sổ Win32 thuần đen `#000000` phủ toàn bộ các màn hình (`EnumDisplayMonitors`, `WS_POPUP | WS_VISIBLE`, `WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, ẩn con trỏ chuột) để chống chói ban đêm mà **tuyệt đối không đưa Windows/GPU vào trạng thái tắt màn hình hay S0ix**. Sau `500ms` grace, bất kỳ thao tác nhấn phím, click hoặc di chuột vật lý vượt ngưỡng `12px` lập tức đóng overlay và phát sự kiện WebSocket cập nhật trạng thái về Mobile.
+4. **Power Telemetry & Cảnh báo an toàn Pin / Wi-Fi (`diagnostics.rs`, `host_control.rs`):**
+   - Đọc `GetSystemPowerStatus` (pin `%`, cắm sạc AC hay dùng pin) và `CallNtPowerInformation(SystemPowerCapabilities)` (phát hiện máy hỗ trợ `AoAc` / Modern Standby).
+   - Nếu laptop đang dùng pin `< 20%` hoặc bật cấu hình tiết kiệm pin làm ngắt Wi-Fi lúc nghỉ -> trả cờ cảnh báo `power_warnings` về Android/Setup UI để hiện banner nhắc nhẹ (không tự tắt kết nối bất ngờ).
+5. **Contract API / WebSocket (`server/host_control.rs`):**
+   - `POST /api/focus-mode`: nhận `{ "enabled": bool, "black_overlay": bool }` (mặc định `black_overlay = false`).
+   - `POST /api/focus-mode/overlay`: nhận `{ "enabled": bool }` để bật/tắt riêng Black Screen Overlay trong lúc Focus Mode đang hoạt động.
+   - **Tương thích ngược an toàn:** Nếu client cũ vẫn gửi `turn_off_display: true` hoặc gọi `POST /api/focus-mode/display-off`, server tuyệt đối **không** gọi `SC_MONITORPOWER`; tùy cấu hình tương thích chỉ bật `black_overlay` hoặc trả trạng thái thành công mà vẫn giữ máy thức 100%.
+
+---
+
+### 6.2. Trụ cột B — Phân phối Host PC 100% Portable ZIP, Tự chứa Status & In-Place Self-Update (`Sprint 26`)
+
+**Cấu trúc gói tải GitHub Releases (`.github/workflows/release.yml`, `pcSetup/build_release.ps1`):**
+- GitHub Releases **CHỈ phát hành gói Portable ZIP** cho Windows (`GravityRemote-PC-vX.Y.Z-win64-portable.zip`), kèm chữ ký Ed25519 (`GravityRemote-PC-vX.Y.Z-win64-portable.zip.sig`), `SHA256SUMS.txt` và `GravityRemote.apk` — loại bỏ hoàn toàn bản cài đặt `Gravity-Remote-Setup.exe` ghi vào `%LOCALAPPDATA%` và Registry Uninstall.
+- **Một file thực thi duy nhất `GravityRemote.exe`:** Gom cả giao diện Dashboard WebView2, tiến trình nền `--agent --tray`, CLI quản trị và bộ tự cập nhật `--apply-portable-update` vào đúng 1 binary `GravityRemote.exe` cạnh thư mục `data/`.
+
+```text
+GravityRemote-PC-vX.Y.Z-win64-portable/
+├── GravityRemote.exe          # Binary duy nhất (Dashboard GUI + --agent --tray + --apply-portable-update)
+├── README-PORTABLE.txt        # Hướng dẫn nhanh giải nén, chạy & sao lưu thư mục data/
+└── data/                      # Tự tạo ngay cạnh .exe — chứa 100% trạng thái & dữ liệu Host PC
+    ├── host_status.json       # Trạng thái sống Host PC (version, pid, exe_dir, bind_port, Iroh node_id, focus_mode, running_sessions, last_error, updated_at)
+    ├── config.json            # Cấu hình cầu nối, danh sách project, cấu hình 3 CLI, remote relay
+    ├── pc_identity.dpapi      # Khóa Ed25519 NodeId của PC (bọc DPAPI CurrentUser)
+    ├── tokens.dpapi           # Danh sách thiết bị Android/PWA đã cấp quyền (bọc DPAPI CurrentUser)
+    ├── push_subscriptions.dpapi
+    ├── vapid.json             # Cặp khóa Web Push VAPID
+    ├── history_index.db       # Chỉ mục SQLite (WAL) chuẩn hóa hội thoại 3 CLI (Mục 6.3)
+    ├── sessions/              # Metadata & JSONL các phiên Gravity Remote
+    ├── timelines/             # JSONL byte-offset Time Machine
+    ├── worktrees/             # Git worktrees cô lập (có cơ chế fallback ngắn nếu path dài)
+    ├── attachments/           # Ảnh/tệp đính kèm theo phiên
+    ├── logs/                  # audit.jsonl + nhật ký chẩn đoán + bản lưu DPAPI cũ khi chuyển máy
+    ├── webview2/              # Hồ sơ WebView2 UserDataFolder (chấm dứt đẻ *.WebView2 bừa bãi cạnh .exe)
+    └── updates/               # Gói .zip tải về & thư mục staging tạm khi self-update
+```
+
+**Bất biến vận hành Portable bắt buộc:**
+1. **Tự định vị đường dẫn gốc Portable (`crates/core/src/config.rs`):**
+   - `portable_root_dir()` lấy thư mục cha của `std::env::current_exe()` (chuẩn hóa bỏ `\\?\`). Toàn bộ `app_data_dir()`, `sessions_dir()`, `timelines_dir()`, `worktrees_dir()`, `audit_log_file_path()`, `config_file_path()`, `host_status_file_path()` trỏ thẳng về `<portable_root_dir>\data\...` (riêng unit test dùng override cô lập `GRAVITY_REMOTE_DATA_DIR` / tempdir để không đụng thư mục làm việc).
+   - **WebView2 Isolation (`crates/setup/src/gui.rs`):** Truyền `WebContext::new(Some(webview2_data_dir()))` trỏ vào `data/webview2/` để WebView2 tuyệt đối không tạo thư mục `GravityRemote.exe.WebView2` lộn xộn cạnh file chạy.
+   - **Cấm ghi ngoài thư mục Portable:** Không tạo entry `Add/Remove Programs` (`HKCU\...\Uninstall`), không tạo shortcut Start Menu tự động, không sao chép binary vào `%LOCALAPPDATA%\Programs\GravityRemote`. Khi bật tùy chọn *"Khởi động cùng Windows"*, Scheduled Task `GravityRemoteAgent` trỏ trực tiếp tới `<portable_root_dir>\GravityRemote.exe --agent --tray` với `WorkingDirectory = <portable_root_dir>` và **tự cập nhật lại đường dẫn Task** nếu phát hiện người dùng đã dời thư mục portable sang ổ/thư mục khác.
+2. **File trạng thái trung tâm `data/host_status.json`:**
+   - Ghi atomic (`atomic_write_bytes` + `rename_retrying`) mỗi khi Agent khởi chạy, đổi cổng, thay đổi trạng thái Focus/Gaming, thay đổi số phiên đang chạy, sau self-update hoặc dừng sạch (`stopped_cleanly: true`).
+   - Chứa đầy đủ các trường chuẩn: `schema_version`, `app_version`, `pid`, `portable_dir`, `lan_port`, `lan_ips`, `pc_node_id`, `focus_mode`, `black_overlay_active`, `running_sessions_count`, `providers_summary`, `last_update_status`, `started_at`, `updated_at`, `stopped_cleanly`.
+3. **Kiểm tra quyền ghi, xử lý DPAPI khi chuyển máy & nhập dữ liệu cũ:**
+   - **Write-Permission Preflight:** Ngay khi mở app, thử tạo/ghi tệp probe vào `<portable_root_dir>\data\`; nếu bị từ chối quyền (ví dụ người dùng giải nén nhầm vào `C:\Program Files\` hoặc chạy thẳng bên trong trình xem ZIP tạm `Temp\Rar$...`), hiển thị thông báo tiếng Việt/Anh rõ ràng hướng dẫn giải nén sang thư mục có quyền ghi (như `D:\GravityRemote` hoặc Desktop).
+   - **Di chuyển dữ liệu cũ 1 chạm (Legacy Migration):** Nếu `data/config.json` chưa tồn tại nhưng phát hiện `%LOCALAPPDATA%\GravityRemote\config.json`, Setup Dashboard hiện hộp thoại 1 chạm *"Phát hiện dữ liệu Gravity Remote cũ ở LocalAppData — Sao chép sang thư mục Portable `data/`?"* (chỉ copy khi user xác nhận, không sửa hoặc xóa thư mục cũ âm thầm).
+   - **DPAPI Cross-Machine / Cross-User Guard:** Khi giải nén hoặc copy toàn bộ thư mục portable sang máy Windows mới / tài khoản Windows khác, `CryptUnprotectData` trên `pc_identity.dpapi` / `tokens.dpapi` / `push_subscriptions.dpapi` sẽ trả lỗi không giải mã được -> PC tự di chuyển file `.dpapi` không đọc được sang `data/logs/dpapi_migrated_<ts>/`, tạo `pc_identity.dpapi` mới sạch sẽ, giữ nguyên `config.json` + `sessions/` + `history_index.db`, và thông báo rõ trên Dashboard cần quét lại QR để ghép đôi thiết bị.
+4. **In-Place Self-Update từ Portable ZIP (`updater.rs`, `server/host_control.rs`, `setup/src/cli.rs`):**
+   - `select_pc_setup_asset` ưu tiên tệp `GravityRemote-PC-*-win64-portable.zip` (`.zip`).
+   - Tải về `data/updates/GravityRemote-PC-<ver>.zip.part`, kiểm tra kích thước tối thiểu, magic bytes **`PK\x03\x04`**, **SHA-256 constant-time**, và chữ ký **Ed25519** (`.sig`).
+   - Giải nén an toàn vào `data/updates/stage-<ver>/` với **Zip-Slip & Symlink Guard** (từ chối mọi entry chứa `..`, đường dẫn tuyệt đối, drive prefix, ký tự NULL hoặc symlink); xác minh tệp `GravityRemote.exe` tồn tại và hợp lệ (`MZ` PE header).
+   - Gọi `stage-<ver>\GravityRemote.exe --apply-portable-update --target-dir <portable_dir> --wait-pid <pid>`: chờ PID cũ thoát hẳn (và dừng Task đang chạy nếu cần) -> sao lưu `GravityRemote.exe` thành `GravityRemote.exe.bak` -> chép đè binary mới bằng `rename_retrying` (tuyệt đối **không chạm hay ghi đè thư mục `data/`**) -> nếu lỗi khôi phục `.bak` -> cập nhật `host_status.json` -> khởi chạy lại `GravityRemote.exe --agent --tray` tại `<portable_dir>` và dọn thư mục staging.
+
+---
+
+### 6.3. Trụ cột C — Đại tu Sync PC ↔ Android: PC-Authoritative Canonical History & Nối lại Chat cũ (`Sprint 27`)
+
+**5 Nguyên nhân gốc rễ gây lỗi Sync & không mở được chat cũ trong code hiện tại:**
+1. **Split-Brain Cache trên Android:** `ConversationCacheRepository.kt` (`filesDir/gravity_conversations/`) lưu riêng bản sao danh sách và nội dung chat trên điện thoại -> lệch dữ liệu khi chat đổi hoặc tiếp diễn trên PC.
+2. **Chặn nhầm chat cũ ngoài `allowed_roots`:** `session_manager/mod.rs::open_conversation()` trả lỗi từ chối mọi cuộc trò chuyện cũ nếu thư mục chưa nằm trong `allowed_roots` (hoặc `cwd` rỗng).
+3. **Mở chat cũ Claude Code & Codex trả màn hình rỗng:** `provider_loops.rs` tạo `SessionInner` với `replay_buffer` rỗng (Codex còn ép `excludeTurns: true`), hoàn toàn không đọc nội dung hội thoại gốc từ `~/.claude/projects/*.jsonl` và `~/.codex/sessions/*.jsonl`.
+4. **Race Condition với Antigravity & mất đầu chat dài:** `POST /api/conversations/{id}/open` trả về trước khi `agy session/load` phát `history_replace`, khiến Mobile mở WebSocket trễ dễ bị thiếu khung; đồng thời `replay_buffer` bị cắt ở ~200 events và không đọc lại lịch sử từ `data/sessions/<id>.jsonl`.
+5. **Thiếu đồng bộ 2 chiều vào luồng chat đang mở:** `watcher.rs` chỉ phát `conversations_updated` làm mới tiêu đề Drawer chứ không live-tail các tin nhắn mới khi người dùng gõ tiếp trên PC Desktop hoặc Terminal CLI.
+
+```mermaid
+sequenceDiagram
+    participant M as Android / PWA (RAM-Only)
+    participant A as PC Axum + SessionManager
+    participant H as HistoryStore (SQLite + 3 CLI Readers)
+    participant W as Watcher Live Tailer
+
+    M->>A: POST /api/conversations/{canonical_id}/open
+    A->>H: Resolve ID + Load full canonical messages (0 subprocess)
+    H-->>A: Events + event_seq + sync_revision + access_mode + next_cursor
+    A-->>M: 200 OK (session_id, canonical_id, access_mode, sync_revision)
+    M->>A: GET /api/conversations/{id}/messages?limit=80 (hoac before_seq)
+    A-->>M: 80 tin nhan moi nhat + has_more + before_seq
+    M->>A: WS /ws/sessions/{id}?after_seq=sync_revision
+    A-->>M: Replay delta + reconcile_snapshot (0 mat / 0 lap tin)
+    Note over W,M: Khi user chat tiep tren PC Desktop/CLI
+    W->>H: Incremental byte-offset tailer doc phan ghi moi (<1s)
+    H->>A: Cap nhat history_index.db + gan event_seq moi
+    A-->>M: WS history_sync_delta (day thang vao khung chat dang mo)
+```
+
+**Kiến trúc PC-Authoritative Canonical History & 2-Way Sync:**
+1. **Xóa hoàn toàn lưu trữ lịch sử chat trên đĩa Android (`mobileSetup/`):**
+   - Xóa bỏ `ConversationCacheRepository.kt` và toàn bộ lời gọi đọc/ghi `gravity_conversations/` trong `MultiPcCoordinator.kt`; khi app nâng cấp lần đầu, dọn sạch thư mục `filesDir/gravity_conversations/` để giải phóng bộ nhớ.
+   - Android **CHỈ giữ lịch sử tin nhắn trong RAM** cho phiên đang mở (xóa sạch khi đổi PC hoặc đóng app). Trên `AppPreferencesRepository.kt` chỉ lưu profile PC đã pair và con trỏ ID phiên gần nhất (`lastActivePcId`, `lastActiveProviderId`, `lastProjectBySubAccount`, `lastConversationByScope`).
+   - Khi mở app mà PC đang offline (`EC-60` cập nhật): hiện giao diện trạng thái **PC Ngoại tuyến** kèm tên PC + ID/tiêu đề phiên gần nhất + nút **Thử lại** và **Đánh thức WoL** (tuyệt đối không hiển thị tin nhắn cache cũ sai lệch).
+2. **`HistoryStore` & `history_index.db` trên PC (`crates/agent/src/history_store.rs`):**
+   - Tạo SQLite WAL index tại `data/history_index.db` lưu bảng ánh xạ bất biến: `canonical_id <-> (provider, native_session_id, cwd, project_id, title, access_mode, updated_at, last_event_seq, source)` và bảng `session_aliases(legacy_id -> canonical_id)`.
+   - Mọi truy vấn từ Mobile/PWA theo `canonical_id`, `acp_session_id`, hay `session_id` cũ đều quy chiếu về cùng 1 bản ghi duy nhất -> **triệt tiêu 100% lỗi `404` và nhân đôi dòng trong Drawer**.
+3. **Bộ đọc lịch sử đầy đủ 0-subprocess cho cả 3 CLI:**
+   - **Antigravity (`agy.rs` / `acp.rs`):** Hợp nhất `data/sessions/<id>.jsonl` với kho cục bộ Antigravity và kết quả `session/load` khi resume (chống ghi đè mất lịch sử nếu `session/load` trả thiếu).
+   - **Claude Code (`providers/claude.rs::load_claude_jsonl_messages`):** Phân tích đầy đủ file `~/.claude/projects/<encoded>/*.jsonl` theo chuỗi `uuid`/`parentUuid`, chuyển chuẩn `user` (text + image refs), `assistant` (`thinking`, `text`, `tool_use` + `Edit` inline diff), và `tool_result` thành danh sách `ProviderEvent` có thứ tự và `event_seq` ổn định.
+   - **OpenAI Codex (`providers/codex.rs::load_codex_jsonl_messages`):** Phân tích đầy đủ `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (`session_meta`, `user_message`, `agent_reasoning`, `agent_message`, `commandExecution`, `fileChange` diff, `turn_complete`), chấm dứt tình trạng màn hình trắng khi `thread/resume` truyền `excludeTurns: true`.
+4. **Pre-Hydrated Synchronous Open & Phân trang Cursor (Không cắt đầu hội thoại dài):**
+   - `POST /api/conversations/{id}/open`: PC **bắt buộc nạp xong toàn bộ lịch sử từ `HistoryStore` vào bộ đệm phiên trước khi trả `200 OK`** (hết race condition). Đồng thời giữ khả năng đọc phân trang không giới hạn thay vì cắt trần `replay_buffer` 200 events.
+   - **API Phân trang mới (`server/history.rs`):** `GET /api/conversations/{id}/messages?before_seq=<u64>&after_seq=<u64>&limit=<1..200>` trả `{ canonical_id, sync_revision, access_mode, resume_capable, total_events, has_more, oldest_seq, newest_seq, events }`. Trên Android, `HistoryDrawer` mở tức thì 80 sự kiện mới nhất và tự nạp thêm khi cuộn lên đỉnh (*"Tải tin nhắn cũ hơn"*).
+   - Giao thức WebSocket `/ws/sessions/{id}` hỗ trợ `after_seq` & `sync_revision`: chỉ phát phần chênh lệch từ `after_seq` hoặc đồng bộ lại qua `history_sync` khi phát hiện lệch revision (không làm giật khung chat).
+5. **Mở lại mọi chat cũ & Context-Carry Resume Fallback:**
+   - Mở bỏ chặn cứng `allowed_roots` khi chỉ đọc: `access_mode` gồm 3 trạng thái rõ ràng:
+     - `"ready"`: Thư mục tồn tại và đã thuộc `allowed_roots` -> mở và chat tiếp ngay.
+     - `"needs_trust"`: Chat cũ nằm ngoài `allowed_roots` nhưng thư mục vẫn tồn tại trên PC -> hiển thị đầy đủ nội dung lịch sử + banner 1 chạm **"Tin cậy thư mục & Tiếp tục chat"** (`POST /api/projects/trust-from-conversation/{id}`).
+     - `"read_only"`: Thư mục gốc đã bị xóa/di chuyển hoặc không xác định -> cho phép đọc trọn vẹn lịch sử kèm banner báo rõ lý do không thể gửi lệnh mới.
+   - **Fallback khi CLI gốc từ chối Resume (`POST /api/conversations/{id}/continue-context`):** Nếu lệnh `session/load` / `--resume` / `thread/resume` thất bại (do đổi phiên bản CLI, đổi máy hoặc file đang bị Desktop khóa), hệ thống **giữ nguyên toàn bộ lịch sử cũ trên màn hình** và hiện nút 1 chạm **"Tiếp tục bằng phiên nối ngữ cảnh"** (tạo phiên mới kèm bản tóm tắt gọn ngữ cảnh cuối hội thoại cũ + `git status`, gắn liên kết tới `parent_canonical_id`).
+6. **Đồng bộ 2 chiều thời gian thực Desktop/CLI ↔ Mobile (`< 1s`):**
+   - Nâng cấp `watcher.rs` với **Incremental Byte-Offset Tailer** (ghi nhớ byte offset & anchor 256B cuối mỗi tệp JSONL/SQLite đang theo dõi).
+   - Khi người dùng chat tiếp trực tiếp trên PC Desktop hoặc Terminal `claude`/`codex`/`agy`, watcher chỉ đọc phần byte mới thêm, gán `event_seq` nối tiếp, lọc trùng bằng `PromptMirror` (tránh lặp các dòng do chính Mobile vừa gửi), cập nhật `history_index.db` và đẩy thẳng gói `history_sync_delta` qua WebSocket xuống màn hình chat đang mở trên Android trong `< 1s`.
+
+---
+
+### 6.4. Trụ cột D — Loại bỏ 100% Kết nối Nhập tay (Manual/PIN), Thuần QR v2 & PWA QR Magic-Link (`Sprint 28`)
+
+**Nguyên tắc Tuyệt đối (Zero Manual Entry):**
+Không còn bất kỳ màn hình, nút bấm, hay endpoint nào cho phép gõ tay địa chỉ IP, Tailscale URL, hay mã PIN 6 số để kết nối hoặc ghép đôi thiết bị mới.
+
+1. **Dọn sạch & Chuẩn hóa Android (`mobileSetup/`):**
+   - **Xóa triệt để UI & logic nhập tay trong `PcFleetScreen.kt`, `WorkspaceScreen.kt`, `MultiPcCoordinator.kt`, `AppStrings.kt`:** Xóa bỏ `ManualPcDialog`, `PairPinDialog`, nút `+` trên thanh công cụ, toàn bộ hàm `pairAndSavePc()` dùng PIN, và ô nhập tay `tailscaleUrl` trong `EditPcDialog` (chỉ giữ đổi **Tên hiển thị** và **Biểu tượng PC**).
+   - **Tối giản danh sách thiết bị (`PcFleetScreen.kt` + `LanScanner.kt`):** Không hiển thị danh sách PC chưa pair quét được trên Wi-Fi. Màn hình chỉ hiển thị **các PC đã pair bằng QR** cùng nút CTA nổi bật **"Quét mã QR để thêm PC"**. `LanScanner` chạy ngầm thuần túy để tự làm mới `lanUrl` cho những PC **đã từng pair** (đối chiếu đúng `pc_fingerprint` / `pc_node_id`) khi router đổi IP LAN động.
+   - **Thuần QR v2 & Chọn ảnh QR từ thư viện (`QrPayloadParser.kt`, `QrScannerSheet.kt`):**
+     - `QrPayloadParser.parse()` chỉ chấp nhận chuẩn `gravity://pair/v2?...`; nếu quét nhầm QR kiểu cũ (`http://...?pin=...`) hoặc QR lạ, hiển thị thông báo rõ ràng hướng dẫn mở bản PC mới để lấy QR `v2`.
+     - Trong `QrScannerDialog` (`QrScannerSheet.kt`), bổ sung nút **"Chọn ảnh QR từ thư viện"** (`ActivityResultContracts.PickVisualMedia(ImageOnly)` -> decode bằng ZXing `BinaryBitmap` trên `Dispatchers.Default`) cho trường hợp người dùng chụp ảnh QR từ màn hình PC hoặc gửi qua chat bảo mật, vẫn kiểm tra chặt hạn `exp` `120s` và đối chiếu **SAS 6 ký tự** trên PC.
+2. **Nâng cấp PC Setup Dashboard lên 100% QR `gravity://pair/v2` (`crates/setup/`, `crates/agent/`):**
+   - Kết nối trực tiếp `gui.rs` + `setup_ui/index.html` vào hệ thống `PairV2Challenge` (`POST /api/pair/v2/start` nội bộ loopback):
+     - Mặc định cửa sổ ghép đôi **ĐÓNG** khi không thao tác. Bấm nút **"Thêm thiết bị (QR 120s)"** -> sinh OTPT 256-bit RAM-only (`OsRng`), hiển thị QR `gravity://pair/v2?nid=...&sec=...&exp=...&lan=...&name=...` kèm đồng hồ đếm ngược `120s` (hết giờ tự thu hồi QR).
+     - Ngay khi Android quét và gửi `PairHello` (qua Iroh `pair/1` hoặc LAN), PC Setup hiện hộp xác nhận nổi bật với **Tên thiết bị**, **Fingerprint Ed25519**, mã **SAS 6 ký tự (`XXX-XXX`)** trùng khớp 2 đầu, và 2 nút **[Chấp nhận]** / **[Từ chối]**.
+   - **Xóa sạch PIN trên PC:** Gỡ bỏ hoàn toàn khối hiển thị PIN (`#pair-pin-val`, `#btn-copy-pin`, `#cfg-pin`, tab QR LAN/Tailscale cũ) khỏi `setup_ui/index.html`, `gui.rs` và `cli.rs`.
+   - **Khóa vĩnh viễn `POST /api/pair` (`server/mod.rs`, `config.rs`):** Gỡ bỏ route ghép đôi bằng PIN (hoặc trả `410 Gone` kèm thông báo bắt buộc dùng `gravity://pair/v2` / PWA Magic-Link); bỏ `legacy_lan_pin_enabled` & sinh PIN mặc định trên cấu hình mới (`#[serde(default)]` vẫn đọc bình thường `config.json` nâng cấp từ `v2.4.0` mà không lỗi parse).
+3. **Chuyển Web PWA (iOS / Trình duyệt) sang QR Magic-Link 1 Lần (`web_ui/*`, `server/auth_pwa.rs`):**
+   - Xóa sạch ô nhập địa chỉ `#pair-url` và ô nhập PIN `#pair-pin` khỏi `pcSetup/assets/web_ui/index.html` & `app.js`.
+   - Khi bấm **"Thêm iPhone / Web PWA (QR 120s)"** trên PC Setup (khi đã bật Tailscale Serve HTTPS hoặc mở trên LAN tin cậy), PC tạo mã QR chứa URL:
+     `https://<pc>.<tailnet>.ts.net/#pair=<challenge_id>.<otpt_256bit_b64url>`
+   - **Bảo mật Hash Fragment:** Mã bí mật nằm sau dấu `#` nên **tuyệt đối không gửi lên HTTP server log, proxy access log hay `Referer`**. Ngay khi `web_ui/app.js` khởi chạy:
+     1. Trích xuất `#pair=` trong bộ nhớ RAM và gọi tức thì `history.replaceState(null, "", "/")` xóa dấu vết khỏi thanh địa chỉ trình duyệt.
+     2. Gọi `POST /api/pair/pwa/exchange` gửi `challenge_id`, `proof = HMAC-SHA256(otpt, challenge_id)` và tên trình duyệt/thiết bị.
+     3. Cả Web PWA và PC Setup cùng hiển thị mã **SAS 6 ký tự** -> người dùng bấm **[Chấp nhận]** trên PC -> PWA nhận scoped `access_token`/`refresh_token` lưu cục bộ và vào thẳng workspace.
+     4. Nếu người dùng mở trực tiếp Web PWA mà chưa quét QR Magic-Link, giao diện chỉ hiện hướng dẫn mở Camera trên iPhone/trình duyệt để quét QR trên PC (0 ô nhập tay IP hay PIN).
+
+---
+
+### 6.5. Trụ cột E — Vá Selection Options, Tối giản Mobile UI (Gemini · ChatGPT · Claude) & Nâng cấp PC App bằng Native GPUI (Sprint 29)
+
+1. **Vá Selection Options trùng lặp & lỗi hiển thị (PC + Android):**
+   - **PC Backend (`acp_codec.rs` & `session_manager/mod.rs`):** Khử trùng lặp `choice_prompt` ngay trong `HistoryAccumulator` (upsert theo `call_id` hoặc fingerprint câu hỏi chuẩn hóa) khi replay `tool_call` / `tool_call_update`; đồng thời kiểm tra `replay_buffer` trong `SessionInner::emit_raw` để không phát lặp hay ghi đè trùng sự kiện `choice_prompt` y hệt nhau. Chuẩn hóa danh sách option (dedup không phân biệt hoa thường, giữ thứ tự).
+   - **Android Parser & Store (`WsModels.kt`, `SessionStreamStore.kt`, `MultiPcCoordinator.kt`):** Hỗ trợ cả định dạng `string[]` (Antigravity) lẫn `{label, description}[]` + `multiSelect` (Claude Code `AskUserQuestion`); upsert trong `buildChatItemsFromEvents` & `handleWsEvent` theo `callId` và fingerprint nội dung để không nhân đôi thẻ lựa chọn.
+   - **UI thẻ lựa chọn (`InteractiveChoiceCard`, `WorkspaceChatComponents.kt`, `ApprovalBannerCard.kt`, `SessionControlSheet.kt`):** Thay `FlowRow` pill khổng lồ bằng thẻ dọc full-width `RoundedCornerShape(16.dp)` đánh số tròn `1..N`, tách badge `(Recommended)` / `(Đề xuất)`, ô nhập *"Tùy chọn khác..."* thu gọn; tự động nhận diện danh sách `[1] / [2] / [3]` dạng markdown bullets ở cuối tin nhắn trợ lý thành nút chạm 1 lần (`InlineMarkdownChoiceBar`), tự ẩn `quickReplies` khi có `ChoicePrompt` chưa gửi, và dedup tùy chọn duyệt / dự án / model.
+
+2. **Tối giản hóa Android Mobile UI (chuẩn Gemini · ChatGPT · Claude):**
+   - **Bảng màu OLED Obsidian:** Nền `#0B0B0D`, surface `#16171A`, elevated `#202226`, hairline border `#2B2E36`, nút gửi tương phản cao `#F3F4F6` (ink `#0B0B0D`) và tinh chỉnh bảng màu sáng thanh thoát.
+   - **Top Bar 3 phần thoáng gọn:** `Drawer` | selector `Model · Project · PC` rộng rãi (`weight(1f)`) | `New Chat` + nút `Tools Overflow` mở `WorkspaceToolsSheet` (Tìm trong chat, Focus Mode, Smart Run, Git Diff, Export `.md`) — triệt tiêu hoàn toàn lỗi bóp nghẹt tiêu đề `... v` trên màn hình hẹp `360dp`.
+   - **Không gian đọc & nhập tối giản:** `EmptyNewChatHero` có ambient indigo glow nhẹ kiểu Gemini; `WorkspaceComposer` viên thuốc nổi `28dp` tối giản kiểu Claude; đệm đáy `LazyColumn` (`bottom = 64.dp`) để nút `Xuống cuối` không bao giờ đè chữ; thanh điều hướng viên thuốc nổi (`FloatingPillBottomNav`: `Chat · PC · Code · Hạn mức`) hiển thị tại các tab chính (`PCS`, `DIFF`, `USAGE`) và ẩn khi đang chat hoặc mở IME; `HistoryDrawer` bo phải `28dp` kèm footer Settings + New Chat gọn gàng; `SetupScreen` thẻ nhóm `22dp`.
+
+3. **Nâng cấp PC Setup & Control App sang Native Rust GPUI (`gpui = "0.3.0"` + `gpui_platform = "0.3.0"`):**
+   - Loại bỏ WebView2 (`tao`/`wry`) khỏi `pcSetup/crates/setup`, dựng giao diện GPU DirectX 11 / DirectWrite 100% Rust native (`src/ui/{mod,theme,app_state,qr_view,overview_view,projects_view,settings_view}.rs`).
+   - Vẽ ma trận QR vector trực tiếp trên GPU từ `network::generate_qr_matrix` (0 phụ thuộc WebView2 Runtime).
+   - Thực thi mọi lệnh quản trị (One-Click Setup, 3 AI CLI Engines, Projects, QR LAN/Tailscale/PWA HTTPS, Pause/Revoke, Tailscale Serve HTTPS, Startup/Gaming, GitHub Host Update, Preflight/Self-Tests/Export Report/Uninstall, VI/EN & Dark/Light) trên worker thread tách biệt qua channel bất đồng bộ không khóa khung hình GPUI.
+
+---
+
+### 6.6. Ma trận Kiểm chứng Giai đoạn 12 (`EC-99..EC-124`)
+
+| Mã | Nhóm | Kịch bản kiểm thử | Tiêu chí Đạt Bắt buộc |
+| :-: | :--- | :--- | :--- |
+| **EC-99** | Focus S0ix | Bật Focus Mode trên laptop Windows 11 hỗ trợ Modern Standby (AoAc), để chạy không thao tác 30 phút trong khi chat & stream từ 4G | **0 ngắt kết nối**, `PowerCreateRequest` (`System/Execution/Display`) + `SetThreadExecutionState` giữ Agent & Wi-Fi/Iroh thông suốt; 0 lời gọi `SC_MONITORPOWER`. |
+| **EC-100** | Focus Overlay | Bật Focus Mode (mặc định không che màn hình) rồi bấm bật **Màn hình đen (Black Overlay)** trên cấu hình 2 màn hình -> nhấn phím / di chuột | Mặc định màn hình PC vẫn hoạt động; bật Black Overlay che đen toàn bộ các màn hình không gây Sleep; sau `500ms` chạm phím/chuột tự thoát overlay tức thì và đồng bộ về Android. |
+| **EC-101** | Focus Power | Laptop chạy pin tụt dưới `20%` hoặc bật Windows Wi-Fi power-saving khi Focus Mode đang bật | Telemetry (`GetSystemPowerStatus`, `AoAc`) trả `power_warnings` về Android & PC Dashboard cảnh báo rõ ràng, không ngắt phiên âm thầm. |
+| **EC-102** | Portable Root | Giải nén gói `GravityRemote-PC-vX.Y.Z-win64-portable.zip` vào `D:\Tools\GravityRemote\` và chạy không cần cài đặt | Tự tạo đầy đủ `data/{host_status.json, config.json, pc_identity.dpapi, tokens.dpapi, history_index.db, sessions/, webview2/, logs/}` ngay cạnh `GravityRemote.exe`; **0 ghi** vào `%LOCALAPPDATA%` hay Registry ARP; WebView2 không đẻ `*.WebView2` ngoài `data/`. |
+| **EC-103** | Portable Guard | Giải nén vào thư mục chỉ đọc (`C:\Program Files\GravityRemote`) hoặc di chuyển cả thư mục portable sang ổ `E:\` rồi bật lại | Thư mục chỉ đọc báo lỗi quyền ghi rõ ràng khi khởi chạy; khi dời sang `E:\`, Task `GravityRemoteAgent` tự cập nhật đường dẫn mới và `host_status.json` phản ánh đúng `portable_dir`. |
+| **EC-104** | Portable DPAPI | Copy toàn bộ thư mục portable (kèm `data/`) sang máy PC khác hoặc tài khoản Windows User khác | Phát hiện lỗi giải mã DPAPI -> di chuyển file cũ sang `data/logs/dpapi_migrated_<ts>/`, tạo `pc_identity.dpapi` mới, giữ nguyên `config.json` + `sessions/` + `history_index.db`, báo yêu cầu quét lại QR. |
+| **EC-105** | Portable Zip Upd | Kích hoạt Self-Update từ Android/PC khi có bản ZIP mới trên GitHub; thử kiểm thử file `.zip` giả mạo có entry `../../evil.exe` hoặc sai chữ ký | Chặn 100% Zip-Slip, symlink, sai SHA-256 / Ed25519; gói hợp lệ thay đúng `GravityRemote.exe` bằng `rename_retrying` (có rollback `.bak`), **giữ nguyên 100% `data/`**, tự khởi động lại và cập nhật `host_status.json`. |
+| **EC-106** | Zero Mobile DB | Nâng cấp Android từ bản `v2.4.0` có sẵn `filesDir/gravity_conversations/`, mở app lúc tất cả PC tắt | Xóa sạch `gravity_conversations/`, không đọc/ghi cache lịch sử tin nhắn trên đĩa; chỉ giữ profile PC + con trỏ scope; khi PC offline hiện màn hình Offline + Thử lại & WoL. |
+| **EC-107** | Claude & Codex | Mở lại cuộc trò chuyện cũ của **Claude Code** và **OpenAI Codex** tạo trực tiếp từ Terminal nhiều ngày trước | Đọc đầy đủ text, thinking, tool calls & inline diff từ JSONL gốc (0 subprocess); `POST /api/conversations/{id}/open` nạp xong trước khi trả về -> **0 màn hình trống**. |
+| **EC-108** | Long History | Mở cuộc trò chuyện dài >1.000 events trên cả 3 CLI rồi cuộn ngược lên đầu | Trang đầu tải tức thì `80` sự kiện mới nhất; cuộn lên nạp thêm qua `GET /api/conversations/{id}/messages?before_seq=...` không mất đầu hội thoại (không bị cắt bởi `replay_buffer` 200). |
+| **EC-109** | Canonical ID | Mở lại cùng 1 hội thoại từ Notification, Search, Quick Switcher và Drawer sau khi restart Agent nhiều lần | `HistoryStore` ánh xạ nhất quán `legacy_id -> canonical_id` -> **0 lỗi `404`** và **0 nhân đôi dòng** trong lịch sử. |
+| **EC-110** | Old Chat Trust | Mở 1 cuộc trò chuyện cũ nằm ngoài `allowed_roots` và 1 cuộc trò chuyện có thư mục đã bị xóa | Ngoài `allowed_roots`: xem đủ lịch sử + nút 1 chạm **"Tin cậy thư mục & Tiếp tục chat"**; thư mục đã xóa: xem đủ lịch sử ở chế độ *Chỉ đọc* rõ lý do. |
+| **EC-111** | Resume Fallback | Mở chat rất cũ bị CLI gốc từ chối `session/load` / `--resume` / `thread/resume` | Giữ nguyên toàn bộ lịch sử đọc được trên màn hình + hiện nút 1 chạm **"Tiếp tục bằng phiên nối ngữ cảnh"** tạo phiên mới mang ngữ cảnh nối liền mạch. |
+| **EC-112** | Live 2-Way Sync | Đang mở phiên trên màn hình Android -> gõ prompt và nhận trả lời ngay trên PC Desktop / Terminal CLI | `watcher.rs` live-tail phần byte mới trong `< 1s`, gán `event_seq`, chống lặp `PromptMirror` -> hiển thị ngay trên Android đúng thứ tự. |
+| **EC-113** | Zero Manual UI | Kiểm tra toàn bộ `PcFleetScreen`, `EditPcDialog`, `Setup UI`, `Web PWA` và gọi `POST /api/pair` | Không còn nút `+`, `ManualPcDialog`, `PairPinDialog`, ô Tailscale URL, ô PIN; `POST /api/pair` trả `410 Gone`; LAN scan không hiện PC lạ chưa pair (chỉ cập nhật ngầm LAN IP cho PC đã pair). |
+| **EC-114** | QR v2 & Photo | Mở PC Setup bấm *"Thêm thiết bị (QR 120s)"*, chọn ảnh QR từ thư viện ảnh Android, đối chiếu SAS -> bấm *Chấp nhận*; thử quét ảnh QR quá hạn 120s hoặc QR legacy | Ảnh QR hợp lệ giải mã & hiển thị đúng mã SAS `XXX-XXX` 2 đầu; ảnh hết hạn 120s hoặc QR legacy bị từ chối với thông báo hướng dẫn rõ. |
+| **EC-115** | PWA Magic-Link | Bấm *"Thêm iPhone / Web PWA (QR 120s)"*, mở link `#pair=<challenge>.<otpt>` trên Safari iPhone -> đối chiếu SAS & Chấp nhận | Hash `#pair=` được `app.js` xóa khỏi URL ngay khi nạp (`history.replaceState`), không lọt server log/Referer; đối chiếu SAS + bấm Chấp nhận cấp scoped token vào thẳng PWA. |
+| **EC-116** | Legacy Migration | Nâng cấp từ PC `v2.4.0` (đang có `config.json` chứa `legacy_lan_pin_enabled` tại `%LOCALAPPDATA%\GravityRemote`) sang bản Portable `v2.5.0` | `config.json` cũ được parse an toàn không lỗi; Dashboard gợi ý sao chép 1 chạm dữ liệu sang `data/` giữ nguyên project, token & lịch sử phiên. |
+| **EC-117** | Choice Dedup | `tool_call` + `tool_call_update` của `ask_question` / `AskUserQuestion` (kèm định dạng `{label, description}`) phát lặp trên ACP | PC `HistoryAccumulator`/`emit_raw` và Android `SessionStreamStore`/`MultiPcCoordinator` hợp nhất thành **đúng 1** `ChoicePrompt`, không trùng option. |
+| **EC-118** | Choice Layout | Mở `ChoicePrompt` với các tùy chọn dài 4–5 dòng có gắn nhãn `(Recommended)` hoặc `(Đề xuất)` | `InteractiveChoiceCard` hiển thị thẻ dọc full-width đánh số `1..N`, tách badge đề xuất rõ ràng, không vỡ pill; `quickReplies` tự ẩn khi Choice chưa gửi. |
+| **EC-119** | Markdown Choices | Tin nhắn trợ lý kết thúc bằng danh sách lựa chọn markdown `• [1] ... • [2] ... • [3] ...` không kèm `ChoicePrompt` | Tự render thẻ chọn nhanh `InlineMarkdownChoiceBar` ngay bên dưới để chạm 1 lần gửi câu trả lời (không trùng lặp nếu đã có `ChoicePrompt`). |
+| **EC-120** | Top Bar 360dp | Mở Workspace Chat trên màn hình hẹp `360dp` khi nối PC & mở nhiều công cụ | Top Bar chỉ giữ 3 thành phần (`Drawer`, `Model · Project · PC`, `New Chat` + `Tools Overflow`), tên model/dự án không bị bóp thành `... v`; Search/Focus/SmartRun/Diff/Export nằm trong `WorkspaceToolsSheet`. |
+| **EC-121** | Scroll & Pill Nav | Cuộn lên giữa hội thoại dài có nút `Xuống cuối`, và chuyển tab `PCS`/`DIFF`/`USAGE` | `LazyColumn` có `bottom = 64.dp` nên `Xuống cuối` không đè dòng chữ cuối; thanh viên thuốc nổi (`FloatingPillBottomNav`) hiển thị tại tab chính và ẩn khi chat/IME. |
+| **EC-122** | Sheet & Banner Dedup | PC trả về danh sách option duyệt, dự án hoặc model có bản sao trùng ID/tên | `ApprovalBannerCard` và `SessionControlSheet` khử trùng lặp hoàn toàn (0 dòng lặp). |
+| **EC-123** | Native GPUI PC | Khởi chạy `gravity-remote-setup` trên Windows (kể cả khi gỡ WebView2 Runtime) | Cửa sổ GPUI DirectX 11 mở tức thì không cần WebView2, vẽ QR vector sắc nét từ `generate_qr_matrix`, chuyển VI/EN & Dark/Light mượt 60fps. |
+| **EC-124** | GPUI Async Worker | Kích hoạt One-Click Setup, Refresh 3 CLI, Tailscale Serve, Check Update, Self-Tests trong GPUI | Toàn bộ tác vụ chạy trên worker thread qua channel; UI phản hồi mượt, 0 đóng băng khung hình. |
+
+---
+
+### 6.7. Lộ trình Triển khai Giai đoạn 12 (`Sprint 26 – Sprint 29`)
+
+| Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
+| :--- | :--- | :--- | :--- |
+| **Sprint 26 (P0) — Focus Mode Chống S0ix Sleep & Host PC 100% Portable ZIP** | Thay `SC_MONITORPOWER` trong `win.rs` bằng `FocusPowerGuard` v2 (`PowerCreateRequest` + `SetThreadExecutionState` + heartbeat 45s) + Black Screen Overlay Win32 đa màn hình (`500ms` grace) + Power Telemetry (`AoAc`, cảnh báo pin `< 20%`); cập nhật `host_control.rs`, `PcFleetScreen.kt` (mặc định Focus không tắt màn hình, nút Overlay riêng); chuyển toàn bộ đường dẫn `config.rs`/`startup.rs` sang Portable `<exe_dir>/data/`, thêm `host_status.json`, cô lập WebView2 vào `data/webview2/`, write-preflight, DPAPI cross-machine recovery, legacy migration 1 chạm, hợp nhất 1 binary `GravityRemote.exe`, In-Place Portable ZIP Self-Update (chống Zip-Slip + Ed25519 + rollback `.bak`), và cập nhật `.github/workflows/release.yml` + `build_release.ps1` chỉ phát hành `.zip`. | `pcSetup/crates/core/src/{win.rs, config.rs, startup.rs, updater.rs, diagnostics.rs}`, `pcSetup/crates/agent/src/{main.rs, tray.rs, session_manager/mod.rs, server/host_control.rs}`, `pcSetup/crates/setup/{Cargo.toml, build.rs, src/{main.rs, gui.rs, cli.rs, installer.rs}}`, `pcSetup/assets/setup_ui/index.html`, `pcSetup/build_release.ps1`, `.github/workflows/release.yml`, `mobileSetup/.../{ApiModels.kt, GravityApiClient.kt, MultiPcCoordinator.kt, PcFleetScreen.kt}` | `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 cảnh báo) + `cargo test --workspace --locked` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-99..EC-105, EC-116** (Zip-Slip tests, `host_status.json` atomic write, `FocusPowerGuard` zero-`SC_MONITORPOWER`, release ZIP workflow dry check). |
+| **Sprint 27 (P0) — PC-Authoritative Canonical History & Live 2-Way Sync** | Xây `history_store.rs` (`data/history_index.db` SQLite WAL + `canonical_id`/alias resolver), thêm `load_claude_jsonl_messages()` & `load_codex_jsonl_messages()` (0 subprocess) và hợp nhất bộ đọc AGY; chuyển `open_conversation` sang pre-hydrated synchronous load + `access_mode` (`ready`/`needs_trust`/`read_only`) + `POST /api/projects/trust-from-conversation/{id}` + `POST /api/conversations/{id}/continue-context` + API phân trang cursor `GET /api/conversations/{id}/messages`; nâng cấp `watcher.rs` với Incremental Byte-Offset Tailer đẩy `history_sync_delta` (`< 1s`) qua `ws.rs` (`after_seq`/`sync_revision`); xóa bỏ `ConversationCacheRepository.kt` + dọn `filesDir/gravity_conversations/`, chuyển Android sang RAM-Only + phân trang cuộn ngược + màn hình Offline WoL. | `pcSetup/crates/core/src/{acp.rs, providers/{claude.rs, codex.rs, mod.rs}}`, `pcSetup/crates/agent/src/{history_store.rs, watcher.rs, session_manager/{mod.rs, acp_loop.rs, provider_loops.rs}, server/{mod.rs, history.rs, projects.rs, ws.rs}}`, `pcSetup/assets/web_ui/app.js`, `mobileSetup/.../{AppPreferencesRepository.kt, ApiModels.kt, WsModels.kt, GravityApiClient.kt, MultiPcCoordinator.kt, HistoryDrawer.kt, WorkspaceScreen.kt}` (và xóa `ConversationCacheRepository.kt`) | `cargo test --workspace --locked` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-106..EC-112** (Claude/Codex JSONL full replay tests, cursor pagination >1.000 events, `needs_trust` & `continue-context`, incremental watcher live-tail không lặp `PromptMirror`, dọn cache đĩa Android). |
+| **Sprint 28 (P0–P1) — Loại bỏ 100% Kết nối Nhập tay, Thuần QR v2 & PWA QR Magic-Link** | Xóa `ManualPcDialog`, `PairPinDialog`, nút `+`, `pairAndSavePc`, ô Tailscale trong `EditPcDialog`, và danh sách LAN scan PC chưa pair khỏi Android (`LanScanner.kt` chỉ cập nhật ngầm LAN IP cho PC đã pair); siết `QrPayloadParser.kt` chỉ nhận `gravity://pair/v2`, thêm chọn ảnh QR từ thư viện (`PickVisualMedia` + ZXing) vào `QrScannerSheet.kt`; nối PC Setup (`gui.rs` + `setup_ui/index.html`) 100% với `PairV2Challenge` (120s OTPT + SAS 6 ký tự + Chấp nhận/Từ chối) và xóa sạch hiển thị/cấu hình PIN 6 số; khóa `POST /api/pair` (`410 Gone`) & bỏ `legacy_lan_pin_enabled` trên cấu hình mới; thay `#pair-pin` của Web PWA (`web_ui/*`, `server/auth_pwa.rs`) bằng **1-Time QR Magic-Link `#pair=`** + `history.replaceState` + SAS 6 ký tự. | `pcSetup/crates/core/src/config.rs`, `pcSetup/crates/agent/src/{auth.rs, server/{mod.rs, auth_pwa.rs}}`, `pcSetup/crates/setup/src/{gui.rs, cli.rs}`, `pcSetup/assets/setup_ui/index.html`, `pcSetup/assets/web_ui/{index.html, app.js, style.css}`, `mobileSetup/.../{QrPayloadParser.kt, QrScannerSheet.kt, LanScanner.kt, MultiPcCoordinator.kt, PcFleetScreen.kt, WorkspaceScreen.kt, AppStrings.kt}` | `node --check` (`web_ui/app.js`) + `cargo clippy --workspace --all-targets --locked -- -D warnings` + `cargo test --workspace --locked` + `./gradlew testDebugUnitTest` pass 100%; vượt qua **EC-113..EC-115** (0 UI/endpoint nhập tay, `POST /api/pair` trả `410`, QR v2 từ ảnh thư viện, PWA `#pair=` xóa hash & SAS). |
+| **Sprint 29 (P0–P1) — Vá Selection Options, Tối giản Mobile UI (Gemini · ChatGPT · Claude) & Native GPUI PC App** | Khử trùng lặp `choice_prompt` ở `acp_codec.rs`/`session_manager/mod.rs` và `WsModels.kt`/`SessionStreamStore.kt`/`MultiPcCoordinator.kt`; thiết kế lại `InteractiveChoiceCard` thẻ dọc `16dp` đánh số `1..N` + `(Recommended)` badge + `InlineMarkdownChoiceBar` cho `[1]/[2]/[3]`; dedup `ApprovalBannerCard` & `SessionControlSheet`; tối giản Android UI (`Theme.kt` OLED Obsidian `#0B0B0D`, Top Bar 3 phần + `WorkspaceToolsSheet`, `EmptyNewChatHero`, `WorkspaceComposer`, `FloatingPillBottomNav`, `HistoryDrawer` `28dp`, `SetupScreen` `22dp`, thêm `bottom = 64.dp` tránh `Xuống cuối` đè chữ); nâng cấp PC Setup (`pcSetup/crates/setup`) sang 100% **Native Rust GPUI (`0.3.0`)** + QR vector từ `network::generate_qr_matrix`. | `pcSetup/crates/agent/src/session_manager/{acp_codec.rs, mod.rs}`, `pcSetup/crates/core/src/network.rs`, `pcSetup/crates/setup/{Cargo.toml, src/{main.rs, gui.rs, ui/*}}`, `mobileSetup/.../{WsModels.kt, SessionStreamStore.kt, MultiPcCoordinator.kt, Theme.kt, RichChatComponents.kt, ApprovalBannerCard.kt, SessionControlSheet.kt, WorkspaceScreen.kt, WorkspaceChatComponents.kt, WorkspaceComposer.kt, HistoryDrawer.kt, SetupScreen.kt, MainActivity.kt}`, `mobileSetup/app/src/test/java/com/gravity/remote/Sprint29UiAndChoiceDedupTest.kt` | `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build -p gravity-remote-setup` + `./gradlew testDebugUnitTest assembleDebug` pass 100%; vượt qua **EC-117..EC-124**. |
+
+---
+
+## 7. Nguyên tắc Kiến trúc Loại trừ Có Chủ đích (Out-of-Scope Guardrails)
 
 Để giữ vững triết lý cốt lõi của **Gravity Remote** (*Rust PC Agent siêu nhẹ, Zero-Lag Gaming Mode, Zero-Server E2EE, tối ưu cho Mobile*), các hướng mở rộng sau **cố ý không đưa vào lộ trình lõi**:
 1. **Không nhúng Embedded Chromium Browser CDP hay Remote Desktop Computer-Use (chiếm chuột/bàn phím Windows):** Đi ngược mục tiêu Zero-Lag/nhẹ RAM và mở rộng bề mặt rủi ro RCE không cần thiết trên máy cá nhân; thay vào đó dùng **Smart Run Service URL** + **Tailscale/Iroh** khi cần mở preview web.
 2. **Không phụ thuộc Cloud Bridge của riêng một hãng AI (như Hosted Remote Control của riêng Claude):** Kênh remote chính luôn là **LAN Direct + Embedded Iroh E2EE** tự chủ 100%, phục vụ bình đẳng cả 3 CLI (`Antigravity` + `Claude Code` + `Codex`) không cần server trung gian.
-3. **Không dùng Electron / Node runtime trên PC Agent:** Toàn bộ PC Host giữ nguyên 100% **Rust native** (Win32 API, DPAPI, `ProcessJobObject`, `rusqlite`, `iroh`) nhằm duy trì mức tiêu thụ RAM/CPU nền gần 0% và 0 cửa sổ console nhấp nháy.
+3. **Không dùng Electron / Node runtime trên PC Agent & Setup:** Toàn bộ PC Host (kể cả PC Agent lẫn PC Setup & Control UI) là 100% **Rust native** (Win32 API, DPAPI, `ProcessJobObject`, `rusqlite`, `iroh`, và **GPUI DirectX 11 / DirectWrite** thay thế WebView2) nhằm duy trì mức tiêu thụ RAM/CPU nền gần 0% và 0 cửa sổ console nhấp nháy.
+4. **Không lưu lịch sử chat cục bộ trên di động & không hỗ trợ kết nối nhập tay/PIN tĩnh:** Toàn bộ lịch sử trò chuyện chỉ lưu ở PC (`data/`) và đồng bộ về điện thoại/PWA theo yêu cầu; toàn bộ ghép đôi chỉ dùng mã QR mật mã (`gravity://pair/v2` cho Android và 1-time `#pair=` Magic-Link cho PWA) nhằm triệt tiêu lệch dữ liệu và bề mặt tấn công brute-force PIN/URL.

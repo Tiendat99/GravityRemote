@@ -110,6 +110,11 @@ mod tests {
         cfg.providers.codex.executable = Some(fake_codex.to_string_lossy().to_string());
 
         let state = AppState::new(cfg, false);
+        let token = state
+            .auth
+            .issue_ephemeral_test_token("127.0.0.1", Some("Test"))
+            .unwrap()
+            .access_token;
         let router = build_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -131,15 +136,25 @@ mod tests {
         let caps = health_val["capabilities"].as_array().unwrap();
         assert!(caps.iter().any(|c| c.as_str() == Some("multi_provider")));
 
-        // 2. Pair and query /api/providers (EC-43 partial availability doesn't fail)
-        let pair_val = http_json(
-            "POST",
-            &format!("{}/api/pair", base),
-            None,
-            Some(json!({"pin": "654321"})),
-        )
-        .await;
-        let token = pair_val["access_token"].as_str().unwrap().to_string();
+        // 2. Verify EC-113 (/api/pair -> 410 Gone) & query /api/providers
+        let (gone_code, _) = {
+            let mut st = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let body_str = r#"{"pin":"654321"}"#;
+            let req = format!(
+                "POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                addr.port(),
+                body_str.len(),
+                body_str
+            );
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            st.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            st.read_to_end(&mut raw).await.unwrap();
+            let txt = String::from_utf8_lossy(&raw).to_string();
+            let code: u16 = txt.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+            (code, txt)
+        };
+        assert_eq!(gone_code, 410, "POST /api/pair must return 410 Gone (EC-113)");
 
         let prov_val = http_json("GET", &format!("{}/api/providers", base), Some(&token), None).await;
         assert_eq!(prov_val["providers"].as_array().unwrap().len(), 3);
@@ -234,14 +249,11 @@ mod tests {
         });
 
         let base = format!("http://127.0.0.1:{}", addr.port());
-        let pair_val = http_json(
-            "POST",
-            &format!("{}/api/pair", base),
-            None,
-            Some(json!({"pin": "135790"})),
-        )
-        .await;
-        let token = pair_val["access_token"].as_str().unwrap().to_string();
+        let token = state
+            .auth
+            .issue_ephemeral_test_token("127.0.0.1", Some("Test"))
+            .unwrap()
+            .access_token;
 
         let handoff_val = http_json(
             "POST",

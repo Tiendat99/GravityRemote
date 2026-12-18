@@ -153,7 +153,7 @@ fun SessionControlSheet(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        activePc.projects.forEach { proj ->
+                        activePc.projects.distinctBy { it.id }.forEach { proj ->
                             val selected = proj.id == activeProjectId
                             val pinPrefix = if (proj.pinned) "★ " else ""
                             val branch = proj.git_branch?.let { " ($it)" }.orEmpty()
@@ -174,7 +174,8 @@ fun SessionControlSheet(
             }
 
             val scopedModels = activePc?.let { pc ->
-                pc.modelsByProvider[activeProviderId]?.takeIf { it.isNotEmpty() } ?: pc.models
+                (pc.modelsByProvider[activeProviderId]?.takeIf { it.isNotEmpty() } ?: pc.models)
+                    .distinctBy { it.id }
             }.orEmpty()
             if (activePc != null && scopedModels.isNotEmpty()) {
                 SectionLabel(strings.modelSection)

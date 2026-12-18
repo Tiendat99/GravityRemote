@@ -19,17 +19,12 @@
       <div class="pair-card">
         <div class="brand-badge">GRAVITY REMOTE PWA</div>
         <h1 id="pair-title">Kết nối với máy tính</h1>
-        <p class="muted" id="pair-sub">Nhập địa chỉ máy tính và mã PIN 6 chữ số để bắt đầu.</p>
-        <label class="field">
-          <span id="lbl-server">Địa chỉ máy chủ</span>
-          <input id="pair-url" type="url" placeholder="https://workstation.tailnet.ts.net" autocomplete="off" />
-        </label>
-        <label class="field">
-          <span id="lbl-pin">Mã PIN ghép đôi (6 số)</span>
-          <input id="pair-pin" type="tel" maxlength="6" inputmode="numeric" placeholder="482910" autocomplete="off" />
-        </label>
+        <p class="muted" id="pair-sub">Quét mã QR PWA Magic-Link trên ứng dụng Gravity Remote PC để ghép đôi tự động.</p>
+        <div id="pair-sas-box" class="error-box hidden" style="text-align:center;">
+          <div id="lbl-sas-prompt" style="font-size:12px;margin-bottom:6px;">Kiểm tra mã SAS 6 ký tự trên PC và bấm Chấp nhận:</div>
+          <strong id="pair-sas-code" style="font-size:24px;letter-spacing:3px;display:block;">------</strong>
+        </div>
         <div id="pair-error" class="error-box hidden"></div>
-        <button id="pair-btn" class="btn btn-primary full">Kết nối</button>
       </div>
     </section>
 

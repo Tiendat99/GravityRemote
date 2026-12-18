@@ -71,7 +71,7 @@ pub struct BridgeConfig {
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
-    #[serde(default = "generate_pin")]
+    #[serde(default)]
     pub pairing_pin: String,
     #[serde(default = "default_ttl")]
     pub token_ttl_hours: u64,
@@ -113,7 +113,7 @@ pub struct BridgeConfig {
     pub providers: ProvidersConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub legacy_lan_pin_enabled: bool,
     #[serde(default)]
     pub approved_mcp_configs: HashMap<String, String>,
@@ -201,7 +201,7 @@ impl Default for BridgeConfig {
         Self {
             host: default_host(),
             port: default_port(),
-            pairing_pin: generate_pin(),
+            pairing_pin: String::new(),
             token_ttl_hours: default_ttl(),
             allowed_roots: default_allowed_roots(),
             managed_projects: Vec::new(),
@@ -222,7 +222,7 @@ impl Default for BridgeConfig {
             default_provider: default_provider(),
             providers: ProvidersConfig::default(),
             remote: RemoteConfig::default(),
-            legacy_lan_pin_enabled: true,
+            legacy_lan_pin_enabled: false,
             approved_mcp_configs: HashMap::new(),
         }
     }
@@ -242,24 +242,75 @@ impl BridgeConfig {
     }
 }
 
-pub fn install_dir() -> PathBuf {
-    if let Ok(local) = env::var("LOCALAPPDATA") {
-        PathBuf::from(local).join("Programs").join("GravityRemote")
-    } else {
-        env::temp_dir().join("GravityRemote")
+/// Returns the directory containing the currently running executable (Portable root).
+pub fn portable_root_dir() -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return clean_windows_path(parent);
+        }
     }
+    env::current_dir()
+        .map(|p| clean_windows_path(&p))
+        .unwrap_or_else(|_| env::temp_dir().join("GravityRemote"))
+}
+
+/// Returns the canonical Portable executable path (`GravityRemote.exe` if present next to current exe).
+pub fn portable_exe_path() -> PathBuf {
+    let root = portable_root_dir();
+    let canonical = root.join("GravityRemote.exe");
+    if canonical.is_file() {
+        return canonical;
+    }
+    env::current_exe()
+        .map(|p| clean_windows_path(&p))
+        .unwrap_or(canonical)
+}
+
+pub fn install_dir() -> PathBuf {
+    portable_root_dir()
 }
 
 pub fn installed_agent_exe() -> PathBuf {
-    install_dir().join("GravityRemoteAgent.exe")
+    portable_exe_path()
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(local) = env::var("LOCALAPPDATA") {
-        PathBuf::from(local).join("GravityRemote")
-    } else {
-        env::temp_dir().join("GravityRemoteData")
+    if let Ok(override_dir) = env::var("GRAVITY_REMOTE_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return clean_windows_path(Path::new(trimmed));
+        }
     }
+    if cfg!(test) {
+        return env::temp_dir().join("GravityRemoteTestData");
+    }
+    if let Ok(exe) = env::current_exe() {
+        let low = exe.to_string_lossy().to_ascii_lowercase();
+        if low.contains("\\target\\debug\\deps\\")
+            || low.contains("\\target\\release\\deps\\")
+            || low.contains("/target/debug/deps/")
+            || low.contains("/target/release/deps/")
+        {
+            return env::temp_dir().join("GravityRemoteTestData");
+        }
+    }
+    portable_root_dir().join("data")
+}
+
+pub fn logs_dir() -> PathBuf {
+    app_data_dir().join("logs")
+}
+
+pub fn host_status_file_path() -> PathBuf {
+    app_data_dir().join("host_status.json")
+}
+
+pub fn history_index_db_path() -> PathBuf {
+    app_data_dir().join("history_index.db")
+}
+
+pub fn updates_data_dir() -> PathBuf {
+    app_data_dir().join("updates")
 }
 
 pub fn config_file_path() -> PathBuf {
@@ -287,7 +338,155 @@ pub fn push_subscriptions_file_path() -> PathBuf {
 }
 
 pub fn audit_log_file_path() -> PathBuf {
-    app_data_dir().join("audit.jsonl")
+    logs_dir().join("audit.jsonl")
+}
+
+/// Checks whether the Portable root/data directory is writable and not running directly
+/// inside a temporary ZIP viewer extraction folder (`EC-103`).
+pub fn check_portable_write_access() -> Result<(), String> {
+    let root = portable_root_dir();
+    let root_low = root.to_string_lossy().to_ascii_lowercase();
+    if root_low.contains("\\temp\\rar$")
+        || root_low.contains("\\temp\\7z")
+        || root_low.contains("\\temp\\temp1_")
+        || root_low.contains("\\temp\\wz")
+    {
+        return Err(format!(
+            "Bạn đang chạy trực tiếp trong trình xem file nén tạm ({}). Vui lòng giải nén toàn bộ thư mục ZIP sang thư mục có quyền ghi (ví dụ D:\\GravityRemote) rồi mở lại.",
+            root.display()
+        ));
+    }
+
+    let data_dir = app_data_dir();
+    fs::create_dir_all(&data_dir).map_err(|e| {
+        format!(
+            "Không thể tạo thư mục dữ liệu Portable tại {} ({}). Hãy giải nén sang thư mục không yêu cầu quyền Admin (như D:\\GravityRemote hoặc Desktop).",
+            data_dir.display(),
+            e
+        )
+    })?;
+    let probe = data_dir.join(format!(".write_probe_{}.tmp", std::process::id()));
+    fs::write(&probe, b"ok").map_err(|e| {
+        format!(
+            "Thư mục Portable tại {} bị chặn quyền ghi ({}). Hãy dời thư mục sang D:\\GravityRemote hoặc Desktop.",
+            data_dir.display(),
+            e
+        )
+    })?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Returns the legacy `%LOCALAPPDATA%\GravityRemote` directory if it differs from `app_data_dir()`.
+pub fn legacy_localappdata_data_dir() -> Option<PathBuf> {
+    let local = env::var("LOCALAPPDATA").ok()?;
+    let legacy = clean_windows_path(&PathBuf::from(local).join("GravityRemote"));
+    let current = clean_windows_path(&app_data_dir());
+    if legacy.to_string_lossy().eq_ignore_ascii_case(&current.to_string_lossy()) {
+        None
+    } else {
+        Some(legacy)
+    }
+}
+
+/// Returns true if legacy `%LOCALAPPDATA%\GravityRemote\config.json` exists and Portable `data/config.json` does not (`EC-116`).
+pub fn has_legacy_data_to_migrate() -> bool {
+    if config_file_path().is_file() {
+        return false;
+    }
+    legacy_localappdata_data_dir()
+        .map(|d| d.join("config.json").is_file())
+        .unwrap_or(false)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
+    if !src.is_dir() {
+        return Ok(0);
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Failed creating {}: {}", dst.display(), e))?;
+    let mut count = 0usize;
+    let Ok(entries) = fs::read_dir(src) else {
+        return Ok(0);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            count += copy_dir_recursive(&p, &target)?;
+        } else if p.is_file() && !target.exists() && fs::copy(&p, &target).is_ok() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Non-destructive 1-click migration from legacy `%LOCALAPPDATA%\GravityRemote` to Portable `data/` (`EC-116`).
+pub fn migrate_legacy_data_to_portable() -> Result<usize, String> {
+    let Some(legacy) = legacy_localappdata_data_dir() else {
+        return Ok(0);
+    };
+    if !legacy.is_dir() {
+        return Ok(0);
+    }
+    let data = app_data_dir();
+    fs::create_dir_all(&data).map_err(|e| format!("Failed creating data dir: {}", e))?;
+
+    let mut copied = 0usize;
+    for file_name in [
+        "config.json",
+        "pc_identity.dpapi",
+        "tokens.dpapi",
+        "tokens.json",
+        "push_subscriptions.dpapi",
+        "vapid.json",
+        "schedules.json",
+        "search_cursors.json",
+        "quota_snapshots.json",
+        "stats_checkpoint.json",
+    ] {
+        let src = legacy.join(file_name);
+        let dst = data.join(file_name);
+        if src.is_file() && !dst.exists() {
+            fs::copy(&src, &dst)
+                .map_err(|e| format!("Failed copying {}: {}", src.display(), e))?;
+            copied += 1;
+        }
+    }
+    for dir_name in ["sessions", "timelines", "attachments"] {
+        copied += copy_dir_recursive(&legacy.join(dir_name), &data.join(dir_name))?;
+    }
+    Ok(copied)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HostStatusSnapshot {
+    pub schema_version: u32,
+    pub app_version: String,
+    pub pid: u32,
+    pub portable_dir: String,
+    pub lan_port: u16,
+    #[serde(default)]
+    pub lan_ips: Vec<String>,
+    pub pc_node_id: String,
+    pub focus_mode: bool,
+    #[serde(default)]
+    pub black_overlay_active: bool,
+    pub running_sessions_count: usize,
+    #[serde(default)]
+    pub providers_summary: Vec<String>,
+    pub last_update_status: String,
+    pub started_at: String,
+    pub updated_at: String,
+    pub stopped_cleanly: bool,
+}
+
+pub fn write_host_status_atomic(status: &HostStatusSnapshot) -> Result<PathBuf, String> {
+    let path = host_status_file_path();
+    let json = serde_json::to_string_pretty(status)
+        .map_err(|e| format!("Failed serializing host_status.json: {}", e))?;
+    atomic_write_bytes(&path, json.as_bytes())
+        .map_err(|e| format!("Failed writing host_status.json: {}", e))?;
+    Ok(path)
 }
 
 pub fn sessions_dir() -> PathBuf {
@@ -1198,5 +1397,38 @@ mod tests {
         assert!(resolve_safe_project_file_with_config(&cfg, &added.id, "hello.txt").is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_host_status_snapshot_atomic_write() {
+        let dir = env::temp_dir().join(format!("gr_host_status_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("host_status.json");
+        let snap = HostStatusSnapshot {
+            schema_version: 1,
+            app_version: "2.5.0".to_string(),
+            pid: std::process::id(),
+            portable_dir: dir.to_string_lossy().to_string(),
+            lan_port: 8765,
+            lan_ips: vec!["192.168.1.50".to_string()],
+            pc_node_id: "node123".to_string(),
+            focus_mode: true,
+            black_overlay_active: false,
+            running_sessions_count: 1,
+            providers_summary: vec!["antigravity:ready".to_string()],
+            last_update_status: "idle".to_string(),
+            started_at: "2026-12-18T00:00:00Z".to_string(),
+            updated_at: "2026-12-18T00:01:00Z".to_string(),
+            stopped_cleanly: false,
+        };
+        let bytes = serde_json::to_vec_pretty(&snap).unwrap();
+        atomic_write_bytes(&target, &bytes).unwrap();
+        let parsed: HostStatusSnapshot =
+            serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        assert_eq!(parsed.app_version, "2.5.0");
+        assert!(parsed.focus_mode);
+        assert!(!parsed.stopped_cleanly);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

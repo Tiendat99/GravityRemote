@@ -112,10 +112,9 @@ class AccountDrawerUiTest {
 
         // Antigravity generic header must not be shown in left bar
         composeRule.onNodeWithText("Antigravity").assertDoesNotExist()
-        // Active PC account header + only its project & conversation are shown
+        // Active PC account header + only its conversations are shown cleanly
         composeRule.onNodeWithText("PC Alpha").assertIsDisplayed()
         composeRule.onNodeWithText("Alpha Chat").assertIsDisplayed()
-        composeRule.onNodeWithText("alpha-app").assertIsDisplayed()
         composeRule.onNodeWithText("Beta Chat").assertDoesNotExist()
 
         // Expand account switcher and switch to PC Beta
@@ -125,7 +124,6 @@ class AccountDrawerUiTest {
 
         assertEquals("pc-beta", activePcId)
         composeRule.onNodeWithText("Beta Chat").assertIsDisplayed()
-        composeRule.onNodeWithText("beta-app").assertIsDisplayed()
         composeRule.onNodeWithText("Alpha Chat").assertDoesNotExist()
     }
 }

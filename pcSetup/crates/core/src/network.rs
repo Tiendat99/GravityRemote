@@ -410,16 +410,36 @@ pub fn generate_qr_svg_raw(payload: &str) -> Result<String, String> {
         .build())
 }
 
-pub fn generate_pairing_qr_svg_with_ts(
+pub fn build_pairing_qr_payload(
     url: &str,
     pin: &str,
     tailscale_url: Option<&str>,
-) -> Result<String, String> {
+) -> String {
     let mut payload = format!("{}/?pin={}", url.trim_end_matches('/'), pin);
     if let Some(ts) = tailscale_url.map(str::trim).filter(|s| !s.is_empty()) {
         payload.push_str("&ts=");
         payload.push_str(&encode_uri_component(ts));
     }
+    payload
+}
+
+pub fn generate_qr_matrix(payload: &str) -> Result<(usize, Vec<bool>), String> {
+    let code = QrCode::new(payload.as_bytes()).map_err(|e| format!("QR error: {}", e))?;
+    let size = code.width();
+    let modules = code
+        .to_colors()
+        .into_iter()
+        .map(|c| c == qrcode::Color::Dark)
+        .collect();
+    Ok((size, modules))
+}
+
+pub fn generate_pairing_qr_svg_with_ts(
+    url: &str,
+    pin: &str,
+    tailscale_url: Option<&str>,
+) -> Result<String, String> {
+    let payload = build_pairing_qr_payload(url, pin, tailscale_url);
     generate_qr_svg_raw(&payload)
 }
 
@@ -593,6 +613,20 @@ mod tests {
     fn test_qr_svg_generation() {
         let svg = generate_pairing_qr_svg("http://192.168.1.25:8765", "482910").unwrap();
         assert!(svg.contains("<svg"));
+    }
+
+    #[test]
+    fn test_qr_matrix_generation() {
+        let payload = build_pairing_qr_payload(
+            "http://192.168.1.25:8765",
+            "482910",
+            Some("http://100.64.0.9:8765"),
+        );
+        let (size, modules) = generate_qr_matrix(&payload).unwrap();
+        assert!(size >= 21);
+        assert_eq!(modules.len(), size * size);
+        assert!(modules.iter().any(|&b| b));
+        assert!(modules.iter().any(|&b| !b));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
@@ -9,8 +9,9 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use zip::ZipArchive;
 
-use crate::config::{app_data_dir, load_or_default_config};
+use crate::config::{load_or_default_config, updates_data_dir};
 use crate::i18n::Lang;
 use crate::win::{rename_retrying, run_hidden_powershell};
 use crate::{APP_VERSION, GITHUB_RELEASES_LATEST_URL, GITHUB_RELEASES_PAGE_URL};
@@ -198,7 +199,7 @@ pub struct UpdateCheckResult {
 }
 
 pub fn updates_dir() -> PathBuf {
-    app_data_dir().join("updates")
+    updates_data_dir()
 }
 
 pub fn cleanup_old_updates(keep_file: Option<&Path>) {
@@ -236,16 +237,29 @@ pub fn validate_download_url(url: &str, allow_localhost_http: bool) -> Result<()
 }
 
 pub fn select_pc_setup_asset(assets: &[GitHubAssetDto]) -> Option<&GitHubAssetDto> {
-    let exe_assets: Vec<&GitHubAssetDto> = assets
+    let candidates: Vec<&GitHubAssetDto> = assets
         .iter()
-        .filter(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        .filter(|a| {
+            let low = a.name.to_ascii_lowercase();
+            (low.ends_with(".zip") && (low.contains("portable") || low.contains("gravity")))
+                || low.ends_with(".exe")
+        })
         .collect();
-    if exe_assets.is_empty() {
+    if candidates.is_empty() {
         return None;
     }
 
     let score = |name: &str| -> u8 {
         let low = name.to_ascii_lowercase();
+        if low.ends_with(".zip") && low.contains("gravity") && low.contains("portable") {
+            return 10;
+        }
+        if low.ends_with(".zip") && low.contains("portable") {
+            return 9;
+        }
+        if low.ends_with(".zip") && low.contains("gravity") {
+            return 8;
+        }
         if low == "gravity-remote-setup.exe"
             || low == "gravity.remote.setup.exe"
             || low == "gravity remote setup.exe"
@@ -261,7 +275,7 @@ pub fn select_pc_setup_asset(assets: &[GitHubAssetDto]) -> Option<&GitHubAssetDt
         1
     };
 
-    exe_assets.into_iter().max_by_key(|a| score(&a.name))
+    candidates.into_iter().max_by_key(|a| score(&a.name))
 }
 
 pub fn select_checksum_asset<'a>(
@@ -431,7 +445,7 @@ pub fn verify_downloaded_setup_exe(
     )
 }
 
-pub fn verify_downloaded_setup_exe_with_sig(
+pub fn verify_downloaded_portable_zip_with_sig(
     path: &Path,
     expected_sha256: Option<&str>,
     expected_signature: Option<&str>,
@@ -440,27 +454,43 @@ pub fn verify_downloaded_setup_exe_with_sig(
     require_signature: bool,
 ) -> Result<(), String> {
     let meta = fs::metadata(path)
-        .map_err(|e| format!("Không kiểm tra được file tải về: {}", e))?;
+        .map_err(|e| format!("Không kiểm tra được file ZIP tải về: {}", e))?;
     if meta.len() < min_size_bytes {
         let _ = fs::remove_file(path);
         return Err(format!(
-            "File cài đặt tải về quá nhỏ ({} bytes < {} bytes).",
+            "Gói Portable ZIP tải về quá nhỏ ({} bytes < {} bytes).",
             meta.len(),
             min_size_bytes
         ));
     }
 
-    let mut header = [0u8; 2];
-    let mut f = File::open(path).map_err(|e| format!("Không mở được file tải về: {}", e))?;
+    let mut header = [0u8; 4];
+    let mut f = File::open(path).map_err(|e| format!("Không mở được file ZIP tải về: {}", e))?;
     f.read_exact(&mut header)
-        .map_err(|e| format!("Không đọc được header file: {}", e))?;
+        .map_err(|e| format!("Không đọc được header ZIP: {}", e))?;
     drop(f);
 
-    if &header != b"MZ" {
+    if &header != b"PK\x03\x04" {
         let _ = fs::remove_file(path);
-        return Err("File tải về không phải tệp thực thi Windows PE hợp lệ (thiếu MZ header).".to_string());
+        return Err("Tệp tải về không phải định dạng ZIP hợp lệ (thiếu magic PK\\x03\\x04).".to_string());
     }
 
+    verify_sha_and_sig_common(
+        path,
+        expected_sha256,
+        expected_signature,
+        pubkey_hex,
+        require_signature,
+    )
+}
+
+fn verify_sha_and_sig_common(
+    path: &Path,
+    expected_sha256: Option<&str>,
+    expected_signature: Option<&str>,
+    pubkey_hex: Option<&str>,
+    require_signature: bool,
+) -> Result<(), String> {
     let actual_sha = if expected_sha256.is_some() || expected_signature.is_some() || require_signature {
         Some(sha256_file(path)?)
     } else {
@@ -505,6 +535,217 @@ pub fn verify_downloaded_setup_exe_with_sig(
     }
 
     Ok(())
+}
+
+/// Safely extracts a Portable ZIP into `stage_dir` with strict Zip-Slip, drive-prefix, and symlink guards (`EC-105`),
+/// returning the path to the verified Windows PE (`MZ`) executable (`GravityRemote.exe` or setup exe).
+pub fn extract_portable_zip_safe(zip_path: &Path, stage_dir: &Path) -> Result<PathBuf, String> {
+    if stage_dir.exists() {
+        let _ = fs::remove_dir_all(stage_dir);
+    }
+    fs::create_dir_all(stage_dir)
+        .map_err(|e| format!("Không tạo được thư mục staging giải nén: {}", e))?;
+
+    let file = File::open(zip_path)
+        .map_err(|e| format!("Không mở được gói ZIP {}: {}", zip_path.display(), e))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| format!("Gói ZIP bị lỗi hoặc không hợp lệ: {}", e))?;
+
+    let mut found_exe: Option<PathBuf> = None;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Lỗi đọc mục ZIP #{}: {}", i, e))?;
+        let raw_name = entry.name().to_string();
+
+        if raw_name.contains('\0')
+            || raw_name.contains("..")
+            || raw_name.starts_with('/')
+            || raw_name.starts_with('\\')
+            || raw_name.contains(':')
+        {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(format!("Phát hiện đường dẫn ZIP nguy hiểm (Zip-Slip): '{}'", raw_name));
+        }
+
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                let _ = fs::remove_dir_all(stage_dir);
+                return Err(format!("Chặn symlink không an toàn trong gói ZIP: '{}'", raw_name));
+            }
+        }
+
+        let Some(enclosed) = entry.enclosed_name() else {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(format!("Đường dẫn ZIP không hợp lệ: '{}'", raw_name));
+        };
+        if enclosed
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(format!("Đường dẫn ZIP vượt ra ngoài thư mục đích: '{}'", raw_name));
+        }
+
+        let out_path = stage_dir.join(enclosed);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Không tạo được thư mục con {}: {}", out_path.display(), e))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Không tạo được thư mục cha {}: {}", parent.display(), e))?;
+            }
+            let mut out_file = File::create(&out_path)
+                .map_err(|e| format!("Không tạo được file giải nén {}: {}", out_path.display(), e))?;
+            std::io::copy(&mut entry, &mut out_file)
+                .map_err(|e| format!("Lỗi giải nén {}: {}", out_path.display(), e))?;
+
+            let fname_low = out_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if fname_low == "gravityremote.exe"
+                || (found_exe.is_none() && fname_low.ends_with(".exe") && fname_low.contains("gravity"))
+            {
+                found_exe = Some(out_path);
+            }
+        }
+    }
+
+    let exe = found_exe.ok_or_else(|| {
+        let _ = fs::remove_dir_all(stage_dir);
+        "Không tìm thấy GravityRemote.exe trong gói Portable ZIP.".to_string()
+    })?;
+
+    let mut hdr = [0u8; 2];
+    let mut f = File::open(&exe).map_err(|e| format!("Không mở được executable giải nén: {}", e))?;
+    f.read_exact(&mut hdr)
+        .map_err(|e| format!("Không đọc được header executable: {}", e))?;
+    if &hdr != b"MZ" {
+        let _ = fs::remove_dir_all(stage_dir);
+        return Err("File GravityRemote.exe trong ZIP thiếu MZ PE header hợp lệ.".to_string());
+    }
+
+    Ok(exe)
+}
+
+#[derive(Debug, Clone)]
+pub struct StagedUpdateArtifact {
+    pub exe_path: PathBuf,
+    pub is_portable_zip: bool,
+    pub stage_dir: Option<PathBuf>,
+}
+
+pub fn download_and_stage_pc_update(
+    info: &UpdateCheckResult,
+    allow_localhost_http: bool,
+    min_size_bytes: u64,
+) -> Result<StagedUpdateArtifact, String> {
+    let url = info
+        .asset_url
+        .as_deref()
+        .ok_or_else(|| "Bản phát hành không có gói Portable ZIP hoặc tệp Windows.".to_string())?;
+    validate_download_url(url, allow_localhost_http)?;
+
+    let dir = updates_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục updates: {}", e))?;
+
+    let safe_ver: String = info
+        .latest_version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let is_zip = info
+        .asset_name
+        .as_deref()
+        .unwrap_or(url)
+        .to_ascii_lowercase()
+        .contains(".zip");
+
+    if is_zip {
+        let zip_path = dir.join(format!("GravityRemote-PC-{}-win64-portable.zip", safe_ver));
+        let part_path = dir.join(format!("GravityRemote-PC-{}-win64-portable.zip.part", safe_ver));
+        let stage_dir = dir.join(format!("stage-{}", safe_ver));
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_file(&zip_path);
+
+        download_url_to_file(url, &part_path, &info.current_version, Duration::from_secs(180))
+            .map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                format!("Lỗi tải bản cập nhật ZIP: {}", e)
+            })?;
+
+        verify_downloaded_portable_zip_with_sig(
+            &part_path,
+            info.expected_sha256.as_deref(),
+            info.expected_signature.as_deref(),
+            RELEASE_SIGNING_PUBKEY_HEX,
+            min_size_bytes,
+            false,
+        )?;
+
+        rename_retrying(&part_path, &zip_path).map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            format!("Không lưu được gói ZIP cập nhật: {}", e)
+        })?;
+
+        let exe_path = extract_portable_zip_safe(&zip_path, &stage_dir)?;
+        cleanup_old_updates(Some(&zip_path));
+        Ok(StagedUpdateArtifact {
+            exe_path,
+            is_portable_zip: true,
+            stage_dir: Some(stage_dir),
+        })
+    } else {
+        let exe_path = download_pc_update_installer(info, allow_localhost_http, min_size_bytes)?;
+        Ok(StagedUpdateArtifact {
+            exe_path,
+            is_portable_zip: false,
+            stage_dir: None,
+        })
+    }
+}
+
+pub fn verify_downloaded_setup_exe_with_sig(
+    path: &Path,
+    expected_sha256: Option<&str>,
+    expected_signature: Option<&str>,
+    pubkey_hex: Option<&str>,
+    min_size_bytes: u64,
+    require_signature: bool,
+) -> Result<(), String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Không kiểm tra được file tải về: {}", e))?;
+    if meta.len() < min_size_bytes {
+        let _ = fs::remove_file(path);
+        return Err(format!(
+            "File cài đặt tải về quá nhỏ ({} bytes < {} bytes).",
+            meta.len(),
+            min_size_bytes
+        ));
+    }
+
+    let mut header = [0u8; 2];
+    let mut f = File::open(path).map_err(|e| format!("Không mở được file tải về: {}", e))?;
+    f.read_exact(&mut header)
+        .map_err(|e| format!("Không đọc được header file: {}", e))?;
+    drop(f);
+
+    if &header != b"MZ" {
+        let _ = fs::remove_file(path);
+        return Err("File tải về không phải tệp thực thi Windows PE hợp lệ (thiếu MZ header).".to_string());
+    }
+
+    verify_sha_and_sig_common(
+        path,
+        expected_sha256,
+        expected_signature,
+        pubkey_hex,
+        require_signature,
+    )
 }
 
 pub fn check_for_pc_update() -> Result<UpdateCheckResult, String> {
@@ -1117,5 +1358,79 @@ mod tests {
         )
         .is_err());
         assert!(!exe_path.exists());
+    }
+
+    #[test]
+    fn test_portable_zip_selection_and_zip_slip_guard() {
+        use zip::write::SimpleFileOptions;
+
+        let assets = vec![
+            GitHubAssetDto {
+                name: "Gravity-Remote-Setup.exe".to_string(),
+                browser_download_url: "https://github.com/Tiendat99/GravityRemote/releases/download/v2.5.0/Gravity-Remote-Setup.exe".to_string(),
+                size: 18_000_000,
+                content_type: None,
+                digest: None,
+            },
+            GitHubAssetDto {
+                name: "GravityRemote-PC-v2.5.0-win64-portable.zip".to_string(),
+                browser_download_url: "https://github.com/Tiendat99/GravityRemote/releases/download/v2.5.0/GravityRemote-PC-v2.5.0-win64-portable.zip".to_string(),
+                size: 9_000_000,
+                content_type: None,
+                digest: None,
+            },
+        ];
+        let picked = select_pc_setup_asset(&assets).unwrap();
+        assert_eq!(picked.name, "GravityRemote-PC-v2.5.0-win64-portable.zip");
+
+        let dir = std::env::temp_dir().join(format!(
+            "gr_zip_test_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Zip-Slip attack archive must be rejected cleanly
+        let evil_zip = dir.join("evil.zip");
+        {
+            let f = File::create(&evil_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("../../evil.exe", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(b"MZevil").unwrap();
+            zw.finish().unwrap();
+        }
+        let stage_evil = dir.join("stage_evil");
+        assert!(extract_portable_zip_safe(&evil_zip, &stage_evil).is_err());
+
+        // 2. Valid portable ZIP extracts cleanly and verifies MZ header
+        let good_zip = dir.join("good.zip");
+        {
+            let f = File::create(&good_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file(
+                "GravityRemote-PC-v2.5.0-win64-portable/GravityRemote.exe",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zw.write_all(b"MZ\x90\x00portable").unwrap();
+            zw.start_file(
+                "GravityRemote-PC-v2.5.0-win64-portable/README-PORTABLE.txt",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zw.write_all(b"Portable guide").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(verify_downloaded_portable_zip_with_sig(&good_zip, None, None, None, 16, false).is_ok());
+        let stage_good = dir.join("stage_good");
+        let extracted_exe = extract_portable_zip_safe(&good_zip, &stage_good).unwrap();
+        assert!(extracted_exe.is_file());
+        assert_eq!(
+            extracted_exe.file_name().and_then(|n| n.to_str()),
+            Some("GravityRemote.exe")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

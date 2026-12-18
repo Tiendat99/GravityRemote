@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,9 +29,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -38,6 +41,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.paneTitle
@@ -275,6 +283,7 @@ private fun GravityMainShell(
     val activeProviderId by coordinator.activeProviderId.collectAsState()
     val activeProjectId by coordinator.activeProjectId.collectAsState()
     val pcStates by coordinator.pcStates.collectAsState()
+    val sessionStates by coordinator.sessionStates.collectAsState()
     val conversations by coordinator.conversations.collectAsState()
     val settings by coordinator.settings.collectAsState()
     val workspaceState by coordinator.workspaceState.collectAsState()
@@ -478,6 +487,20 @@ private fun GravityMainShell(
                         )
                     }
                 }
+
+                val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                val isEmptyChatHero = activeSessionKey?.let { sessionStates[it]?.chatItems.isNullOrEmpty() } ?: true
+                val showFloatingNav = !isImeVisible && (
+                    currentView in setOf(SecondaryView.PCS, SecondaryView.DIFF, SecondaryView.USAGE) ||
+                        (currentView == SecondaryView.CHAT && isEmptyChatHero)
+                    )
+                if (showFloatingNav) {
+                    FloatingPillBottomNav(
+                        currentView = currentView,
+                        isVietnamese = strings.isVietnamese,
+                        onSelectView = { currentView = it },
+                    )
+                }
             }
         }
 
@@ -609,6 +632,7 @@ private fun GravityMainShell(
                         currentView = SecondaryView.SETTINGS
                         drawerOpen = false
                     },
+                    onCloseDrawer = { drawerOpen = false },
                     activeProjectId = activeProject?.id,
                     onOpenProjectManager = {
                         drawerOpen = false
@@ -639,6 +663,66 @@ private fun GravityMainShell(
                     projectManagerPcId = null
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun FloatingPillBottomNav(
+    currentView: SecondaryView,
+    isVietnamese: Boolean,
+    onSelectView: (SecondaryView) -> Unit,
+) {
+    val palette = GravityTheme.colors
+    val items = listOf(
+        Triple(SecondaryView.CHAT, Icons.Outlined.ChatBubbleOutline, "Chat"),
+        Triple(SecondaryView.PCS, Icons.Outlined.Computer, "PC"),
+        Triple(SecondaryView.DIFF, Icons.Outlined.Code, "Code"),
+        Triple(SecondaryView.USAGE, Icons.Outlined.DataUsage, if (isVietnamese) "Hạn mức" else "Usage"),
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(99.dp))
+                .background(palette.panelSurface)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { (view, icon, label) ->
+                val selected = currentView == view
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (selected) palette.panelElevated else Color.Transparent)
+                        .clickable { onSelectView(view) }
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (selected) palette.textPrimary else palette.textMuted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    if (selected) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }

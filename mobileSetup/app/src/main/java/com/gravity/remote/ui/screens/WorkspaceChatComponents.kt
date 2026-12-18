@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -109,6 +110,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -144,6 +146,7 @@ import com.gravity.remote.data.model.ProjectDto
 import com.gravity.remote.data.model.PromptImageAttachment
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.data.remote.SessionStreamStore
 import com.gravity.remote.data.remote.WsConnectionState
 import com.gravity.remote.discovery.QrPayloadParser
 import com.gravity.remote.ui.components.ApprovalBannerCard
@@ -152,6 +155,7 @@ import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.InlineLoadingBanner
+import com.gravity.remote.ui.components.InlineMarkdownChoiceBar
 import com.gravity.remote.ui.components.InteractiveChoiceCard
 import com.gravity.remote.ui.components.LivePlanChecklistCard
 import com.gravity.remote.ui.components.MarkdownCodeView
@@ -161,9 +165,11 @@ import com.gravity.remote.ui.components.QrScannerDialog
 import com.gravity.remote.ui.components.RemoteAuthImage
 import com.gravity.remote.ui.components.ResourceCardView
 import com.gravity.remote.ui.components.SessionControlSheet
+import com.gravity.remote.ui.components.extractBracketedChoices
 import com.gravity.remote.ui.components.extractQuickReplySuggestions
 import com.gravity.remote.ui.components.formatTurnStats
 import com.gravity.remote.ui.components.parseFileLinkUri
+import com.gravity.remote.ui.components.splitBracketedChoices
 import com.gravity.remote.ui.components.stripMarkdownToPlainText
 import com.gravity.remote.ui.i18n.GravityStrings
 import com.gravity.remote.ui.theme.GravityTheme
@@ -245,8 +251,16 @@ fun collapseChatDisplayItems(items: List<ChatItem>): List<DisplayChatRow> {
         buffer.clear()
     }
 
+    val seenChoiceFingerprints = HashSet<String>()
     for (item in items) {
-        if (item is ChatItem.ThoughtBlock || item is ChatItem.ToolCallItem) {
+        if (item is ChatItem.ChoicePrompt) {
+            val cleanQs = SessionStreamStore.sanitizeChoiceQuestions(item.questions)
+            if (cleanQs.isEmpty()) continue
+            val fp = SessionStreamStore.choicePromptFingerprint(item.callId, cleanQs)
+            if (!seenChoiceFingerprints.add(fp)) continue
+            flushBuffer()
+            out += DisplayChatRow.SingleItem(item.copy(questions = cleanQs), id = uniqueId(item.id))
+        } else if (item is ChatItem.ThoughtBlock || item is ChatItem.ToolCallItem) {
             buffer += item
         } else {
             flushBuffer()
@@ -547,126 +561,158 @@ internal fun EmptyNewChatHero(
     onOpenProjectOrControl: () -> Unit,
     onWakePc: () -> Unit,
     onStarterPrompt: (String) -> Unit,
+    lastConversationPointer: String? = null,
+    onRetryPc: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
-    Column(
-        modifier = modifier.padding(horizontal = 24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_brand_logo),
-            contentDescription = strings.appName,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)),
+    val glowModifier = if (palette.isDark) {
+        Modifier.background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color(0x18152C5E),
+                    Color(0x2E11224D),
+                ),
+            ),
         )
-        Spacer(Modifier.height(16.dp))
+    } else {
+        Modifier
+    }
+    Box(modifier = modifier.then(glowModifier)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_logo),
+                contentDescription = strings.appName,
+                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)),
+            )
+            Spacer(Modifier.height(16.dp))
 
-        if (pcState == null) {
-            Text(
-                text = strings.heroWelcomeNoPc,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = strings.heroSubtitleNoPc,
-                fontSize = 14.sp,
-                color = palette.textSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(22.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GravityPrimaryButton(onClick = onScanQr) {
-                    Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.scanQr, maxLines = 1, softWrap = false)
-                }
-                GravityOutlinedButton(onClick = onOpenPcs) {
-                    Icon(Icons.Outlined.Wifi, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.findPc, maxLines = 1, softWrap = false)
-                }
-            }
-        } else {
-            Text(
-                text = strings.heroGreeting,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(10.dp))
-
-            val projLabel = buildString {
-                append(activeProjectName ?: strings.noProjectSelected)
-                if (!activeBranch.isNullOrBlank()) append(" ($activeBranch)")
-                append(" · ${pcState.profile.displayName}")
-            }
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(palette.panelSurface)
-                    .clickable(onClick = onOpenProjectOrControl)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+            if (pcState == null) {
                 Text(
-                    text = projLabel,
-                    fontSize = 12.sp,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = strings.heroWelcomeNoPc,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    textAlign = TextAlign.Center,
                 )
-            }
-
-            if (!pcState.isOnline && !pcState.profile.macAddress.isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
-                GravityOutlinedButton(onClick = onWakePc) {
-                    Text(strings.wakePc, fontSize = 12.5.sp, color = palette.accent, maxLines = 1, softWrap = false)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = strings.heroSubtitleNoPc,
+                    fontSize = 14.sp,
+                    color = palette.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(22.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GravityPrimaryButton(onClick = onScanQr) {
+                        Icon(Icons.Outlined.QrCodeScanner, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.scanQr, maxLines = 1, softWrap = false)
+                    }
+                    GravityOutlinedButton(onClick = onOpenPcs) {
+                        Icon(Icons.Outlined.Wifi, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.findPc, maxLines = 1, softWrap = false)
+                    }
                 }
-            }
+            } else {
+                Text(
+                    text = strings.heroGreeting,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    textAlign = TextAlign.Center,
+                )
 
-            Spacer(Modifier.height(26.dp))
-            val starters = listOf(
-                strings.starterStatusLabel to strings.starterStatusPrompt,
-                strings.starterTestLabel to strings.starterTestPrompt,
-                strings.starterReviewLabel to strings.starterReviewPrompt,
-                strings.starterExplainLabel to strings.starterExplainPrompt,
-            )
-            Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                starters.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (!pcState.isOnline) {
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.panelSurface)
+                            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        pair.forEach { (label, prompt) ->
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(palette.panelSurface)
-                                    .clickable { onStarterPrompt(prompt) }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                            ) {
+                        Text(
+                            text = if (strings.isVietnamese) {
+                                "PC Ngoại tuyến · ${pcState.profile.displayName}"
+                            } else {
+                                "PC Offline · ${pcState.profile.displayName}"
+                            },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.warn,
+                        )
+                        if (!lastConversationPointer.isNullOrBlank()) {
+                            Text(
+                                text = if (strings.isVietnamese) {
+                                    "Hội thoại gần nhất trên PC: $lastConversationPointer"
+                                } else {
+                                    "Last conversation on PC: $lastConversationPointer"
+                                },
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GravityOutlinedButton(onClick = onRetryPc) {
                                 Text(
-                                    text = label,
+                                    text = if (strings.isVietnamese) "Thử lại" else "Retry",
                                     fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
+                            if (!pcState.profile.macAddress.isNullOrBlank()) {
+                                GravityPrimaryButton(onClick = onWakePc) {
+                                    Text(
+                                        text = strings.wakePc,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+                val starters = listOf(
+                    strings.starterStatusLabel to strings.starterStatusPrompt,
+                    strings.starterTestLabel to strings.starterTestPrompt,
+                    strings.starterReviewLabel to strings.starterReviewPrompt,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    starters.forEach { (label, prompt) ->
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.panelSurface)
+                                .clickable { onStarterPrompt(prompt) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                        )
                     }
                 }
             }
@@ -682,6 +728,8 @@ internal fun ChatItemView(
     mediaBaseUrl: String? = null,
     accessToken: String? = null,
     httpClient: OkHttpClient? = null,
+    showInlineChoices: Boolean = false,
+    onPickInlineChoice: ((String) -> Unit)? = null,
     onOpenFileLink: ((ParsedFileLink) -> Unit)? = null,
     onSubmitChoice: ((String, String) -> Unit)? = null,
     onRetryPrompt: (() -> Unit)? = null,
@@ -770,19 +818,34 @@ internal fun ChatItemView(
             }
         }
         is ChatItem.AssistantMessage -> {
+            val splitChoices = remember(item.text, showInlineChoices, item.isStreaming) {
+                if (showInlineChoices && !item.isStreaming && onPickInlineChoice != null) {
+                    splitBracketedChoices(item.text)
+                } else null
+            }
+            val displayMarkdown = splitChoices?.bodyMarkdown ?: item.text
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MarkdownCodeView(
-                    markdown = item.text,
-                    codeFontSizeSp = codeFontSizeSp,
-                    isStreaming = item.isStreaming,
-                    onOpenFileLink = onOpenFileLink,
-                    mediaBaseUrl = mediaBaseUrl,
-                    accessToken = accessToken,
-                    httpClient = httpClient,
-                )
+                if (displayMarkdown.isNotBlank()) {
+                    MarkdownCodeView(
+                        markdown = displayMarkdown,
+                        codeFontSizeSp = codeFontSizeSp,
+                        isStreaming = item.isStreaming,
+                        onOpenFileLink = onOpenFileLink,
+                        mediaBaseUrl = mediaBaseUrl,
+                        accessToken = accessToken,
+                        httpClient = httpClient,
+                    )
+                }
+                if (splitChoices != null && splitChoices.options.isNotEmpty() && onPickInlineChoice != null) {
+                    InlineMarkdownChoiceBar(
+                        options = splitChoices.options,
+                        onPick = { picked -> onPickInlineChoice("[${picked.index}] ${picked.text}") },
+                        onSubmitCustom = onPickInlineChoice,
+                    )
+                }
                 if (!item.isStreaming && item.text.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -791,27 +854,14 @@ internal fun ChatItemView(
                     ) {
                         IconButton(
                             onClick = { onCopy(item.text) },
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = strings.copyCd, tint = palette.textMuted, modifier = Modifier.size(16.dp))
-                        }
-                        if (onCopyPlain != null) {
-                            IconButton(
-                                onClick = { onCopyPlain(item.text) },
-                                modifier = Modifier.size(44.dp),
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.Subject,
-                                    contentDescription = if (strings.isVietnamese) "Chép văn bản thuần" else "Copy plain text",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
                         }
                         if (onRetryPrompt != null) {
                             IconButton(
                                 onClick = onRetryPrompt,
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "Retry", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                             }
@@ -819,7 +869,7 @@ internal fun ChatItemView(
                         if (onOpenMessageActions != null) {
                             IconButton(
                                 onClick = { onOpenMessageActions(false, item.text) },
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.MoreHoriz,
@@ -828,50 +878,6 @@ internal fun ChatItemView(
                                     modifier = Modifier.size(17.dp),
                                 )
                             }
-                        }
-                        if (onExportMarkdown != null) {
-                            IconButton(
-                                onClick = onExportMarkdown,
-                                modifier = Modifier.size(44.dp),
-                            ) {
-                                Icon(Icons.Outlined.Download, contentDescription = "Export Markdown", tint = palette.textMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        if (onAskAside != null) {
-                            Text(
-                                text = if (strings.isVietnamese) "Hỏi phụ" else "Aside",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onAskAside(item.text.take(220)) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
-                        }
-                        if (onBreakDown != null) {
-                            Text(
-                                text = "Break down",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textSecondary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onBreakDown(item.text.take(220)) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
-                        }
-                        if (onForkTurn != null) {
-                            Text(
-                                text = "Fork",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textSecondary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onForkTurn)
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
                         }
                         val turnStats = formatTurnStats(item.durationMs, item.text.length)
                         if (turnStats != null) {
@@ -983,6 +989,9 @@ internal fun MessageActionBottomSheet(
     onSelectText: () -> Unit,
     onEditResend: (() -> Unit)?,
     onQuoteReply: () -> Unit,
+    onAskAside: (() -> Unit)? = null,
+    onBreakDown: (() -> Unit)? = null,
+    onForkTurn: (() -> Unit)? = null,
     onExportSession: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -990,15 +999,18 @@ internal fun MessageActionBottomSheet(
     val strings = GravityStrings.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = palette.panelSurface,
         contentColor = palette.textPrimary,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = if (isUserMessage) {
@@ -1018,6 +1030,15 @@ internal fun MessageActionBottomSheet(
                 MessageActionRow(Icons.Outlined.Edit, if (strings.isVietnamese) "Chỉnh sửa & gửi lại" else "Edit & resend", onEditResend)
             }
             MessageActionRow(Icons.Outlined.FormatQuote, if (strings.isVietnamese) "Trích dẫn trả lời" else "Quote reply", onQuoteReply)
+            if (onAskAside != null) {
+                MessageActionRow(Icons.Outlined.Search, if (strings.isVietnamese) "Hỏi phụ về đoạn này" else "Ask aside", onAskAside)
+            }
+            if (onBreakDown != null) {
+                MessageActionRow(Icons.Outlined.Bolt, "Break down", onBreakDown)
+            }
+            if (onForkTurn != null) {
+                MessageActionRow(Icons.Outlined.Code, if (strings.isVietnamese) "Nhân bản (Fork) từ lượt này" else "Fork from this turn", onForkTurn)
+            }
             if (onExportSession != null) {
                 MessageActionRow(Icons.Outlined.Download, if (strings.isVietnamese) "Xuất cuộc trò chuyện (.md)" else "Export chat (.md)", onExportSession)
             }
@@ -1035,10 +1056,10 @@ private fun MessageActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
