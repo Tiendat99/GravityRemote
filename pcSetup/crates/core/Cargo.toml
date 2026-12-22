@@ -9,7 +9,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.8"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
