@@ -158,8 +158,12 @@ class MainActivity : ComponentActivity() {
                     SideEffect {
                         val window = (view.context as? android.app.Activity)?.window
                         if (window != null) {
-                            window.statusBarColor = palette.bgCanvas.toArgb()
-                            window.navigationBarColor = palette.bgCanvas.toArgb()
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                                @Suppress("DEPRECATION")
+                                window.statusBarColor = palette.bgCanvas.toArgb()
+                                @Suppress("DEPRECATION")
+                                window.navigationBarColor = palette.bgCanvas.toArgb()
+                            }
                             val controller = WindowCompat.getInsetsController(window, view)
                             controller.isAppearanceLightStatusBars = !isDark
                             controller.isAppearanceLightNavigationBars = !isDark
@@ -489,11 +493,8 @@ private fun GravityMainShell(
                 }
 
                 val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-                val isEmptyChatHero = activeSessionKey?.let { sessionStates[it]?.chatItems.isNullOrEmpty() } ?: true
-                val showFloatingNav = !isImeVisible && (
-                    currentView in setOf(SecondaryView.PCS, SecondaryView.DIFF, SecondaryView.USAGE) ||
-                        (currentView == SecondaryView.CHAT && isEmptyChatHero)
-                    )
+                val showFloatingNav = !isImeVisible &&
+                    currentView in setOf(SecondaryView.PCS, SecondaryView.DIFF, SecondaryView.USAGE)
                 if (showFloatingNav) {
                     FloatingPillBottomNav(
                         currentView = currentView,

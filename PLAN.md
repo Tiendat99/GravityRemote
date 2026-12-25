@@ -1,6 +1,6 @@
-# KẾ HOẠCH TỐI ƯU & MỞ RỘNG DỰ ÁN: **REMOTE-ANTIGRAVITY (GRAVITY REMOTE v2)**
+# KẾ HOẠCH CHIẾN LƯỢC & LỘ TRÌNH DỰ ÁN: **GRAVITY REMOTE — CROSS-VENDOR AI WORKSTATION COCKPIT (`v3.0.0`)**
 
-> **Trạng thái hiện tại (`v2.5.0` ✅ Đã hoàn tất 6/6 Giai đoạn `v2.0.0 → v2.5.0` · `Sprint 13–29` · `EC-43..EC-124`):**
+> **Trạng thái hiện tại (`v2.5.0` ✅ Đã hoàn tất 6/6 Giai đoạn `v2.0.0 → v2.5.0` · `Sprint 13–29` · `EC-43..EC-124` · Đang xoay trục sang `v3.0.0` / `Sprint 30`):**
 > - **Repository chính thức (`Tiendat99/GravityRemote`):** Đã hoàn tất toàn bộ 12 Giai đoạn (`v1.0.0 → v2.5.0` / `Sprint 1–29` / `EC-01..EC-124`), CI/CD GitHub Actions (`pc-ci.yml`, `android-ci.yml`, `release.yml`), phát hành PC Portable ZIP + Android APK qua GitHub Releases.
 > - **PC (`pcSetup/` — Rust Workspace):**
 >   - `crates/core`: `i18n.rs`, `updater.rs`, `diagnostics.rs` (kèm trạng thái 3 CLI `providers`), `config.rs` (`default_provider`, `providers`, `max_live_sessions` alias, `default_provider` trên project), `win.rs` (`ProcessJobObject` + `SingleInstanceGuard` + `SHQueryUserNotificationState` + Win32 native Registry PATH reader không dùng PowerShell + **`FocusPowerGuard` thread-affine `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` & `SC_MONITORPOWER` *(nâng cấp ở `v2.5.0` / Sprint 26: bỏ `SC_MONITORPOWER` gây Modern Standby S0ix Sleep, thay bằng `PowerCreateRequest` + Black Screen Overlay tùy chọn)* + `ProcessPriorityMode`**), `network.rs` (Win32 `GetAdaptersAddresses`), `acp.rs` (**đọc trực tiếp `conversation_summaries.db` qua `rusqlite` in-process < 3ms, 0 subprocess**), `agy.rs`, và đầy đủ tầng **`providers/{mod,antigravity,claude,codex,registry}.rs`** (`ProviderId`, `ProviderEvent`, `ProviderDriver`, `ProviderRegistry`, `ClaudeProcess` stream-json hai chiều, `CodexAppServerProcess` JSON-RPC 2.0 + fallback `codex exec --json`, đọc lịch sử 0-subprocess và quét capabilities cho cả 3 CLI).
@@ -22,12 +22,13 @@
 > 6. ~~**Phân phối Host PC dạng `.exe` cài vào `%LOCALAPPDATA%` thay vì Portable ZIP tự chứa**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 26** (`GravityRemote-PC-v2.5.0-win64-portable.zip`, `data/host_status.json`, In-Place ZIP Self-Update).
 > 7. ~~**Vẫn tồn tại luồng kết nối nhập tay / PIN 6 số & PC Setup chưa phát QR v2**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 28** (khóa `POST /api/pair` trả `410 Gone`, thuần QR `gravity://pair/v2` + chọn ảnh từ thư viện, Web PWA `#pair=` Magic-Link + SAS 6 ký tự).
 > 8. ~~**Selection Option bị trùng lặp (dup) & lỗi hiển thị + UI Mobile/PC cần tối giản chuẩn thực chiến**~~ → **ĐÃ XỬ LÝ XONG ở Sprint 29** (`InteractiveChoiceCard` + `InlineMarkdownChoiceBar` chống dup, OLED Obsidian UI tối giản, Native GPUI PC App).
+> 9. **Google phát hành Antigravity Mobile chính chủ (21/12/2026):** Xoay trục toàn diện sang **“Cross-Vendor AI Workstation Cockpit” (`v3.0.0` · Giai đoạn 13 / `Sprint 30–33`)** — `Sprint 30` đang triển khai.
 
 ---
 
-## Tổng quan Lộ trình Tiếp theo (6 Giai đoạn · `Sprint 13 → Sprint 29` · `EC-43 → EC-124`)
+## Tổng quan Lộ trình Tiếp theo (7 Giai đoạn · `Sprint 13 → Sprint 33` · `EC-43 → EC-136`)
 
-> **Lưu ý bản quyền tham chiếu:** Các nâng cấp kiến trúc từ `Sprint 16–29` được thiết kế **clean-room bằng Rust + Kotlin** dựa trên giao thức chuẩn mở (ACP, Claude `stream-json`, Codex `app-server`, MCP Streamable HTTP, PowerShell OSC 133, Win32 Power Requests, GPUI DirectX 11/DirectWrite, Git plumbing, RFC 8291) và nguyên lý UX thực chiến — không sao chép mã nguồn dự án ngoài.
+> **Lưu ý bản quyền tham chiếu:** Các nâng cấp kiến trúc từ `Sprint 16–33` được thiết kế **clean-room bằng Rust + Kotlin** dựa trên giao thức chuẩn mở (ACP, Claude `stream-json`, Codex `app-server`, MCP Streamable HTTP, PowerShell OSC 133, Win32 Power Requests, GPUI DirectX 11/DirectWrite, Git plumbing, RFC 8291) và nguyên lý UX thực chiến — không sao chép mã nguồn dự án ngoài.
 
 | Phiên bản | Giai đoạn | Sprint | Trọng tâm chính | Phạm vi Edge Cases |
 | :--- | :--- | :---: | :--- | :---: |
@@ -39,6 +40,7 @@
 | **`v2.3.0`** *(Đã xong)* | **Giai đoạn 10 (Mục 4)** | `Sprint 21–23` ✅ | **Engine Intelligence & Mobile UX Pro:** 3-CLI Driver Hardening, Warm Pool + `corpse-adopt` + Idle Auto-Compact + `BurnForecast`, Real 3-CLI Quota + Near-Limit Triage + Warm/Cold Cost Insights, **In-App MCP Server (`127.0.0.1:0`: `wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`)**, `StatusMachine` + `PromptMirror`, **Side Chats (Asides `Simple`)**, Steer Float/Queue/Unsend, Sticky Prompt + ActionFolds, Cross-Engine Turn Fork, **Time Machine JSONL Byte-Offset + Two-Tier Rewind (FR-34 Provenance Gate)**, Guided Code Review Walk-Through (`FindingsBar` + `Branch-Safety Guard`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit & Push Diagnosis (`93/93` Rust + `93/93` Android tests across 20 suites). | `EC-80..EC-91` |
 | **`v2.4.0`** *(Đã xong)* | **Giai đoạn 11 (Mục 5)** | `Sprint 24–25` ✅ | **Automation, Smart Terminal & Multi-Session Orchestration:** Smart Run Launcher (Task/Service, URL `localhost:<port>`, `1.2s` Stdin Quick-Reply, AI Failure Diagnosis memoized), **PowerShell OSC 133 Shell Integration** (Windows ConPTY ẩn + `133;A/B/C/D;<exit>;gravity`) + Credit-Based Backpressure (`200KB/20KB`) + `$terminal` chip/MCP (`typing-guard`), **Scheduled Tasks & `/loop`** (Sleep/Wake Catch-up, `EngineHolds`, Unattended 45m Latch, Bypass Safety), Cross-Session Messaging (`#session`), Depth-1 Nested Sessions (`PeerLoopGuard` + `ask-gate`), 3-CLI Anchor-Verified Full-Text Search & Local Loopback Provider Proxy DPAPI (`103/103` Rust + `97/97` Android tests across 22 suites). | `EC-92..EC-98` |
 | **`v2.5.0`** *(Đã xong)* | **Giai đoạn 12 (Mục 6)** | `Sprint 26–29` ✅ | **Ổn định Thực chiến, Chuẩn hóa Vận hành & Tái thiết kế UI/UX Đỉnh cao:** Focus Mode chống Sleep/Modern Standby S0ix (`PowerCreateRequest` + `Black Screen Overlay` tùy chọn, bỏ `SC_MONITORPOWER`), Host PC **100% Portable ZIP** trên GitHub Releases (`GravityRemote.exe` + `data/host_status.json` + In-Place ZIP Self-Update), **PC-Authoritative Canonical History & 2-Way Sync** (xóa cache đĩa Android, đọc đủ 3 CLI + phân trang cursor + nối chat cũ & live-tail `< 1s`), **Thuần QR v2 + PWA Magic-Link**, kèm **Sprint 29**: Vá Selection Options dup + Tối giản Mobile UI (Gemini · ChatGPT · Claude Mobile) & nâng cấp PC Setup lên **Native Rust GPUI**. | `EC-99..EC-124` |
+| **`v3.0.0`** *(Đang làm Sprint 30)* | **Giai đoạn 13 (Mục 7)** | `Sprint 30–33` | **Xoay trục Chiến lược: Cross-Vendor AI Workstation Cockpit** — Trung lập hóa default provider (`effective_default_provider`), bảng so sánh vs Google Antigravity Mobile, đưa Workstation Ops lên mặt tiền, **Quota-Aware Smart Failover + Custom ACP/BYOK**, **Worktree Arena**, **Mobile File Explorer & Remote MCP Studio**. | `EC-125..EC-136` |
 
 ---
 
@@ -857,7 +859,35 @@ Không còn bất kỳ màn hình, nút bấm, hay endpoint nào cho phép gõ t
 
 ---
 
-## 7. Nguyên tắc Kiến trúc Loại trừ Có Chủ đích (Out-of-Scope Guardrails)
+## 7. Giai đoạn 13 — Xoay trục Chiến lược: Cross-Vendor AI Workstation Cockpit (`v3.0.0` · Sprint 30–33)
+
+> **Lý do xoay trục (21/12/2026):** Google đã phát hành **Google Antigravity Mobile** chính chủ (Android 14+ / iOS 26+, miễn phí, Remote Agents cloud, push gốc, diff & Google Workspace plugins). Nếu tiếp tục định vị là *"app remote control cho Antigravity"*, Gravity Remote sẽ bị đào thải.
+>
+> **Định vị lõi mới (Phương án A):** **Cross-Vendor AI Workstation Cockpit** — *"One Cockpit. Every AI CLI. Zero Cloud Lock-in."* (Giữ tên thương hiệu `Gravity Remote` / `com.gravity.remote` để bảo toàn signing & updater, thay đổi toàn bộ positioning, mặc định trung lập & kiến trúc điều hướng).
+
+### 7.1. Nguyên tắc Cắt – Giữ – Đánh gấp đôi
+- **Cắt / Dừng ngay:** Không cạnh tranh Remote Agents cloud hay Workspace plugins (Gmail/Docs/Sheets); đóng băng tính năng trang trí chat sau `Sprint 29`; gỡ vị trí độc tôn của `Antigravity` trong copy, onboarding và runtime default resolution; giữ kỷ luật **Windows-First** ở `v3.0`.
+- **Giữ nguyên:** Rust native + GPUI DX11 + Portable ZIP + Ed25519 Auto-Updater; Zero-Trust `gravity://pair/v2` + SAS + Embedded Iroh E2EE + Zero-Payload Push + Server-Side Danger Clamp; Focus Mode Anti-S0ix + Gaming Mode + WoL + `minSdk 26`.
+- **Đánh gấp đôi:** **Quota-Aware Multi-CLI Failover**, **Worktree Arena (đua 2–3 CLI song song)**, **Workstation Ops lên mặt tiền** (Files `/tree`+`/file`, PowerShell OSC 133, Git/Hunk Commit, Smart Run, Schedules), và **Sidekick Coexistence** với app Antigravity chính chủ.
+
+### 7.2. Lộ trình Triển khai Giai đoạn 13 (`Sprint 30 – Sprint 33` · `EC-125..EC-136`)
+
+| Sprint | Trọng tâm | Tệp mục tiêu chính | Tiêu chí Kiểm chứng (Gate) |
+| :--- | :--- | :--- | :--- |
+| **Sprint 30 (P0) — Tái định vị, Trung lập hóa Default Provider & Cockpit Copy/Nav** *(Đã xong ✅)* | Cập nhật `README.md`, `README.vi.md`, `PLAN.md` kèm bảng so sánh trung thực vs Google Antigravity Mobile; thêm `ProviderRegistry::resolve_effective_default()` & trả `effective_default_provider` trên `/api/health` và `/api/providers` (giữ nguyên serde `default_provider` cho tương thích ngược `EC-56`); cập nhật `SmartStartupResolver.kt` ưu tiên `effectiveDefaultProvider`; trung lập hóa toàn bộ UI copy (`AppStrings.kt`, `web_ui/index.html`, `web_ui/app.js`, GPUI `setup/src/ui/`); đưa lối tắt **Workstation Ops** (Smart Run, Git/Code, Đổi dự án) lên mặt tiền `EmptyNewChatHero`. | `README.md`, `README.vi.md`, `PLAN.md`, `pcSetup/crates/core/src/providers/registry.rs`, `pcSetup/crates/agent/src/server/{mod.rs, providers.rs}`, `pcSetup/crates/setup/src/ui/{mod.rs, overview_view.rs}`, `pcSetup/assets/web_ui/{index.html, app.js}`, `mobileSetup/.../{ApiModels.kt, SmartStartupResolver.kt, AppStrings.kt, WorkspaceChatComponents.kt, WorkspaceScreen.kt}` | `node --check`, compile Kotlin & unit tests `Sprint30CockpitPivotTest` / `test_ec125` (`EC-125..EC-127`). |
+| **Sprint 31 (P0) — Quota-Aware Smart Failover, Dọn Copy & Generic ACP/BYOK Registry** *(Đã xong ✅)* | Dọn sạch copy *"Antigravity"* đơn hãng còn sót ở `AppStrings.kt` (project sync VI/EN), `web_ui/app.js` (`providerMeta` trung lập cho custom provider + fallback pill) và GPUI (`projects_view.rs`, `app_state.rs`); thêm `classify_quota_or_rate_limit_error()` + `recommend_failover_target()` (`stats.rs`), `QuotaFailoverResolver.kt`, banner **1-Tap Switch** trong `WorkspaceStatusBanners` (`handoffActiveSession`), `pickFailoverTarget()` trên PWA; thêm `custom.rs` (`data/custom_providers.json` validator HTTPS/loopback + reserved IDs) và trả `custom_providers` + `failover_hint` trên `GET /api/providers`. | `pcSetup/crates/core/src/providers/{custom.rs, mod.rs}`, `pcSetup/crates/agent/src/{stats.rs, server/providers.rs}`, `pcSetup/crates/setup/src/ui/{projects_view.rs, app_state.rs}`, `pcSetup/assets/web_ui/app.js`, `mobileSetup/.../{QuotaFailoverResolver.kt, AppStrings.kt, WorkspaceScreen.kt, Sprint31FailoverAndCleanupTest.kt}` | `node --check`, compile Kotlin & unit tests `Sprint31FailoverAndCleanupTest` / `test_ec128` / `test_ec130` (`EC-128..EC-130`). |
+| **Sprint 32 (P1) — Worktree Arena (Đua 2–3 CLI Song Song)** *(Đã xong ✅)* | Thêm `arena.rs` & `server/arena.rs` (`GET /api/arena`, `POST /api/arena/start`, `GET/DELETE /api/arena/{id}`, `POST /api/arena/{id}/pick`): tạo `N` Git Worktree cô lập qua `create_session_with_options`, đo `files_changed` / `insertions` / `deletions` / `merge_clean` dry-run, merge nhánh thắng & prune nhánh thua; Android thêm `ArenaSheet.kt`, Arena DTOs & `GravityApiClient` methods; PWA thêm helpers `startArenaRun` / `getArenaRun` / `pickArenaWinner` / `cancelArenaRun`. | `pcSetup/crates/agent/src/{arena.rs, lib.rs, server/{arena.rs, mod.rs}}`, `pcSetup/assets/web_ui/app.js`, `mobileSetup/.../{ApiModels.kt, GravityApiClient.kt, MultiPcCoordinator.kt, ArenaSheet.kt, WorkspaceScreen.kt}` | `node --check`, compile Kotlin & unit tests `test_ec131_arena_validation_and_diff_stats` / `Sprint32And33CockpitTest` (`EC-131..EC-133`). |
+| **Sprint 33 (P1) — Mobile File Explorer, Remote MCP Studio & Cockpit Launch** *(Đã xong ✅)* | Thêm `FileExplorerSheet.kt` nối `GET /api/projects/{id}/tree` & `/file` sẵn có (lọc tìm kiếm thư mục trước + xem monospace + 1 chạm *Đưa vào prompt*); thêm `McpStudioSheet.kt` xem MCP servers, `AGENTS.md`, skills & duyệt `.mcp.json` kèm `StepUpReason.UNTRUSTED_MCP`; đưa lối tắt **Arena · Tệp · Smart Run · Git / Diff · Dự án** lên mặt tiền `EmptyNewChatHero` & `WorkspaceToolsSheet`. | `mobileSetup/.../ui/screens/{FileExplorerSheet.kt, McpStudioSheet.kt, WorkspaceChatComponents.kt, WorkspaceScreen.kt, Sprint32And33CockpitTest.kt}` | Compile Kotlin & unit tests `filterFileTreeEntries` (`EC-134..EC-136`). |
+
+### 7.3. Chỉ số Chứng minh Giá trị (Kill Metrics sau 30–60 ngày)
+1. **≥ 70%** phiên mở app hàng tuần dùng tính năng Google không có (Terminal, Git/Worktree, File Tree, Smart Run, Non-AGY CLI, Arena, Schedules).
+2. **≥ 3–5 lần/tuần** dùng Multi-CLI Handoff / Quota Failover / Arena trong công việc thật.
+3. **> 98%** kết nối `LAN/Iroh` thành công, không treo `Connecting...`.
+4. Nếu không đạt sau 60 ngày → thu gọn về **Pure Workstation Ops Companion**.
+
+---
+
+## 8. Nguyên tắc Kiến trúc Loại trừ Có Chủ đích (Out-of-Scope Guardrails)
 
 Để giữ vững triết lý cốt lõi của **Gravity Remote** (*Rust PC Agent siêu nhẹ, Zero-Lag Gaming Mode, Zero-Server E2EE, tối ưu cho Mobile*), các hướng mở rộng sau **cố ý không đưa vào lộ trình lõi**:
 1. **Không nhúng Embedded Chromium Browser CDP hay Remote Desktop Computer-Use (chiếm chuột/bàn phím Windows):** Đi ngược mục tiêu Zero-Lag/nhẹ RAM và mở rộng bề mặt rủi ro RCE không cần thiết trên máy cá nhân; thay vào đó dùng **Smart Run Service URL** + **Tailscale/Iroh** khi cần mở preview web.

@@ -514,7 +514,7 @@ fun HistoryDrawerContent(
                         if (onOpenSchedules != null) {
                             DrawerMenuItem(
                                 icon = Icons.Outlined.Schedule,
-                                title = if (isVi) "Lịch /loop" else "Schedules",
+                                title = if (isVi) "Lịch tự động (nâng cao)" else "Schedules (advanced)",
                                 testTag = "drawer_nav_schedules",
                                 onClick = onOpenSchedules,
                             )
@@ -632,7 +632,7 @@ fun HistoryDrawerContent(
                 if (searchQuery.trim().length >= 2 && fullTextSearchHits.isNotEmpty()) {
                     item(key = "fulltext_search_hdr") {
                         Text(
-                            text = if (isVi) "Tìm toàn văn 3 CLI (${fullTextSearchHits.size} · ${searchDurationMs}ms)" else "3-CLI Full Search (${fullTextSearchHits.size} · ${searchDurationMs}ms)",
+                            text = if (isVi) "Tin nhắn khớp (${fullTextSearchHits.size})" else "Matching messages (${fullTextSearchHits.size})",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.accent,
@@ -640,16 +640,27 @@ fun HistoryDrawerContent(
                         )
                     }
                     items(fullTextSearchHits.take(10), key = { "fts_${it.provider}:${it.session_id}:${it.path}" }) { hit ->
+                        val matchedConv = conversations.firstOrNull {
+                            (hit.session_id.isNotBlank() &&
+                                (it.id == hit.session_id || it.activeSessionId == hit.session_id || it.acpSessionId == hit.session_id))
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(palette.panelElevated)
+                                .clickable {
+                                    if (matchedConv != null) {
+                                        onSelectConversation(matchedConv)
+                                    } else {
+                                        onRefreshSync()
+                                    }
+                                }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = "[${hit.provider}] ${hit.title.ifBlank { hit.session_id }}",
+                                text = "[${AiProvider.fromId(hit.provider).shortBadge}] ${hit.title.ifBlank { hit.session_id }}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary,

@@ -176,8 +176,8 @@ fun PairV2ProgressDialog(
         title = {
             Text(
                 text = when (state) {
-                    is PairV2UiState.Connecting -> if (isVietnamese) "Đang bắt tay Pair v2..." else "Handshaking Pair v2..."
-                    is PairV2UiState.WaitingPcConfirm -> if (isVietnamese) "Xác nhận mã SAS trên PC" else "Verify SAS on PC"
+                    is PairV2UiState.Connecting -> if (isVietnamese) "Đang kết nối với máy tính..." else "Connecting to your PC..."
+                    is PairV2UiState.WaitingPcConfirm -> if (isVietnamese) "Xác nhận mã trên PC" else "Confirm code on PC"
                     is PairV2UiState.Approved -> if (isVietnamese) "Đã ghép nối thành công" else "Paired Successfully"
                     is PairV2UiState.Failed -> if (isVietnamese) "Ghép nối thất bại" else "Pairing Failed"
                     PairV2UiState.Idle -> ""
@@ -196,7 +196,7 @@ fun PairV2ProgressDialog(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
                         Text(
-                            text = if (isVietnamese) "Đang gửi chứng thực OTPT tới ${state.pcName}..." else "Sending OTPT challenge to ${state.pcName}...",
+                            text = if (isVietnamese) "Đang gửi yêu cầu ghép nối tới ${state.pcName}..." else "Sending pairing request to ${state.pcName}...",
                             fontSize = 13.sp,
                             color = palette.textSecondary,
                         )
@@ -206,9 +206,9 @@ fun PairV2ProgressDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = if (isVietnamese) {
-                                "Đối chiếu mã SAS bên dưới khớp với cửa sổ trên ${state.pcName}, rồi bấm Chấp nhận trên PC:"
+                                "Kiểm tra mã bên dưới giống với màn hình ${state.pcName}, rồi bấm Chấp nhận trên PC:"
                             } else {
-                                "Confirm this SAS matches ${state.pcName}'s window, then click Accept on your PC:"
+                                "Check that this code matches ${state.pcName}, then click Accept on your PC:"
                             },
                             fontSize = 13.sp,
                             color = palette.textSecondary,
@@ -236,9 +236,9 @@ fun PairV2ProgressDialog(
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
                             Text(
                                 text = if (state.overIroh) {
-                                    if (isVietnamese) "Đang chờ xác nhận qua Embedded Iroh E2EE..." else "Waiting over Embedded Iroh E2EE..."
+                                    if (isVietnamese) "Đang chờ xác nhận qua kết nối bảo mật..." else "Waiting over secure remote link..."
                                 } else {
-                                    if (isVietnamese) "Đang chờ xác nhận qua LAN..." else "Waiting over LAN..."
+                                    if (isVietnamese) "Đang chờ xác nhận qua Wi-Fi..." else "Waiting over Wi-Fi..."
                                 },
                                 fontSize = 12.sp,
                                 color = palette.textMuted,

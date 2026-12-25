@@ -25,6 +25,7 @@ use crate::audit::AuditLogger;
 use crate::auth::AuthManager;
 use crate::session_manager::SessionManager;
 
+mod arena;
 mod history;
 mod host_control;
 mod media;
@@ -104,6 +105,7 @@ pub struct AppState {
     pub terminals: Arc<crate::terminal::TerminalManager>,
     pub scheduler: Arc<crate::scheduler::SchedulerEngine>,
     pub orchestration: Arc<crate::orchestration::OrchestrationBus>,
+    pub arena: Arc<crate::arena::ArenaManager>,
     pub search: Arc<crate::search::SearchEngine>,
     pub provider_proxy: Arc<crate::provider_proxy::ProviderProxyService>,
     pub search_cancels: Arc<Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
@@ -184,7 +186,8 @@ impl AppState {
             pc_tx.clone(),
             persist_state,
         ));
-        let orchestration = Arc::new(crate::orchestration::OrchestrationBus::new(pc_tx));
+        let orchestration = Arc::new(crate::orchestration::OrchestrationBus::new(pc_tx.clone()));
+        let arena = Arc::new(crate::arena::ArenaManager::new(pc_tx));
         let search = Arc::new(crate::search::SearchEngine::new(persist_state));
         let provider_proxy = Arc::new(crate::provider_proxy::ProviderProxyService::new(
             persist_state,
@@ -204,13 +207,16 @@ impl AppState {
             terminals,
             scheduler,
             orchestration,
+            arena,
             search,
             provider_proxy,
             search_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
             host_update: Arc::new(Mutex::new(HostUpdateRuntimeState::default())),
             config_mtime: Arc::new(Mutex::new(initial_mtime)),
             health_cache: Arc::new(RwLock::new(HealthSnapshotCache {
-                refreshed_at: Instant::now() - Duration::from_secs(600),
+                refreshed_at: Instant::now()
+                    .checked_sub(Duration::from_secs(600))
+                    .unwrap_or_else(Instant::now),
                 agy_version: "unknown".to_string(),
                 mac_addresses: Vec::new(),
                 initialized: false,
@@ -436,6 +442,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/{id}/worktree/carry", post(worktree::api_worktree_carry))
         .route("/api/sessions/{id}/worktree/merge", post(worktree::api_worktree_merge))
         .route("/api/sessions/{id}/worktree", delete(worktree::api_worktree_delete))
+        .route("/api/arena", get(arena::api_list_arenas))
+        .route("/api/arena/start", post(arena::api_start_arena))
+        .route("/api/arena/{id}", get(arena::api_get_arena).delete(arena::api_delete_arena))
+        .route("/api/arena/{id}/pick", post(arena::api_pick_arena))
         .route(
             "/api/transcribe",
             post(transcribe::api_transcribe).layer(axum::extract::DefaultBodyLimit::max(
@@ -655,6 +665,11 @@ async fn api_health(
         let g = state.config.read().unwrap();
         (g.port, g.default_provider)
     };
+    let effective_default_provider =
+        gravity_remote_core::providers::registry::ProviderRegistry::resolve_effective_default_from(
+            &providers_snapshot,
+            default_provider,
+        );
 
     let host_update_status = state.host_update.lock().unwrap().status.clone();
     let focus_started_at = state.sessions.focus_started_at();
@@ -702,6 +717,7 @@ async fn api_health(
         "running_sessions_count": running_sessions_count,
         "last_activity_at": last_activity_at,
         "default_provider": default_provider.as_str(),
+        "effective_default_provider": effective_default_provider.as_str(),
         "providers": providers_snapshot,
         "gaming_mode": gaming_mode,
         "gaming_mode_manual": state.sessions.gaming_mode_manual(),

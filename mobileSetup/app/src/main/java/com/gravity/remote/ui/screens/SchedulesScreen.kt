@@ -53,6 +53,7 @@ internal fun SchedulesScreen(
     val holds by coordinator.engineHolds.collectAsState()
 
     var showCreate by remember { mutableStateOf(false) }
+    var confirmDeleteItem by remember { mutableStateOf<ScheduledTaskDto?>(null) }
 
     LaunchedEffect(activePcId) {
         activePcId?.let { coordinator.refreshSchedules(it) }
@@ -70,7 +71,7 @@ internal fun SchedulesScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (strings.isVietnamese) "Lịch tự động & /loop" else "Scheduled Tasks & /loop",
+                text = if (strings.isVietnamese) "Lịch tự động" else "Scheduled Tasks",
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
                 color = palette.textPrimary,
@@ -90,7 +91,7 @@ internal fun SchedulesScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (strings.isVietnamese) "Tạm dừng theo EngineHolds (Fail-Fast):" else "Active EngineHolds (Fail-Fast):",
+                        text = if (strings.isVietnamese) "Đang tạm dừng do giới hạn AI:" else "Paused due to AI limits:",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.warn,
@@ -104,7 +105,7 @@ internal fun SchedulesScreen(
                             Text("${h.provider} · ${h.reason} (${h.resets_at ?: "-"})", fontSize = 12.sp, color = palette.textPrimary)
                             activePcId?.let { pid ->
                                 GravityOutlinedButton(onClick = { coordinator.clearEngineHold(pid, h.provider) }) {
-                                    Text("Clear", maxLines = 1)
+                                    Text(if (strings.isVietnamese) "Bỏ qua" else "Clear", maxLines = 1)
                                 }
                             }
                         }
@@ -137,8 +138,8 @@ internal fun SchedulesScreen(
                                 Text(item.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = palette.textPrimary)
                                 val trigLabel = when (item.trigger.kind) {
                                     "cron" -> "cron: ${item.trigger.expression ?: ""}"
-                                    "every" -> "every ${item.trigger.minutes ?: 15}m"
-                                    "session_loop" -> "/loop ${item.trigger.interval_minutes ?: 10}m"
+                                    "every" -> if (strings.isVietnamese) "Mỗi ${item.trigger.minutes ?: 15} phút" else "Every ${item.trigger.minutes ?: 15}m"
+                                    "session_loop" -> if (strings.isVietnamese) "Lặp mỗi ${item.trigger.interval_minutes ?: 10} phút" else "Loop ${item.trigger.interval_minutes ?: 10}m"
                                     else -> "once ${item.trigger.run_at ?: ""}"
                                 }
                                 Text(trigLabel, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = palette.accent)
@@ -157,15 +158,47 @@ internal fun SchedulesScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GravityTonalButton(
                                 onClick = { activePcId?.let { coordinator.runScheduleNow(it, item.id) } },
-                            ) { Text("Run Now", maxLines = 1) }
+                            ) { Text(if (strings.isVietnamese) "Chạy ngay" else "Run Now", maxLines = 1) }
                             GravityOutlinedButton(
-                                onClick = { activePcId?.let { coordinator.deleteSchedule(it, item.id) } },
+                                onClick = { confirmDeleteItem = item },
                             ) { Text(if (strings.isVietnamese) "Xóa" else "Delete", maxLines = 1) }
                         }
                     }
                 }
             }
         }
+    }
+
+    confirmDeleteItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteItem = null },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    if (strings.isVietnamese) "Xóa lịch chạy?" else "Delete schedule?",
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    if (strings.isVietnamese) "Xóa vĩnh viễn lịch \"${item.name}\"?" else "Remove schedule \"${item.name}\"?",
+                    color = palette.textSecondary,
+                )
+            },
+            confirmButton = {
+                GravityPrimaryButton(
+                    onClick = {
+                        activePcId?.let { coordinator.deleteSchedule(it, item.id) }
+                        confirmDeleteItem = null
+                    },
+                ) { Text(if (strings.isVietnamese) "Xóa" else "Delete", maxLines = 1) }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { confirmDeleteItem = null }) {
+                    Text(strings.cancelAction, maxLines = 1)
+                }
+            },
+        )
     }
 
     if (showCreate) {

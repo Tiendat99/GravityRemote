@@ -252,7 +252,7 @@ class AppUpdateManager(
                 ) {
                     partFile.delete()
                     return@withContext AppUpdateState.Error(
-                        tr("Sai mã kiểm tra SHA-256! Tệp tải về đã bị xóa để đảm bảo an toàn.", "SHA-256 mismatch! Downloaded file was removed for safety."),
+                        tr("Tệp cập nhật không khớp kiểm tra an toàn và đã bị xóa.", "Update file failed safety verification and was removed."),
                         info,
                     )
                 }

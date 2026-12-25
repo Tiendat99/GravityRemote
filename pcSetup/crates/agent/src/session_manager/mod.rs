@@ -3097,6 +3097,19 @@ impl SessionManager {
         session_id
     }
 
+    /// Signals a session's CLI subprocess to shut down without removing metadata from the registry,
+    /// allowing callers such as Arena cleanup to read and remove its Git worktree safely afterward.
+    pub async fn stop_session_process(&self, session_id: &str) -> bool {
+        let Some(s) = self.find_session(session_id) else {
+            return false;
+        };
+        let tx = s.cmd_tx.lock().unwrap().clone();
+        let _ = tx.send(SessionCommand::Close).await;
+        s.set_status("closed");
+        self.bump_sessions_version();
+        true
+    }
+
     pub async fn close_session(&self, session_id: &str) -> bool {
         let handed_over_wt: Option<(String, Option<String>)> = {
             if let Some(s) = self.find_session(session_id) {

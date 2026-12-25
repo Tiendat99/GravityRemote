@@ -259,8 +259,14 @@ internal fun WorkspaceComposer(
     }
 
     LaunchedEffect(pendingDraftText) {
-        if (!pendingDraftText.isNullOrBlank()) {
-            promptText = pendingDraftText
+        val raw = pendingDraftText
+        if (!raw.isNullOrBlank()) {
+            if (raw.startsWith("__APPEND__:")) {
+                val extra = raw.removePrefix("__APPEND__:")
+                promptText = if (promptText.isBlank()) extra else "${promptText.trimEnd()} $extra"
+            } else {
+                promptText = raw
+            }
             onConsumePendingDraft()
         }
     }
@@ -919,7 +925,7 @@ internal fun WorkspaceComposer(
                         modifier = Modifier.weight(1f),
                     ) {
                         showToolsSheet = false
-                        promptText = "/"
+                        promptText = if (promptText.isEmpty() || promptText.endsWith(" ")) "${promptText}/" else "$promptText /"
                     }
                 }
 

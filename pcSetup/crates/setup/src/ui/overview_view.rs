@@ -84,15 +84,15 @@ pub fn render_overview_view(
                         .text_size(px(12.5))
                         .text_color(theme.text_secondary)
                         .child(SharedString::from(if is_vi {
-                            format!(
-                                "Cổng {} · Chế độ Portable GPU Native · Quét QR để ghép đôi nhanh",
-                                port
-                            )
+                            if agent_running {
+                                "Sẵn sàng kết nối điện thoại của bạn bằng mã QR bên dưới".to_string()
+                            } else {
+                                "Bấm 'Thiết lập 1 chạm' để tự cài đặt và bật kết nối ngay".to_string()
+                            }
+                        } else if agent_running {
+                            format!("Ready to pair your phone with the QR code below (port {})", port)
                         } else {
-                            format!(
-                                "Port {} · Portable Native GPU UI · Scan QR to pair devices",
-                                port
-                            )
+                            "Click 'One-Click Setup' to configure and start automatically".to_string()
                         })),
                 ),
         )
@@ -108,16 +108,22 @@ pub fn render_overview_view(
                         .py(px(8.0))
                         .rounded(px(99.0))
                         .cursor_pointer()
-                        .bg(theme.primary_btn_bg)
+                        .bg(if busy { theme.elevated_bg } else { theme.primary_btn_bg })
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.primary_btn_fg)
+                        .text_color(if busy { theme.text_secondary } else { theme.primary_btn_fg })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !busy {
                                 this.dispatch(BackendCommand::OneClickSetup, cx);
                             }
                         }))
-                        .child(if is_vi {
+                        .child(if busy {
+                            if is_vi {
+                                "Đang thiết lập..."
+                            } else {
+                                "Setting up..."
+                            }
+                        } else if is_vi {
                             "Thiết lập 1 chạm"
                         } else {
                             "One-Click Setup"
@@ -419,7 +425,7 @@ fn render_provider_rows(
 
             let toggle_id = SharedString::from(format!("prov_toggle_{}", pid.as_str()));
             let cli_id = SharedString::from(format!("prov_cli_{}", pid.as_str()));
-            let action_mode: &'static str = if installed && !authed {
+            let action_mode: &'static str = if installed {
                 "login"
             } else {
                 "install"

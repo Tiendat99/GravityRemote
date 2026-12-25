@@ -36,10 +36,27 @@ pub(super) async fn api_list_providers(
     } else {
         state.providers.snapshot()
     };
-    let default_provider = state.config.read().unwrap().default_provider;
+    let configured_default = state.config.read().unwrap().default_provider;
+    let effective_default =
+        gravity_remote_core::providers::registry::ProviderRegistry::resolve_effective_default_from(
+            &list,
+            configured_default,
+        );
+    let custom_providers = gravity_remote_core::providers::custom::load_custom_providers();
+    let near_limits = state.sessions.near_limit_alerts_snapshot();
+    let failover_hint = near_limits
+        .iter()
+        .find_map(|a| {
+            let pid = ProviderId::from_str_loose(&a.provider)?;
+            crate::stats::recommend_failover_target(pid, &list, &near_limits, &a.message)
+        });
     Ok(Json(json!({
-        "default_provider": default_provider.as_str(),
+        "default_provider": configured_default.as_str(),
+        "effective_default_provider": effective_default.as_str(),
         "providers": list,
+        "custom_providers": custom_providers,
+        "custom_providers_experimental": true,
+        "failover_hint": failover_hint,
         "gaming_mode": gaming,
     })))
 }
@@ -132,6 +149,7 @@ mod tests {
         let health_val = http_json("GET", &format!("{}/api/health", base), None, None).await;
         assert_eq!(health_val["status"], "ok");
         assert_eq!(health_val["default_provider"], "antigravity");
+        assert!(health_val["effective_default_provider"].as_str().is_some());
         assert_eq!(health_val["providers"].as_array().unwrap().len(), 3);
         let caps = health_val["capabilities"].as_array().unwrap();
         assert!(caps.iter().any(|c| c.as_str() == Some("multi_provider")));
@@ -158,6 +176,7 @@ mod tests {
 
         let prov_val = http_json("GET", &format!("{}/api/providers", base), Some(&token), None).await;
         assert_eq!(prov_val["providers"].as_array().unwrap().len(), 3);
+        assert!(prov_val["effective_default_provider"].as_str().is_some());
 
         // 3. Hot-plug codex binary without restarting server -> POST /api/providers/codex/refresh (EC-63)
         std::fs::write(&fake_codex, "@echo off\r\necho codex-cli 0.35.0\r\n").unwrap();

@@ -11,6 +11,7 @@ data class StartupPcCandidate(
     val lastInteractionAtMs: Long = 0L,
     val lastServerActivityMs: Long = 0L,
     val availableProviders: List<String> = listOf(AiProvider.ANTIGRAVITY.id),
+    val effectiveDefaultProvider: String? = null,
 )
 
 sealed class SmartStartupDecision {
@@ -52,6 +53,7 @@ object SmartStartupResolver {
         preferredProviderId: String?,
         availableProviders: List<String>,
         lastInteractionBySubAccount: Map<String, Long>,
+        effectiveDefaultProvider: String? = null,
     ): String {
         val normalizedAvail = availableProviders
             .map { AiProvider.fromId(it).id }
@@ -62,9 +64,19 @@ object SmartStartupResolver {
         if (pref != null && pref in normalizedAvail) {
             return pref
         }
-        return normalizedAvail.maxByOrNull { pid ->
-            lastInteractionBySubAccount["$pcId:$pid"] ?: 0L
-        } ?: normalizedAvail.first()
+        val withInteraction = normalizedAvail.filter { pid ->
+            (lastInteractionBySubAccount["$pcId:$pid"] ?: 0L) > 0L
+        }
+        if (withInteraction.isNotEmpty()) {
+            return withInteraction.maxByOrNull { pid ->
+                lastInteractionBySubAccount["$pcId:$pid"] ?: 0L
+            } ?: normalizedAvail.first()
+        }
+        val effective = effectiveDefaultProvider?.takeIf { it.isNotBlank() }?.let { AiProvider.fromId(it).id }
+        if (effective != null && effective in normalizedAvail) {
+            return effective
+        }
+        return normalizedAvail.first()
     }
 
     fun resolve(
@@ -96,6 +108,7 @@ object SmartStartupResolver {
                 preferredProviderId = preferredProviderId,
                 availableProviders = preferred.availableProviders,
                 lastInteractionBySubAccount = lastInteractionBySubAccount,
+                effectiveDefaultProvider = preferred.effectiveDefaultProvider,
             )
             return SmartStartupDecision.KeepPreferred(
                 pcId = preferred.pcId,
@@ -119,6 +132,7 @@ object SmartStartupResolver {
                 preferredProviderId = null,
                 availableProviders = best.availableProviders,
                 lastInteractionBySubAccount = lastInteractionBySubAccount,
+                effectiveDefaultProvider = best.effectiveDefaultProvider,
             )
             return SmartStartupDecision.SoftAutoSwitch(
                 previousPcId = preferred.pcId,

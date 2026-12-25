@@ -598,7 +598,7 @@ fun DiffScreen(
                     }
                 }
             }
-        } else {
+        } else if (subTab == 1) {
             val viewFile = openedFile
             if (viewFile != null) {
                 Row(
@@ -705,10 +705,7 @@ fun DiffScreen(
                     }
                 }
             }
-        }
-    }
-
-    if (subTab == 2 && activePcId != null && project != null) {
+        } else if (subTab == 2 && activePcId != null && project != null) {
         val term = terminalState
         val isTaskRunning = term?.isRunning == true
         val termVScroll = rememberScrollState()
@@ -807,6 +804,7 @@ fun DiffScreen(
                 }
             }
         }
+    }
     }
 
     if (showBranchesDialog && activePcId != null && project != null) {

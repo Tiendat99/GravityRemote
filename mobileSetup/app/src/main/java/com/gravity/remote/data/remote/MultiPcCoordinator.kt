@@ -460,7 +460,8 @@ class MultiPcCoordinator(
                         val cur = map[pcId] ?: return@update map
                         map + (pcId to cur.copy(
                             providers = resp.providers,
-                            defaultProvider = resp.default_provider,
+                            defaultProvider = resp.effective_default_provider?.takeIf { it.isNotBlank() }
+                                ?: resp.default_provider,
                         ))
                     }
                 }
@@ -899,7 +900,8 @@ class MultiPcCoordinator(
                             powerWarnings = healthResp.power_warnings,
                             hostUpdateStatus = healthResp.host_update_status.ifBlank { cur.hostUpdateStatus },
                             providers = healthResp.providers.takeIf { it.isNotEmpty() } ?: cur.providers,
-                            defaultProvider = healthResp.default_provider.ifBlank { cur.defaultProvider },
+                            defaultProvider = healthResp.effective_default_provider?.takeIf { it.isNotBlank() }
+                                ?: healthResp.default_provider.ifBlank { cur.defaultProvider },
                             runningSessionsCount = healthResp.running_sessions_count,
                             lastActivityAt = healthResp.last_activity_at ?: cur.lastActivityAt,
                             lastError = null,
@@ -956,6 +958,7 @@ class MultiPcCoordinator(
                         lastInteractionAtMs = ws.lastInteractionAtByPc[st.profile.id] ?: st.profile.lastSeenAtMs,
                         lastServerActivityMs = parseConversationEpochMs(st.lastActivityAt.orEmpty()),
                         availableProviders = availProvs,
+                        effectiveDefaultProvider = st.defaultProvider.takeIf { it.isNotBlank() },
                     )
                 }
                 when (
@@ -2174,6 +2177,95 @@ class MultiPcCoordinator(
             ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
         val base = resolveReachableBaseUrl(profile)
         return runCatching { apiClient.getProjectFile(base, profile.accessToken, projectId, path) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun fetchProjectTree(pcId: String, projectId: String): Result<ProjectTreeResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getProjectTree(base, profile.accessToken, projectId) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun fetchProjectCapabilities(
+        pcId: String,
+        projectId: String,
+        provider: String? = null,
+    ): Result<ProjectCapabilitiesResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getProjectCapabilities(base, profile.accessToken, projectId, provider) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun approveProjectMcp(pcId: String, projectId: String): Result<ApproveMcpResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.approveProjectMcp(base, profile.accessToken, projectId) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun listArenas(pcId: String): Result<List<ArenaRunDto>> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.listArenas(base, profile.accessToken).arenas }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun startArena(
+        pcId: String,
+        projectId: String,
+        prompt: String,
+        providers: List<String>,
+        carryChanges: Boolean = false,
+    ): Result<ArenaRunDto> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching {
+            apiClient.startArena(
+                base,
+                profile.accessToken,
+                ArenaStartRequest(
+                    project_id = projectId,
+                    prompt = prompt,
+                    providers = providers,
+                    carry_changes = carryChanges,
+                ),
+            )
+        }.onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun refreshArena(pcId: String, arenaId: String): Result<ArenaRunDto> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.getArena(base, profile.accessToken, arenaId) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun pickArenaWinner(
+        pcId: String,
+        arenaId: String,
+        winner: String,
+        dryRun: Boolean = false,
+    ): Result<ArenaPickResponse> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.pickArenaWinner(base, profile.accessToken, arenaId, winner, dryRun) }
+            .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
+    }
+
+    suspend fun deleteArena(pcId: String, arenaId: String): Result<ArenaRunDto> {
+        val profile = _pcStates.value[pcId]?.profile
+            ?: return Result.failure(IllegalStateException(strings().errNoPcSelected))
+        val base = resolveReachableBaseUrl(profile)
+        return runCatching { apiClient.deleteArena(base, profile.accessToken, arenaId) }
             .onFailure { if (it is ApiException.Unauthorized) markTokenExpired(pcId, it.message) }
     }
 
@@ -3730,9 +3822,9 @@ class MultiPcCoordinator(
                 val warnSuffix = resp.power_warnings.firstOrNull()?.let { " · $it" }.orEmpty()
                 _toastMessage.value = if (resp.focus_mode) {
                     if (strings().isVietnamese) {
-                        "Đã bật Focus Mode — PC giữ thức & chống ngủ S0ix$warnSuffix"
+                        "Đã bật Focus Mode — Giữ PC luôn thức$warnSuffix"
                     } else {
-                        "Focus Mode enabled — PC awake (anti-S0ix)$warnSuffix"
+                        "Focus Mode enabled — Keeping PC awake$warnSuffix"
                     }
                 } else {
                     if (strings().isVietnamese) "Đã tắt Focus Mode trên PC" else "Focus Mode disabled on PC"

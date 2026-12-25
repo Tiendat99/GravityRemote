@@ -1334,6 +1334,51 @@ class GravityApiClient(
         }
     }
 
+    suspend fun listArenas(baseUrl: String, token: String): ArenasListResponse =
+        executeJson(baseUrl, "/api/arena", "GET", token) {
+            json.decodeFromString<ArenasListResponse>(it)
+        }
+
+    suspend fun startArena(
+        baseUrl: String,
+        token: String,
+        req: ArenaStartRequest,
+    ): ArenaRunDto = executeJson(
+        baseUrl,
+        "/api/arena/start",
+        "POST",
+        token,
+        json.encodeToString(ArenaStartRequest.serializer(), req),
+    ) {
+        json.decodeFromString<ArenaRunDto>(it)
+    }
+
+    suspend fun getArena(baseUrl: String, token: String, arenaId: String): ArenaRunDto =
+        executeJson(baseUrl, "/api/arena/${encSeg(arenaId)}", "GET", token) {
+            json.decodeFromString<ArenaRunDto>(it)
+        }
+
+    suspend fun pickArenaWinner(
+        baseUrl: String,
+        token: String,
+        arenaId: String,
+        winner: String,
+        dryRun: Boolean = false,
+    ): ArenaPickResponse = executeJson(
+        baseUrl,
+        "/api/arena/${encSeg(arenaId)}/pick",
+        "POST",
+        token,
+        json.encodeToString(ArenaPickRequest.serializer(), ArenaPickRequest(winner, dryRun)),
+    ) {
+        json.decodeFromString<ArenaPickResponse>(it)
+    }
+
+    suspend fun deleteArena(baseUrl: String, token: String, arenaId: String): ArenaRunDto =
+        executeJson(baseUrl, "/api/arena/${encSeg(arenaId)}", "DELETE", token) {
+            json.decodeFromString<ArenaRunDto>(it)
+        }
+
     private fun parseError(raw: String, code: Int): String {
         val decoded = runCatching { json.decodeFromString<ApiErrorResponse>(raw) }.getOrNull()
         return decoded?.error ?: decoded?.message ?: "HTTP $code"

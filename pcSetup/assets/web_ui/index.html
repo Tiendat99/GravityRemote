@@ -17,9 +17,9 @@
   <div id="app">
     <section id="pair-screen" class="screen active">
       <div class="pair-card">
-        <div class="brand-badge">GRAVITY REMOTE PWA</div>
-        <h1 id="pair-title">Kết nối với máy tính</h1>
-        <p class="muted" id="pair-sub">Quét mã QR PWA Magic-Link trên ứng dụng Gravity Remote PC để ghép đôi tự động.</p>
+        <div class="brand-badge">GRAVITY REMOTE · WORKSTATION COCKPIT</div>
+        <h1 id="pair-title">Kết nối với máy trạm AI</h1>
+        <p class="muted" id="pair-sub">Quét mã QR PWA Magic-Link trên ứng dụng Gravity Remote PC để ghép đôi tự động (Claude Code · Codex · Antigravity).</p>
         <div id="pair-sas-box" class="error-box hidden" style="text-align:center;">
           <div id="lbl-sas-prompt" style="font-size:12px;margin-bottom:6px;">Kiểm tra mã SAS 6 ký tự trên PC và bấm Chấp nhận:</div>
           <strong id="pair-sas-code" style="font-size:24px;letter-spacing:3px;display:block;">------</strong>
@@ -135,7 +135,7 @@
             <button id="btn-voice-stop" type="button" class="btn btn-deny" style="padding:3px 10px;font-size:11px;">Dừng</button>
           </div>
           <div class="composer-box">
-            <textarea id="prompt-input" rows="1" placeholder="Hỏi Antigravity..."></textarea>
+            <textarea id="prompt-input" rows="1" placeholder="Giao việc cho AI agent..."></textarea>
             <button id="mic-btn" type="button" class="mic-circle" title="Voice Input">🎤</button>
             <button id="send-btn" type="submit" class="send-circle">↑</button>
             <button id="stop-btn" type="button" class="send-circle stop hidden">■</button>
@@ -205,7 +205,7 @@
           <div id="smart-run-diag" class="smart-run-diag hidden"></div>
           <div id="ps-term-panel" class="ps-term-panel">
             <div class="row-gap-xs" style="align-items:center;justify-content:space-between;">
-              <span id="ps-term-status" class="mono muted" style="font-size:11.5px;">PowerShell OSC 133</span>
+              <span id="ps-term-status" class="mono muted" style="font-size:11.5px;">PowerShell</span>
               <button id="btn-open-ps-term" type="button" class="btn btn-secondary">+ Open PS</button>
             </div>
             <div id="ps-term-tabs" class="row-gap-xs" style="flex-wrap:wrap;margin-top:4px;"></div>
@@ -239,7 +239,7 @@
 
     <div id="lock-overlay" class="modal hidden">
       <div class="pair-card">
-        <div class="brand-badge">WEBAUTHN LOCK</div>
+        <div class="brand-badge">APP LOCK</div>
         <h2 id="lock-title" style="margin:0;">Mở khóa Gravity Remote</h2>
         <p id="lock-sub" class="muted">Xác thực Face ID / Touch ID để tiếp tục truy cập.</p>
         <div id="lock-error" class="error-box hidden"></div>
@@ -249,7 +249,7 @@
 
     <div id="worktree-modal" class="modal hidden">
       <div class="pair-card">
-        <div class="brand-badge">GIT WORKTREE</div>
+        <div class="brand-badge">ISOLATED BRANCH</div>
         <h2 id="wt-modal-title" style="margin:0;">Worktree</h2>
         <div id="wt-modal-body" class="muted" style="font-size:13px;line-height:1.5;max-height:220px;overflow:auto;"></div>
         <div class="row-gap-xs" style="justify-content:flex-end;">
@@ -261,11 +261,11 @@
 
     <div id="aside-modal" class="modal hidden">
       <div class="modal-bar">
-        <span class="mono" style="font-size:13px;font-weight:600;">Side Chat (Read-Only)</span>
+        <span class="mono" style="font-size:13px;font-weight:600;">Hỏi phụ (không sửa tệp)</span>
         <div class="row-gap-xs">
           <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
             <input id="chk-aside-simple" type="checkbox" checked />
-            <span>Simple</span>
+            <span>Dễ hiểu</span>
           </label>
           <button id="btn-aside-close" type="button" class="btn btn-secondary">✕</button>
         </div>
@@ -274,8 +274,8 @@
       <div id="aside-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
       <div class="composer" style="padding:10px;">
         <div class="row-gap-xs">
-          <input id="aside-input" type="text" class="drawer-search" placeholder="Hỏi phụ (chỉ đọc)..." style="flex:1;padding:8px 10px;font-size:13px;" />
-          <button id="btn-aside-breakdown" type="button" class="btn btn-secondary">Break down</button>
+          <input id="aside-input" type="text" class="drawer-search" placeholder="Hỏi thêm về đoạn này..." style="flex:1;padding:8px 10px;font-size:13px;" />
+          <button id="btn-aside-breakdown" type="button" class="btn btn-secondary">Chia nhỏ</button>
           <button id="btn-aside-send" type="button" class="btn btn-primary">Hỏi</button>
         </div>
       </div>
@@ -283,9 +283,9 @@
 
     <div id="fork-modal" class="modal hidden">
       <div class="pair-card">
-        <div class="brand-badge">CROSS-ENGINE TURN FORK</div>
-        <h2 id="fork-modal-title" style="margin:0;">Fork Turn</h2>
-        <p class="muted" style="font-size:12.5px;">Chọn engine đích (mang tối đa 8 KB ngữ cảnh lượt):</p>
+        <div class="brand-badge">SWITCH AI</div>
+        <h2 id="fork-modal-title" style="margin:0;">Tiếp tục với AI khác</h2>
+        <p class="muted" style="font-size:12.5px;">Chọn AI bạn muốn chuyển ngữ cảnh sang:</p>
         <div id="fork-engine-buttons" style="display:flex;flex-direction:column;gap:8px;"></div>
         <button id="btn-fork-cancel" type="button" class="btn btn-secondary full">Hủy</button>
       </div>
@@ -293,7 +293,7 @@
 
     <div id="timeline-modal" class="modal hidden">
       <div class="modal-bar">
-        <span class="mono" style="font-size:13px;font-weight:600;">Time Machine (Two-Tier Rewind)</span>
+        <span class="mono" style="font-size:13px;font-weight:600;">Lịch sử hoàn tác</span>
         <button id="btn-timeline-close" type="button" class="btn btn-secondary">✕</button>
       </div>
       <div id="timeline-list" class="file-viewer-body" style="padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
@@ -301,7 +301,7 @@
 
     <div id="schedules-modal" class="modal hidden">
       <div class="modal-bar">
-        <span class="mono" style="font-size:13px;font-weight:600;">Scheduled Tasks &amp; /loop</span>
+        <span class="mono" style="font-size:13px;font-weight:600;">Tác vụ hẹn giờ</span>
         <button id="btn-schedules-close" type="button" class="btn btn-secondary">✕</button>
       </div>
       <div id="schedules-holds-banner" class="decision-card hidden" style="margin:10px 12px 0;"></div>
@@ -309,14 +309,14 @@
         <div class="row-gap-xs">
           <input id="sched-name" type="text" class="drawer-search" placeholder="Tên lịch..." style="flex:1;padding:6px 8px;font-size:12.5px;" />
           <select id="sched-kind" style="width:105px;">
-            <option value="every">Every (m)</option>
-            <option value="cron">Cron (5)</option>
+            <option value="every">Mỗi (phút)</option>
+            <option value="cron">Nâng cao (Cron)</option>
           </select>
-          <input id="sched-expr" type="text" class="drawer-search" placeholder="15 hoặc */15 * * * *" style="width:120px;padding:6px 8px;font-size:12.5px;" />
+          <input id="sched-expr" type="text" class="drawer-search" placeholder="15" style="width:120px;padding:6px 8px;font-size:12.5px;" />
         </div>
         <div class="row-gap-xs" style="margin-top:6px;">
-          <input id="sched-prompt" type="text" class="drawer-search" placeholder="Prompt thực thi..." style="flex:1;padding:6px 8px;font-size:12.5px;" />
-          <label style="font-size:11.5px;display:flex;align-items:center;gap:4px;"><input id="sched-wt" type="checkbox" /> Worktree</label>
+          <input id="sched-prompt" type="text" class="drawer-search" placeholder="Yêu cầu cần chạy..." style="flex:1;padding:6px 8px;font-size:12.5px;" />
+          <label style="font-size:11.5px;display:flex;align-items:center;gap:4px;"><input id="sched-wt" type="checkbox" /> Nhánh riêng</label>
           <button id="btn-sched-create" type="button" class="btn btn-primary">Tạo</button>
         </div>
       </div>
@@ -325,28 +325,28 @@
 
     <div id="proxy-modal" class="modal hidden">
       <div class="modal-bar">
-        <span class="mono" style="font-size:13px;font-weight:600;">Local Provider Proxy (DPAPI)</span>
+        <span class="mono" style="font-size:13px;font-weight:600;">Kết nối model tùy chỉnh</span>
         <button id="btn-proxy-close" type="button" class="btn btn-secondary">✕</button>
       </div>
       <div class="pair-card" style="margin:16px auto;">
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
           <input id="chk-proxy-enabled" type="checkbox" />
-          <span>Bật Local Anthropic &lt;-&gt; OpenAI Loopback Proxy</span>
+          <span>Bật chuyển tiếp model cục bộ (nâng cao)</span>
         </label>
         <label class="field">
-          <span>Upstream URL (HTTPS hoặc 127.0.0.1)</span>
+          <span>Địa chỉ máy chủ model (HTTPS hoặc máy này)</span>
           <input id="proxy-upstream-url" type="url" placeholder="http://127.0.0.1:11434/v1" />
         </label>
         <label class="field">
-          <span>Model Override (tùy chọn)</span>
+          <span>Tên model (tùy chọn)</span>
           <input id="proxy-model-override" type="text" placeholder="qwen2.5-coder" />
         </label>
         <label class="field">
-          <span>API Key (mã hóa Windows DPAPI, để trống để giữ nguyên)</span>
+          <span>API Key (để trống nếu giữ nguyên)</span>
           <input id="proxy-api-key" type="password" placeholder="sk-..." autocomplete="off" />
         </label>
         <div id="proxy-status-msg" class="muted" style="font-size:12px;"></div>
-        <button id="btn-proxy-save" type="button" class="btn btn-primary full">Lưu cấu hình Proxy</button>
+        <button id="btn-proxy-save" type="button" class="btn btn-primary full">Lưu cấu hình</button>
       </div>
     </div>
   </div>

@@ -109,6 +109,7 @@ fun PcFleetScreen(
     var editPcState by remember { mutableStateOf<PcRuntimeState?>(null) }
     var devicesPcId by remember { mutableStateOf<String?>(null) }
     var hostUpdatePcId by remember { mutableStateOf<String?>(null) }
+    var confirmForgetPc by remember { mutableStateOf<PcRuntimeState?>(null) }
 
     val displayDevices = remember(scanState.devices, pcStates) {
         val pairedLive = scanState.devices.filter { it.savedProfile != null }
@@ -301,10 +302,46 @@ fun PcFleetScreen(
                         runtime?.let { rt -> hostUpdatePcId = rt.profile.id }
                     },
                     onEdit = { runtime?.let { editPcState = it } },
-                    onDelete = { runtime?.let { coordinator.forgetPc(it.profile.id) } },
+                    onDelete = { runtime?.let { confirmForgetPc = it } },
                 )
             }
         }
+    }
+
+    confirmForgetPc?.let { rt ->
+        AlertDialog(
+            onDismissRequest = { confirmForgetPc = null },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    if (strings.isVietnamese) "Xóa máy tính?" else "Remove computer?",
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    if (strings.isVietnamese) {
+                        "Xóa \"${rt.profile.displayName}\" khỏi danh sách đã ghép nối? Bạn có thể quét lại mã QR bất cứ lúc nào."
+                    } else {
+                        "Remove \"${rt.profile.displayName}\" from paired computers? You can re-pair via QR anytime."
+                    },
+                    color = palette.textSecondary,
+                )
+            },
+            confirmButton = {
+                GravityPrimaryButton(
+                    onClick = {
+                        coordinator.forgetPc(rt.profile.id)
+                        confirmForgetPc = null
+                    },
+                ) { Text(if (strings.isVietnamese) "Xóa" else "Remove", maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { confirmForgetPc = null }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 
     if (showQrScanner) {
@@ -950,7 +987,9 @@ private fun HostUpdateDialog(
                         }
                         if (u.asset_size > 0L) {
                             val mb = u.asset_size / (1024.0 * 1024.0)
-                            val shaLabel = if (u.has_checksum) " · SHA-256 ✓" else ""
+                            val shaLabel = if (u.has_checksum) {
+                                if (strings.isVietnamese) " · Đã xác minh" else " · Verified"
+                            } else ""
                             Text(
                                 text = String.format(java.util.Locale.US, "%.1f MB%s", mb, shaLabel),
                                 fontSize = 11.5.sp,

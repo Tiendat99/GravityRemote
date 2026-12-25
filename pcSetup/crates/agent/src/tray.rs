@@ -327,8 +327,9 @@ pub fn run_agent_with_tray(initial_cfg: BridgeConfig) -> Result<(), String> {
                                 .or_else(|| cfg.allowed_roots.first().cloned())
                         });
                     if let Some(dir) = target_cwd {
-                        let _ = std::process::Command::new("cmd.exe")
-                            .args(["/C", "start", "powershell.exe", "-NoExit", "-Command", &format!("Set-Location -LiteralPath '{}'", dir.replace('\'', "''"))])
+                        let _ = std::process::Command::new("powershell.exe")
+                            .arg("-NoExit")
+                            .current_dir(&dir)
                             .spawn();
                     }
                 }

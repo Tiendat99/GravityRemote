@@ -1,4 +1,5 @@
 pub mod app_mcp;
+pub mod arena;
 pub mod audit;
 pub mod auth;
 pub mod danger;

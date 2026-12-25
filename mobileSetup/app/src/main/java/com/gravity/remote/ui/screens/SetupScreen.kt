@@ -736,20 +736,19 @@ fun SetupScreen(
                             )
                             SemanticBadge(
                                 text = if (coordinator.isIrohNativeAvailable) {
-                                    "Iroh Native: OK"
+                                    if (strings.isVietnamese) "Kết nối xa: Sẵn sàng" else "Remote link: Ready"
                                 } else {
-                                    "Iroh Local (-SkipNativeBuild)"
+                                    if (strings.isVietnamese) "Chỉ LAN / Tailscale" else "LAN / Tailscale only"
                                 },
                                 tone = if (coordinator.isIrohNativeAvailable) SemanticTone.OK else SemanticTone.NEUTRAL,
                             )
                         }
-                        Text("Antigravity CLI: ${activePc.agyVersion.ifBlank { "-" }}", fontSize = 12.sp, color = palette.textMuted)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                             GravityTonalButton(
                                 onClick = { coordinator.triggerFailoverProbe() },
                             ) {
                                 Text(
-                                    text = if (strings.isVietnamese) "Kiểm tra Failover" else "Probe Transport",
+                                    text = if (strings.isVietnamese) "Kiểm tra kết nối" else "Check connection",
                                     fontSize = 12.5.sp,
                                     color = palette.accent,
                                     maxLines = 1,
