@@ -561,6 +561,10 @@ internal fun EmptyNewChatHero(
     onOpenProjectOrControl: () -> Unit,
     onWakePc: () -> Unit,
     onStarterPrompt: (String) -> Unit,
+    onOpenSmartRun: () -> Unit = {},
+    onOpenDiff: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onOpenArena: () -> Unit = {},
     lastConversationPointer: String? = null,
     onRetryPc: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -689,30 +693,32 @@ internal fun EmptyNewChatHero(
                 }
 
                 Spacer(Modifier.height(22.dp))
-                val starters = listOf(
-                    strings.starterStatusLabel to strings.starterStatusPrompt,
-                    strings.starterTestLabel to strings.starterTestPrompt,
-                    strings.starterReviewLabel to strings.starterReviewPrompt,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    starters.forEach { (label, prompt) ->
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(palette.panelSurface)
-                                .clickable { onStarterPrompt(prompt) }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                        )
+                if (pcState.isOnline) {
+                    val starters = listOf(
+                        strings.starterStatusLabel to strings.starterStatusPrompt,
+                        strings.starterTestLabel to strings.starterTestPrompt,
+                        strings.starterReviewLabel to strings.starterReviewPrompt,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        starters.forEach { (label, prompt) ->
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(palette.panelSurface)
+                                    .clickable { onStarterPrompt(prompt) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            )
+                        }
                     }
                 }
             }

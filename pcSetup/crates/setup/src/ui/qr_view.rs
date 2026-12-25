@@ -93,9 +93,9 @@ pub fn render_qr_card(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .child(if is_vi {
-                                    "Ghép đôi bằng mã QR v2"
+                                    "Kết nối điện thoại"
                                 } else {
-                                    "QR v2 Pairing"
+                                    "Pair Your Phone"
                                 }),
                         )
                         .child(
@@ -103,9 +103,9 @@ pub fn render_qr_card(
                                 .text_size(px(12.0))
                                 .text_color(theme.text_secondary)
                                 .child(if is_vi {
-                                    "Thuần QR dùng 1 lần (120s) + xác nhận SAS 6 ký tự trên PC"
+                                    "Quét mã bằng app trên điện thoại rồi xác nhận mã 6 ký tự trên máy tính"
                                 } else {
-                                    "One-time ephemeral QR (120s) + 6-char SAS confirm on PC"
+                                    "Scan with the phone app, then confirm the 6-character code on PC"
                                 }),
                         ),
                 )
@@ -199,7 +199,7 @@ pub fn render_qr_card(
                                     let dark = rgb(0x0B0B0D);
                                     for r in 0..qr_size {
                                         for c in 0..qr_size {
-                                            if modules[r * qr_size + c] {
+                                            if modules.get(r * qr_size + c).copied().unwrap_or(false) {
                                                 let qx = origin_x + cell * (c as f32);
                                                 let qy = origin_y + cell * (r as f32);
                                                 let rect = bounds(

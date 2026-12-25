@@ -95,7 +95,7 @@ pub fn render_projects_view(
                             this.dispatch(BackendCommand::DiscoverDesktopProjects, cx);
                         }))
                         .child(if is_vi {
-                            "Đồng bộ từ Antigravity / Claude / Codex"
+                            "Đồng bộ từ Claude / Codex / Antigravity"
                         } else {
                             "Sync Desktop CLI Workspaces"
                         }),

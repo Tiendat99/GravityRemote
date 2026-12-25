@@ -106,6 +106,89 @@ pub fn evaluate_near_limit_alerts(buckets: &[QuotaBucketSnapshot]) -> Vec<NearLi
     alerts
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailoverRecommendation {
+    pub from_provider: String,
+    pub target_provider: String,
+    pub target_display_name: String,
+    pub reason: String,
+}
+
+/// Classifies turn/session failure messages that warrant a 1-tap cross-CLI failover (EC-128).
+pub fn classify_quota_or_rate_limit_error(message: &str) -> Option<&'static str> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("verification required") || lower.contains("auth_verification") {
+        return Some("auth_verification");
+    }
+    if lower.contains("weekly limit") || lower.contains("weekly_limit") {
+        return Some("weekly_limit");
+    }
+    if lower.contains("quota exceeded")
+        || lower.contains("quota_exhausted")
+        || lower.contains("insufficient_quota")
+        || lower.contains("resource_exhausted")
+        || lower.contains("usage limit")
+    {
+        return Some("quota_exhausted");
+    }
+    if lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("http 429")
+        || lower.contains("status 429")
+        || lower.contains("error 429")
+    {
+        return Some("rate_limit");
+    }
+    None
+}
+
+/// Picks the best alternate ready CLI provider when `current` is near limit or failing (EC-128).
+/// Prefers enabled + installed + authenticated providers NOT currently in `near_limits`.
+pub fn recommend_failover_target(
+    current: ProviderId,
+    statuses: &[gravity_remote_core::providers::ProviderStatus],
+    near_limits: &[NearLimitAlert],
+    reason: &str,
+) -> Option<FailoverRecommendation> {
+    use gravity_remote_core::providers::ProviderAuthState;
+
+    let is_near_limit = |id: ProviderId| {
+        near_limits
+            .iter()
+            .any(|a| ProviderId::from_str_loose(&a.provider) == Some(id))
+    };
+
+    let healthy_ready = statuses.iter().find(|s| {
+        s.id != current
+            && s.enabled
+            && s.installed
+            && s.auth_state == ProviderAuthState::Authenticated
+            && !is_near_limit(s.id)
+    });
+    let fallback_ready = statuses.iter().find(|s| {
+        s.id != current
+            && s.enabled
+            && s.installed
+            && s.auth_state == ProviderAuthState::Authenticated
+    });
+    let fallback_installed = statuses.iter().find(|s| {
+        s.id != current
+            && s.enabled
+            && s.installed
+            && s.auth_state != ProviderAuthState::Unauthenticated
+            && !is_near_limit(s.id)
+    });
+
+    let chosen = healthy_ready.or(fallback_ready).or(fallback_installed)?;
+    Some(FailoverRecommendation {
+        from_provider: current.as_str().to_string(),
+        target_provider: chosen.id.as_str().to_string(),
+        target_display_name: chosen.display_name.clone(),
+        reason: reason.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProviderCostBreakdown {
     pub provider: String,
@@ -286,12 +369,24 @@ impl StatsEngine {
                             if read == 0 {
                                 break;
                             }
-                            pos += read as u64;
+                            let has_newline = line.ends_with('\n');
                             let trimmed = line.trim();
                             if !trimmed.is_empty() {
-                                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                                    apply_event_to_insights(&val, &mut cp.insights);
+                                match serde_json::from_str::<Value>(trimmed) {
+                                    Ok(val) => {
+                                        apply_event_to_insights(&val, &mut cp.insights);
+                                        pos += read as u64;
+                                    }
+                                    Err(_) if !has_newline => {
+                                        // Trailing line may still be mid-write; retry next refresh.
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        pos += read as u64;
+                                    }
                                 }
+                            } else {
+                                pos += read as u64;
                             }
                             line.clear();
                         }
@@ -474,9 +569,14 @@ fn extract_buckets_from_value(
                     .and_then(|v| v.as_f64())
                     .or_else(|| {
                         obj.get("utilization")
-                            .or_else(|| obj.get("used_pct"))
                             .and_then(|v| v.as_f64())
                             .map(|u| if u <= 1.0 { (1.0 - u) * 100.0 } else { 100.0 - u })
+                            .or_else(|| {
+                                obj.get("used_pct")
+                                    .or_else(|| obj.get("usedPercent"))
+                                    .and_then(|v| v.as_f64())
+                                    .map(|u| 100.0 - u)
+                            })
                     });
                 if let Some(pct) = rem {
                     let resets_at = obj
@@ -579,5 +679,80 @@ mod tests {
         assert_eq!(ins2.hourly_heatmap[11], 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec128_quota_failover_recommendation() {
+        use gravity_remote_core::providers::registry::default_capabilities_for;
+        use gravity_remote_core::providers::{ProviderAuthKind, ProviderAuthState, ProviderStatus};
+
+        assert_eq!(
+            classify_quota_or_rate_limit_error("Hit weekly limit, resets in 4d"),
+            Some("weekly_limit")
+        );
+        assert_eq!(
+            classify_quota_or_rate_limit_error("HTTP 429 Too Many Requests"),
+            Some("rate_limit")
+        );
+        assert_eq!(
+            classify_quota_or_rate_limit_error("Verification required for account"),
+            Some("auth_verification")
+        );
+        assert_eq!(
+            classify_quota_or_rate_limit_error("RESOURCE_EXHAUSTED: quota exceeded"),
+            Some("quota_exhausted")
+        );
+        assert_eq!(
+            classify_quota_or_rate_limit_error("Syntax error on line 4"),
+            None
+        );
+
+        let mk = |id: ProviderId, installed: bool, auth: ProviderAuthState| ProviderStatus {
+            id,
+            display_name: id.display_name().to_string(),
+            enabled: true,
+            installed,
+            executable: if installed {
+                Some("/bin/cli".to_string())
+            } else {
+                None
+            },
+            version: Some("1.0.0".to_string()),
+            min_supported_version: "1.0.0".to_string(),
+            version_ok: true,
+            auth_state: auth,
+            auth_kind: ProviderAuthKind::None,
+            auth_detail: String::new(),
+            capabilities: default_capabilities_for(id),
+            last_checked_at: String::new(),
+            error: None,
+        };
+
+        let statuses = vec![
+            mk(ProviderId::Antigravity, true, ProviderAuthState::Authenticated),
+            mk(ProviderId::ClaudeCode, true, ProviderAuthState::Authenticated),
+            mk(ProviderId::Codex, true, ProviderAuthState::Authenticated),
+        ];
+        let near_limits = vec![NearLimitAlert {
+            provider: "claude_code".to_string(),
+            bucket: "weekly".to_string(),
+            plan_tier: "pro".to_string(),
+            remaining_pct: 4.0,
+            threshold_pct: 15.0,
+            resets_at: None,
+            resets_at_unix: 0,
+            message: "near limit".to_string(),
+        }];
+
+        // Antigravity failing; Claude Code is near limit -> picks healthy Codex!
+        let rec = recommend_failover_target(
+            ProviderId::Antigravity,
+            &statuses,
+            &near_limits,
+            "weekly_limit",
+        )
+        .expect("should pick codex");
+        assert_eq!(rec.from_provider, "antigravity");
+        assert_eq!(rec.target_provider, "codex");
     }
 }

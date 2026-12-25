@@ -1338,308 +1338,6 @@ pub fn remove_worktree(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn init_temp_git_repo(tag: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "gr_wt_test_{}_{}_{}",
-            tag,
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let repo = root.join("repo");
-        let wt_base = root.join("worktrees");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&repo).unwrap();
-
-        let cmds: &[&[&str]] = &[
-            &["init"],
-            &["config", "user.name", "Test User"],
-            &["config", "user.email", "test@example.com"],
-            &["config", "commit.gpgsign", "false"],
-            &["config", "core.autocrlf", "false"],
-        ];
-        for args in cmds {
-            let r = run_hidden_cmd("git.exe", args, Some(&repo), Duration::from_secs(25)).unwrap();
-            assert!(
-                r.success(),
-                "git {:?} failed (code={}, timed_out={}): stdout='{}' stderr='{}'",
-                args,
-                r.code,
-                r.timed_out,
-                r.stdout.trim(),
-                r.stderr.trim()
-            );
-        }
-        fs::write(repo.join("README.md"), "base line 1\nbase line 2\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "-A"], Some(&repo), Duration::from_secs(25))
-            .unwrap()
-            .success());
-        assert!(run_hidden_cmd(
-            "git.exe",
-            &["commit", "-m", "chore: initial"],
-            Some(&repo),
-            Duration::from_secs(25)
-        )
-        .unwrap()
-        .success());
-        (root, wt_base)
-    }
-
-    #[test]
-    fn test_read_git_branch_fast_reads_head_without_git_process() {
-        let tmp = std::env::temp_dir().join(format!("gr_git_head_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join(".git")).unwrap();
-        fs::write(tmp.join(".git").join("HEAD"), "ref: refs/heads/feature/phase5\n").unwrap();
-        assert_eq!(
-            read_git_branch_fast(&tmp).as_deref(),
-            Some("feature/phase5")
-        );
-        fs::write(
-            tmp.join(".git").join("HEAD"),
-            "93a9fcb1234567890abcdef1234567890abcdef1\n",
-        )
-        .unwrap();
-        assert_eq!(read_git_branch_fast(&tmp).as_deref(), Some("93a9fcb1"));
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn test_ec78_worktree_parallel_isolation_and_worktreeinclude_seeding() {
-        let (root, wt_base) = init_temp_git_repo("parallel_seed");
-        let repo = root.join("repo");
-
-        fs::write(repo.join(".gitignore"), ".env*\ncerts/\n").unwrap();
-        fs::write(
-            repo.join(".worktreeinclude"),
-            ".env.local\ncerts/**/*.pem\n!certs/ignored.pem\n",
-        )
-        .unwrap();
-        fs::write(repo.join(".env.local"), "API_KEY=secret_dev\n").unwrap();
-        fs::create_dir_all(repo.join("certs").join("dev")).unwrap();
-        fs::write(repo.join("certs").join("dev").join("local.pem"), "CERT").unwrap();
-        fs::write(repo.join("certs").join("ignored.pem"), "SKIP").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25))
-            .unwrap()
-            .success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: add gitignore and worktreeinclude"], Some(&repo), Duration::from_secs(25))
-            .unwrap()
-            .success());
-
-        let wt1 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_aaaa1111", "antigravity", false).unwrap();
-        let wt2 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_bbbb2222", "claude_code", false).unwrap();
-
-        assert!(wt1.branch.starts_with("gr/agy/"));
-        assert!(wt2.branch.starts_with("gr/claude/"));
-        assert_ne!(wt1.worktree_path, wt2.worktree_path);
-
-        assert!(Path::new(&wt1.worktree_path).join(".env.local").is_file());
-        assert!(Path::new(&wt1.worktree_path).join("certs/dev/local.pem").is_file());
-        assert!(!Path::new(&wt1.worktree_path).join("certs/ignored.pem").exists());
-
-        // Parallel independent edits never collide
-        fs::write(Path::new(&wt1.worktree_path).join("a.txt"), "from agy").unwrap();
-        fs::write(Path::new(&wt2.worktree_path).join("b.txt"), "from claude").unwrap();
-        assert!(!Path::new(&wt1.worktree_path).join("b.txt").exists());
-        assert!(!Path::new(&wt2.worktree_path).join("a.txt").exists());
-
-        let _ = remove_worktree(&repo, Path::new(&wt1.worktree_path), Some(&wt1.branch));
-        let _ = remove_worktree(&repo, Path::new(&wt2.worktree_path), Some(&wt2.branch));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_ec78_carry_changes_success_and_rollback_on_apply_failure() {
-        let (root, wt_base) = init_temp_git_repo("carry");
-        let repo = root.join("repo");
-
-        // 1. Success path: dirty tracked + untracked file carried cleanly & stash dropped
-        fs::write(repo.join("README.md"), "dirty edit\n").unwrap();
-        fs::write(repo.join("scratch_untracked.txt"), "new file\n").unwrap();
-        let wt = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_carry001", "codex", true).unwrap();
-        assert!(wt.carried_changes);
-        assert_eq!(
-            fs::read_to_string(Path::new(&wt.worktree_path).join("README.md"))
-                .unwrap()
-                .replace("\r\n", "\n"),
-            "dirty edit\n"
-        );
-        assert!(Path::new(&wt.worktree_path).join("scratch_untracked.txt").is_file());
-        let main_st = run_hidden_cmd("git.exe", &["status", "--porcelain"], Some(&repo), Duration::from_secs(25)).unwrap();
-        assert!(main_st.stdout.trim().is_empty(), "main repo should be clean after carry: {}", main_st.stdout);
-        let stash_list = run_hidden_cmd("git.exe", &["stash", "list"], Some(&repo), Duration::from_secs(25)).unwrap();
-        assert!(stash_list.stdout.trim().is_empty(), "temp stash must be dropped on success");
-
-        // 2. Rollback path (`giveBack`): simulate apply failure when target worktree already creates colliding untracked file via `.worktreeinclude`
-        fs::write(repo.join(".gitignore"), "shared_secret.txt\n").unwrap();
-        fs::write(repo.join(".worktreeinclude"), "shared_secret.txt\n").unwrap();
-        fs::write(repo.join("shared_secret.txt"), "from_include\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25)).unwrap().success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: include setup"], Some(&repo), Duration::from_secs(25)).unwrap().success());
-
-        // Now modify tracked README AND stage/write an untracked file colliding with seeded `.worktreeinclude` path
-        fs::write(repo.join("README.md"), "rollback_me\n").unwrap();
-        let _ = remove_worktree(&repo, Path::new(&wt.worktree_path), Some(&wt.branch));
-
-        // Manually verify rollback helper directly: create worktree, create colliding untracked file in wt, stash main change, apply -> must rollback cleanly
-        let wt_rb = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_rb000001", "agy", false).unwrap();
-        fs::write(Path::new(&wt_rb.worktree_path).join("collide.txt"), "existing in wt\n").unwrap();
-        fs::write(repo.join("collide.txt"), "untracked in main\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["stash", "push", "--include-untracked", "-m", "gravity-move-testrb"], Some(&repo), Duration::from_secs(25)).unwrap().success());
-        let sref = find_stash_ref_by_tag(&repo, "gravity-move-testrb").unwrap();
-        let res = apply_carry_stash_into_worktree(&repo, Path::new(&wt_rb.worktree_path), &wt_rb.branch, &sref);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().contains("rolled back cleanly"));
-        assert!(!Path::new(&wt_rb.worktree_path).exists(), "failed worktree must be cleaned up on rollback");
-        assert!(repo.join("collide.txt").is_file(), "main repo untracked file must be restored on rollback");
-        assert_eq!(
-            fs::read_to_string(repo.join("README.md"))
-                .unwrap()
-                .replace("\r\n", "\n"),
-            "rollback_me\n"
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_ec78_merge_tree_dry_run_conflict_and_clean_merge_and_remove() {
-        let (root, wt_base) = init_temp_git_repo("merge");
-        let repo = root.join("repo");
-
-        // Conflict branch
-        let wt_conf = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_conf0001", "agy", false).unwrap();
-        fs::write(Path::new(&wt_conf.worktree_path).join("README.md"), "branch version\nline 2\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: branch edit"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
-
-        // Main diverges on same file
-        fs::write(repo.join("README.md"), "main version\nline 2\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(&repo), Duration::from_secs(25)).unwrap().success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: main edit"], Some(&repo), Duration::from_secs(25)).unwrap().success());
-
-        let dry = merge_worktree(&repo, &wt_conf.branch, true).unwrap();
-        assert!(dry.dry_run);
-        assert!(dry.has_conflicts);
-        assert!(dry.conflict_files.iter().any(|f| f == "README.md"), "conflicts: {:?}", dry.conflict_files);
-        assert!(!dry.merged);
-        assert_eq!(
-            fs::read_to_string(repo.join("README.md"))
-                .unwrap()
-                .replace("\r\n", "\n"),
-            "main version\nline 2\n"
-        );
-
-        // Force-less merge attempt must be blocked
-        let blocked = merge_worktree(&repo, &wt_conf.branch, false).unwrap();
-        assert!(blocked.has_conflicts);
-        assert!(!blocked.merged);
-
-        // Clean branch merge + facts + removal
-        let wt_clean = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_clean001", "claude", false).unwrap();
-        fs::write(Path::new(&wt_clean.worktree_path).join("feature.rs"), "pub fn ok() {}\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: add feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
-        fs::write(Path::new(&wt_clean.worktree_path).join("wip.txt"), "wip").unwrap();
-
-        let ten_days_ago = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
-        let facts = inspect_worktree_facts(
-            &repo,
-            Path::new(&wt_clean.worktree_path),
-            &wt_clean.branch,
-            Some(&ten_days_ago),
-            1,
-        );
-        assert_eq!(facts.untracked_files, 1);
-        assert_eq!(facts.branch_only_commits, 1);
-        assert_eq!(facts.active_sessions, 1);
-        assert!(facts.stale_warning_gt_7d);
-
-        let dry_ok = merge_worktree(&repo, &wt_clean.branch, true).unwrap();
-        assert!(!dry_ok.has_conflicts);
-        assert_eq!(dry_ok.commits_to_merge, 1);
-
-        let merged = merge_worktree(&repo, &wt_clean.branch, false).unwrap();
-        assert!(merged.merged);
-        assert!(repo.join("feature.rs").is_file());
-
-        let rm = remove_worktree(&repo, Path::new(&wt_clean.worktree_path), Some(&wt_clean.branch)).unwrap();
-        assert!(rm.removed);
-        assert!(rm.branch_deleted);
-        assert!(!Path::new(&wt_clean.worktree_path).exists());
-
-        let _ = remove_worktree(&repo, Path::new(&wt_conf.worktree_path), Some(&wt_conf.branch));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_ec91_scratch_index_partial_hunk_commit_build_break_and_push_diagnosis() {
-        let (root, _wt) = init_temp_git_repo("ec91_partial");
-        let repo = root.join("repo");
-
-        // Record real .git/index bytes before any partial commit
-        let git_index_path = repo.join(".git").join("index");
-        let index_before = fs::read(&git_index_path).unwrap();
-
-        // Write a Rust file with 2 distant sections so `git diff -U3` creates 2 distinct hunks
-        let mut lines = Vec::new();
-        lines.push("fn existing_top() -> i32 { 1 }".to_string());
-        for i in 0..30 {
-            lines.push(format!("fn pad_{}() {{}}", i));
-        }
-        lines.push("fn existing_bottom() -> i32 { 2 }".to_string());
-        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "lib_demo.rs"], Some(&repo), Duration::from_secs(20)).unwrap().success());
-        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "init lib_demo"], Some(&repo), Duration::from_secs(20)).unwrap().success());
-        let index_after_baseline = fs::read(&git_index_path).unwrap();
-        let _ = index_before;
-
-        // Also stage an unrelated change in `.git/index` to prove scratch GIT_INDEX_FILE never touches it!
-        fs::write(repo.join("unrelated.txt"), "staged_in_real_index\n").unwrap();
-        assert!(run_hidden_cmd("git.exe", &["add", "unrelated.txt"], Some(&repo), Duration::from_secs(20)).unwrap().success());
-        let real_index_snapshot = fs::read(&git_index_path).unwrap();
-
-        // Modify both distant regions so Hunk 1 references `helper_added()` declared in Hunk 2
-        lines[0] = "fn existing_top() -> i32 { helper_added() }".to_string();
-        lines[31] = "fn helper_added() -> i32 { 42 }".to_string();
-        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
-
-        let hunks = list_working_tree_hunks(&repo).unwrap();
-        let lib_hunks: Vec<_> = hunks.iter().filter(|h| h.file == "lib_demo.rs").cloned().collect();
-        assert_eq!(lib_hunks.len(), 2, "Expected 2 separate diff hunks in lib_demo.rs, got {:?}", lib_hunks.len());
-
-        // Select ONLY hunk 0 of lib_demo.rs -> build-break detector must warn because `helper_added` is in unselected hunk 1
-        let selected_ids = vec![lib_hunks[0].hunk_id.clone()];
-        let warnings = detect_partial_commit_build_break(&lib_hunks, &selected_ids);
-        assert!(!warnings.is_empty(), "Expected build-break warning for split symbol `helper_added`");
-
-        // Commit ONLY hunk 0 using scratch GIT_INDEX_FILE (real .git/index must remain 100% untouched!)
-        let committed = partial_hunk_commit(&repo, &selected_ids, "feat: top call only").unwrap();
-        assert_eq!(committed.committed_hunks, 1);
-        assert!(!committed.commit_oid.is_empty());
-        assert_eq!(
-            fs::read(&git_index_path).unwrap(),
-            real_index_snapshot,
-            "Real .git/index must never be modified by scratch GIT_INDEX_FILE partial commit"
-        );
-        assert_ne!(index_after_baseline, real_index_snapshot);
-
-        // Structured Push Diagnosis across all 7 error kinds
-        assert_eq!(diagnose_git_push_error("! [rejected] main -> main (non-fast-forward)").kind, "behind");
-        assert_eq!(diagnose_git_push_error("git@github.com: Permission denied (publickey).").kind, "ssh_key_refused");
-        assert_eq!(diagnose_git_push_error("remote: Invalid username or password. Authentication failed").kind, "https_auth");
-        assert_eq!(diagnose_git_push_error("Host key verification failed.").kind, "host_key_unknown");
-        assert_eq!(diagnose_git_push_error("fatal: No configured push destination.").kind, "no_remote");
-        assert_eq!(diagnose_git_push_error("fatal: You are not currently on a branch.").kind, "detached");
-        assert_eq!(diagnose_git_push_error("remote: error: hook declined to update refs/heads/main").kind, "hook_rejected");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Sprint 23 (EC-91): Diff Hunks, Scratch GIT_INDEX_FILE Partial Commit, Push Diagnosis
 // ---------------------------------------------------------------------------
@@ -2234,5 +1932,308 @@ pub fn recover_git_push(
             }
         }
         other => Err(format!("Unsupported push recovery action '{}'", other)),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_temp_git_repo(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "gr_wt_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let repo = root.join("repo");
+        let wt_base = root.join("worktrees");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&repo).unwrap();
+
+        let cmds: &[&[&str]] = &[
+            &["init"],
+            &["config", "user.name", "Test User"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
+        ];
+        for args in cmds {
+            let r = run_hidden_cmd("git.exe", args, Some(&repo), Duration::from_secs(25)).unwrap();
+            assert!(
+                r.success(),
+                "git {:?} failed (code={}, timed_out={}): stdout='{}' stderr='{}'",
+                args,
+                r.code,
+                r.timed_out,
+                r.stdout.trim(),
+                r.stderr.trim()
+            );
+        }
+        fs::write(repo.join("README.md"), "base line 1\nbase line 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "-A"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+        assert!(run_hidden_cmd(
+            "git.exe",
+            &["commit", "-m", "chore: initial"],
+            Some(&repo),
+            Duration::from_secs(25)
+        )
+        .unwrap()
+        .success());
+        (root, wt_base)
+    }
+
+    #[test]
+    fn test_read_git_branch_fast_reads_head_without_git_process() {
+        let tmp = std::env::temp_dir().join(format!("gr_git_head_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        fs::write(tmp.join(".git").join("HEAD"), "ref: refs/heads/feature/phase5\n").unwrap();
+        assert_eq!(
+            read_git_branch_fast(&tmp).as_deref(),
+            Some("feature/phase5")
+        );
+        fs::write(
+            tmp.join(".git").join("HEAD"),
+            "93a9fcb1234567890abcdef1234567890abcdef1\n",
+        )
+        .unwrap();
+        assert_eq!(read_git_branch_fast(&tmp).as_deref(), Some("93a9fcb1"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec78_worktree_parallel_isolation_and_worktreeinclude_seeding() {
+        let (root, wt_base) = init_temp_git_repo("parallel_seed");
+        let repo = root.join("repo");
+
+        fs::write(repo.join(".gitignore"), ".env*\ncerts/\n").unwrap();
+        fs::write(
+            repo.join(".worktreeinclude"),
+            ".env.local\ncerts/**/*.pem\n!certs/ignored.pem\n",
+        )
+        .unwrap();
+        fs::write(repo.join(".env.local"), "API_KEY=secret_dev\n").unwrap();
+        fs::create_dir_all(repo.join("certs").join("dev")).unwrap();
+        fs::write(repo.join("certs").join("dev").join("local.pem"), "CERT").unwrap();
+        fs::write(repo.join("certs").join("ignored.pem"), "SKIP").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: add gitignore and worktreeinclude"], Some(&repo), Duration::from_secs(25))
+            .unwrap()
+            .success());
+
+        let wt1 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_aaaa1111", "antigravity", false).unwrap();
+        let wt2 = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_bbbb2222", "claude_code", false).unwrap();
+
+        assert!(wt1.branch.starts_with("gr/agy/"));
+        assert!(wt2.branch.starts_with("gr/claude/"));
+        assert_ne!(wt1.worktree_path, wt2.worktree_path);
+
+        assert!(Path::new(&wt1.worktree_path).join(".env.local").is_file());
+        assert!(Path::new(&wt1.worktree_path).join("certs/dev/local.pem").is_file());
+        assert!(!Path::new(&wt1.worktree_path).join("certs/ignored.pem").exists());
+
+        // Parallel independent edits never collide
+        fs::write(Path::new(&wt1.worktree_path).join("a.txt"), "from agy").unwrap();
+        fs::write(Path::new(&wt2.worktree_path).join("b.txt"), "from claude").unwrap();
+        assert!(!Path::new(&wt1.worktree_path).join("b.txt").exists());
+        assert!(!Path::new(&wt2.worktree_path).join("a.txt").exists());
+
+        let _ = remove_worktree(&repo, Path::new(&wt1.worktree_path), Some(&wt1.branch));
+        let _ = remove_worktree(&repo, Path::new(&wt2.worktree_path), Some(&wt2.branch));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec78_carry_changes_success_and_rollback_on_apply_failure() {
+        let (root, wt_base) = init_temp_git_repo("carry");
+        let repo = root.join("repo");
+
+        // 1. Success path: dirty tracked + untracked file carried cleanly & stash dropped
+        fs::write(repo.join("README.md"), "dirty edit\n").unwrap();
+        fs::write(repo.join("scratch_untracked.txt"), "new file\n").unwrap();
+        let wt = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_carry001", "codex", true).unwrap();
+        assert!(wt.carried_changes);
+        assert_eq!(
+            fs::read_to_string(Path::new(&wt.worktree_path).join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "dirty edit\n"
+        );
+        assert!(Path::new(&wt.worktree_path).join("scratch_untracked.txt").is_file());
+        let main_st = run_hidden_cmd("git.exe", &["status", "--porcelain"], Some(&repo), Duration::from_secs(25)).unwrap();
+        assert!(main_st.stdout.trim().is_empty(), "main repo should be clean after carry: {}", main_st.stdout);
+        let stash_list = run_hidden_cmd("git.exe", &["stash", "list"], Some(&repo), Duration::from_secs(25)).unwrap();
+        assert!(stash_list.stdout.trim().is_empty(), "temp stash must be dropped on success");
+
+        // 2. Rollback path (`giveBack`): simulate apply failure when target worktree already creates colliding untracked file via `.worktreeinclude`
+        fs::write(repo.join(".gitignore"), "shared_secret.txt\n").unwrap();
+        fs::write(repo.join(".worktreeinclude"), "shared_secret.txt\n").unwrap();
+        fs::write(repo.join("shared_secret.txt"), "from_include\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", ".gitignore", ".worktreeinclude"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "chore: include setup"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+
+        // Now modify tracked README AND stage/write an untracked file colliding with seeded `.worktreeinclude` path
+        fs::write(repo.join("README.md"), "rollback_me\n").unwrap();
+        let _ = remove_worktree(&repo, Path::new(&wt.worktree_path), Some(&wt.branch));
+
+        // Manually verify rollback helper directly: create worktree, create colliding untracked file in wt, stash main change, apply -> must rollback cleanly
+        let wt_rb = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_rb000001", "agy", false).unwrap();
+        fs::write(Path::new(&wt_rb.worktree_path).join("collide.txt"), "existing in wt\n").unwrap();
+        fs::write(repo.join("collide.txt"), "untracked in main\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["stash", "push", "--include-untracked", "-m", "gravity-move-testrb"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        let sref = find_stash_ref_by_tag(&repo, "gravity-move-testrb").unwrap();
+        let res = apply_carry_stash_into_worktree(&repo, Path::new(&wt_rb.worktree_path), &wt_rb.branch, &sref);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("rolled back cleanly"));
+        assert!(!Path::new(&wt_rb.worktree_path).exists(), "failed worktree must be cleaned up on rollback");
+        assert!(repo.join("collide.txt").is_file(), "main repo untracked file must be restored on rollback");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "rollback_me\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec78_merge_tree_dry_run_conflict_and_clean_merge_and_remove() {
+        let (root, wt_base) = init_temp_git_repo("merge");
+        let repo = root.join("repo");
+
+        // Conflict branch
+        let wt_conf = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_conf0001", "agy", false).unwrap();
+        fs::write(Path::new(&wt_conf.worktree_path).join("README.md"), "branch version\nline 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: branch edit"], Some(Path::new(&wt_conf.worktree_path)), Duration::from_secs(25)).unwrap().success());
+
+        // Main diverges on same file
+        fs::write(repo.join("README.md"), "main version\nline 2\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "README.md"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: main edit"], Some(&repo), Duration::from_secs(25)).unwrap().success());
+
+        let dry = merge_worktree(&repo, &wt_conf.branch, true).unwrap();
+        assert!(dry.dry_run);
+        assert!(dry.has_conflicts);
+        assert!(dry.conflict_files.iter().any(|f| f == "README.md"), "conflicts: {:?}", dry.conflict_files);
+        assert!(!dry.merged);
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "main version\nline 2\n"
+        );
+
+        // Force-less merge attempt must be blocked
+        let blocked = merge_worktree(&repo, &wt_conf.branch, false).unwrap();
+        assert!(blocked.has_conflicts);
+        assert!(!blocked.merged);
+
+        // Clean branch merge + facts + removal
+        let wt_clean = create_worktree_in_base(&repo, &wt_base, "proj1", "sess_clean001", "claude", false).unwrap();
+        fs::write(Path::new(&wt_clean.worktree_path).join("feature.rs"), "pub fn ok() {}\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "feat: add feature.rs"], Some(Path::new(&wt_clean.worktree_path)), Duration::from_secs(25)).unwrap().success());
+        fs::write(Path::new(&wt_clean.worktree_path).join("wip.txt"), "wip").unwrap();
+
+        let ten_days_ago = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+        let facts = inspect_worktree_facts(
+            &repo,
+            Path::new(&wt_clean.worktree_path),
+            &wt_clean.branch,
+            Some(&ten_days_ago),
+            1,
+        );
+        assert_eq!(facts.untracked_files, 1);
+        assert_eq!(facts.branch_only_commits, 1);
+        assert_eq!(facts.active_sessions, 1);
+        assert!(facts.stale_warning_gt_7d);
+
+        let dry_ok = merge_worktree(&repo, &wt_clean.branch, true).unwrap();
+        assert!(!dry_ok.has_conflicts);
+        assert_eq!(dry_ok.commits_to_merge, 1);
+
+        let merged = merge_worktree(&repo, &wt_clean.branch, false).unwrap();
+        assert!(merged.merged);
+        assert!(repo.join("feature.rs").is_file());
+
+        let rm = remove_worktree(&repo, Path::new(&wt_clean.worktree_path), Some(&wt_clean.branch)).unwrap();
+        assert!(rm.removed);
+        assert!(rm.branch_deleted);
+        assert!(!Path::new(&wt_clean.worktree_path).exists());
+
+        let _ = remove_worktree(&repo, Path::new(&wt_conf.worktree_path), Some(&wt_conf.branch));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ec91_scratch_index_partial_hunk_commit_build_break_and_push_diagnosis() {
+        let (root, _wt) = init_temp_git_repo("ec91_partial");
+        let repo = root.join("repo");
+
+        // Record real .git/index bytes before any partial commit
+        let git_index_path = repo.join(".git").join("index");
+        let index_before = fs::read(&git_index_path).unwrap();
+
+        // Write a Rust file with 2 distant sections so `git diff -U3` creates 2 distinct hunks
+        let mut lines = Vec::new();
+        lines.push("fn existing_top() -> i32 { 1 }".to_string());
+        for i in 0..30 {
+            lines.push(format!("fn pad_{}() {{}}", i));
+        }
+        lines.push("fn existing_bottom() -> i32 { 2 }".to_string());
+        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "lib_demo.rs"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        assert!(run_hidden_cmd("git.exe", &["commit", "-m", "init lib_demo"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        let index_after_baseline = fs::read(&git_index_path).unwrap();
+        let _ = index_before;
+
+        // Also stage an unrelated change in `.git/index` to prove scratch GIT_INDEX_FILE never touches it!
+        fs::write(repo.join("unrelated.txt"), "staged_in_real_index\n").unwrap();
+        assert!(run_hidden_cmd("git.exe", &["add", "unrelated.txt"], Some(&repo), Duration::from_secs(20)).unwrap().success());
+        let real_index_snapshot = fs::read(&git_index_path).unwrap();
+
+        // Modify both distant regions so Hunk 1 references `helper_added()` declared in Hunk 2
+        lines[0] = "fn existing_top() -> i32 { helper_added() }".to_string();
+        lines[31] = "fn helper_added() -> i32 { 42 }".to_string();
+        fs::write(repo.join("lib_demo.rs"), lines.join("\n") + "\n").unwrap();
+
+        let hunks = list_working_tree_hunks(&repo).unwrap();
+        let lib_hunks: Vec<_> = hunks.iter().filter(|h| h.file == "lib_demo.rs").cloned().collect();
+        assert_eq!(lib_hunks.len(), 2, "Expected 2 separate diff hunks in lib_demo.rs, got {:?}", lib_hunks.len());
+
+        // Select ONLY hunk 0 of lib_demo.rs -> build-break detector must warn because `helper_added` is in unselected hunk 1
+        let selected_ids = vec![lib_hunks[0].hunk_id.clone()];
+        let warnings = detect_partial_commit_build_break(&lib_hunks, &selected_ids);
+        assert!(!warnings.is_empty(), "Expected build-break warning for split symbol `helper_added`");
+
+        // Commit ONLY hunk 0 using scratch GIT_INDEX_FILE (real .git/index must remain 100% untouched!)
+        let committed = partial_hunk_commit(&repo, &selected_ids, "feat: top call only").unwrap();
+        assert_eq!(committed.committed_hunks, 1);
+        assert!(!committed.commit_oid.is_empty());
+        assert_eq!(
+            fs::read(&git_index_path).unwrap(),
+            real_index_snapshot,
+            "Real .git/index must never be modified by scratch GIT_INDEX_FILE partial commit"
+        );
+        assert_ne!(index_after_baseline, real_index_snapshot);
+
+        // Structured Push Diagnosis across all 7 error kinds
+        assert_eq!(diagnose_git_push_error("! [rejected] main -> main (non-fast-forward)").kind, "behind");
+        assert_eq!(diagnose_git_push_error("git@github.com: Permission denied (publickey).").kind, "ssh_key_refused");
+        assert_eq!(diagnose_git_push_error("remote: Invalid username or password. Authentication failed").kind, "https_auth");
+        assert_eq!(diagnose_git_push_error("Host key verification failed.").kind, "host_key_unknown");
+        assert_eq!(diagnose_git_push_error("fatal: No configured push destination.").kind, "no_remote");
+        assert_eq!(diagnose_git_push_error("fatal: You are not currently on a branch.").kind, "detached");
+        assert_eq!(diagnose_git_push_error("remote: error: hook declined to update refs/heads/main").kind, "hook_rejected");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

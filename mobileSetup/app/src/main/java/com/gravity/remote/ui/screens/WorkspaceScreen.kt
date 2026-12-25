@@ -150,6 +150,7 @@ import com.gravity.remote.data.model.WorktreeMergeResponse
 import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.PairV2UiState
 import com.gravity.remote.data.remote.PcRuntimeState
+import com.gravity.remote.data.remote.QuotaFailoverResolver
 import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.data.remote.SessionLiveState
 import com.gravity.remote.data.remote.SmartStartupNotice
@@ -269,6 +270,9 @@ fun WorkspaceScreen(
 
     var pendingDraftText by remember { mutableStateOf<String?>(null) }
     var showSmartRunSheet by remember { mutableStateOf(false) }
+    var showArenaSheet by remember { mutableStateOf(false) }
+    var showFileExplorerSheet by remember { mutableStateOf(false) }
+    var showMcpStudioSheet by remember { mutableStateOf(false) }
     var showControlSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var isPairingQr by remember { mutableStateOf(false) }
@@ -506,6 +510,10 @@ fun WorkspaceScreen(
                         pendingDraftText = text
                     }
                 },
+                onOpenSmartRun = { showSmartRunSheet = true },
+                onOpenDiff = onOpenDiff,
+                onOpenFiles = { showFileExplorerSheet = true },
+                onOpenArena = { showArenaSheet = true },
                 lastConversationPointer = lastConversationPointer,
                 onRetryPc = { pcState?.let { coordinator.refreshPcStatus(it.profile.id) } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -645,6 +653,9 @@ fun WorkspaceScreen(
         },
         onOpenDiff = onOpenDiff,
         onOpenSmartRun = { showSmartRunSheet = true },
+        onOpenArena = { showArenaSheet = true },
+        onOpenFiles = { showFileExplorerSheet = true },
+        onOpenMcpStudio = { showMcpStudioSheet = true },
         onEditPrompt = { editingPromptText = it },
         onPendingDraft = { pendingDraftText = it },
         onSideChatAnchor = { sideChatAnchor = it },
@@ -715,6 +726,39 @@ fun WorkspaceScreen(
         forkTurnIndex = forkTurnIndex,
         onDismissForkTurn = { forkTurnIndex = null },
     )
+
+    if (showArenaSheet && pcState != null && activeProject != null) {
+        ArenaSheet(
+            coordinator = coordinator,
+            pcId = pcState.profile.id,
+            project = activeProject,
+            providers = pcState.providers,
+            onDismiss = { showArenaSheet = false },
+        )
+    }
+
+    if (showFileExplorerSheet && pcState != null && activeProject != null) {
+        FileExplorerSheet(
+            coordinator = coordinator,
+            pcId = pcState.profile.id,
+            project = activeProject,
+            onInsertReference = { relPath ->
+                pendingDraftText = "__APPEND__:`$relPath` "
+            },
+            onDismiss = { showFileExplorerSheet = false },
+        )
+    }
+
+    if (showMcpStudioSheet && pcState != null && activeProject != null) {
+        McpStudioSheet(
+            coordinator = coordinator,
+            pcId = pcState.profile.id,
+            project = activeProject,
+            initialProviderId = activeProviderId,
+            providers = pcState.providers,
+            onDismiss = { showMcpStudioSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -874,6 +918,79 @@ private fun WorkspaceStatusBanners(
 ) {
     val palette = GravityTheme.colors
     val strings = GravityStrings.current
+    val scope = rememberCoroutineScope()
+    var dismissedFailoverKey by remember(activeSessionKey) { mutableStateOf<String?>(null) }
+    val latestErrorNotice = remember(activeSession?.chatItems, pcState?.lastError) {
+        activeSession?.chatItems
+            ?.asReversed()
+            ?.firstOrNull { it is ChatItem.SystemNotice && it.isError }
+            ?.let { (it as ChatItem.SystemNotice).text }
+            ?: pcState?.lastError
+    }
+    val currentProviderId = activeSession?.provider?.takeIf { it.isNotBlank() }
+        ?: pcState?.defaultProvider
+        ?: ""
+    val failoverSuggestion = remember(currentProviderId, latestErrorNotice, pcState?.providers) {
+        if (activeSessionKey == null || pcState == null || latestErrorNotice.isNullOrBlank()) null
+        else QuotaFailoverResolver.buildSuggestion(
+            currentProviderId = currentProviderId,
+            errorText = latestErrorNotice,
+            availableProviders = pcState.providers,
+        )
+    }
+    val failoverDismissToken = failoverSuggestion?.let { "${it.fromProvider.id}:${it.targetProvider.id}:${it.reasonCode}" }
+    if (failoverSuggestion != null && failoverDismissToken != dismissedFailoverKey) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 3.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.warn.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (strings.isVietnamese) {
+                    "${failoverSuggestion.fromProvider.displayName} chạm giới hạn"
+                } else {
+                    "${failoverSuggestion.fromProvider.displayName} hit limit"
+                },
+                fontSize = 11.5.sp,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (strings.isVietnamese) {
+                    "Chuyển → ${failoverSuggestion.targetProvider.shortBadge}"
+                } else {
+                    "Switch → ${failoverSuggestion.targetProvider.shortBadge}"
+                },
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.warn,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        dismissedFailoverKey = failoverDismissToken
+                        scope.launch {
+                            coordinator.handoffActiveSession(failoverSuggestion.targetProvider)
+                        }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = "Dismiss",
+                tint = palette.textSecondary,
+                modifier = Modifier
+                    .size(15.dp)
+                    .clickable { dismissedFailoverKey = failoverDismissToken },
+            )
+        }
+    }
 
     smartStartupNotice?.let { notice ->
         Row(
@@ -912,7 +1029,7 @@ private fun WorkspaceStatusBanners(
             )
             if (notice.kind == "auto_switched") {
                 Text(
-                    text = "WoL",
+                    text = if (strings.isVietnamese) "Đánh thức" else "Wake",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accent,
@@ -949,7 +1066,7 @@ private fun WorkspaceStatusBanners(
                 text = if (pcState.blackOverlayActive) {
                     if (strings.isVietnamese) "Focus Mode — Giữ thức · Màn hình đen bật" else "Focus Mode — Awake · Black Overlay on"
                 } else {
-                    if (strings.isVietnamese) "Focus Mode — Giữ PC thức (chống ngủ S0ix)" else "Focus Mode — PC awake (anti-S0ix)"
+                    if (strings.isVietnamese) "Focus Mode — Giữ PC luôn thức" else "Focus Mode — Keeping PC awake"
                 },
                 fontSize = 11.5.sp,
                 color = palette.onAccentContainer,
@@ -1762,6 +1879,9 @@ private fun WorkspaceMessageModals(
     onToggleInChatSearch: () -> Unit,
     onOpenDiff: () -> Unit,
     onOpenSmartRun: () -> Unit,
+    onOpenArena: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenMcpStudio: () -> Unit,
     onEditPrompt: (String) -> Unit,
     onPendingDraft: (String) -> Unit,
     onSideChatAnchor: (String) -> Unit,
@@ -1918,6 +2038,20 @@ private fun WorkspaceMessageModals(
                     )
                 }
                 if (pcState != null && activeProject != null) {
+                    val readyProviderCount = remember(pcState.providers) {
+                        pcState.providers.count { it.enabled && it.installed }
+                    }
+                    var showAdvancedTools by remember { mutableStateOf(false) }
+
+                    WorkspaceOverflowRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = if (strings.isVietnamese) "Duyệt tệp dự án" else "Project Files",
+                        subtitle = if (strings.isVietnamese) "Xem mã nguồn & chèn vào prompt" else "Browse source & add to prompt",
+                        onClick = {
+                            onDismissToolsOverflow()
+                            onOpenFiles()
+                        },
+                    )
                     WorkspaceOverflowRow(
                         icon = Icons.Outlined.PlayArrow,
                         title = "Smart Run & Terminal",
@@ -1927,6 +2061,38 @@ private fun WorkspaceMessageModals(
                             onOpenSmartRun()
                         },
                     )
+                    if (readyProviderCount >= 2) {
+                        WorkspaceOverflowRow(
+                            icon = Icons.Outlined.SportsEsports,
+                            title = if (strings.isVietnamese) "Đua đa AI (Arena)" else "Multi-CLI Arena",
+                            subtitle = if (strings.isVietnamese) "Chạy song song 2–3 AI, so diff & chọn bản tốt nhất" else "Compare 2–3 AI CLIs side-by-side",
+                            onClick = {
+                                onDismissToolsOverflow()
+                                onOpenArena()
+                            },
+                        )
+                    }
+                    WorkspaceOverflowRow(
+                        icon = Icons.Outlined.MoreHoriz,
+                        title = if (strings.isVietnamese) {
+                            if (showAdvancedTools) "Ẩn nâng cao" else "Nâng cao"
+                        } else {
+                            if (showAdvancedTools) "Hide advanced" else "Advanced"
+                        },
+                        subtitle = if (strings.isVietnamese) "MCP & quy tắc dự án" else "MCP & project rules",
+                        onClick = { showAdvancedTools = !showAdvancedTools },
+                    )
+                    if (showAdvancedTools) {
+                        WorkspaceOverflowRow(
+                            icon = Icons.Outlined.Bolt,
+                            title = "MCP & Rules Studio",
+                            subtitle = if (strings.isVietnamese) "Kiểm tra & duyệt .mcp.json / AGENTS.md" else "Inspect & approve .mcp.json / AGENTS.md",
+                            onClick = {
+                                onDismissToolsOverflow()
+                                onOpenMcpStudio()
+                            },
+                        )
+                    }
                 }
                 if (pcState != null) {
                     WorkspaceOverflowRow(
@@ -2460,11 +2626,16 @@ private fun WorkspaceSecondaryDialogs(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (strings.isVietnamese) "Chọn AI engine đích (mang tối đa 8 KB ngữ cảnh):" else "Select target engine (carries <= 8 KB transcript):",
+                        text = if (strings.isVietnamese) "Chọn AI để tiếp tục nhánh hội thoại này:" else "Choose an AI to continue this branch:",
                         fontSize = 12.5.sp,
                         color = palette.textSecondary,
                     )
-                    listOf("antigravity" to "Antigravity", "claude_code" to "Claude Code", "codex" to "Codex").forEach { (pid, label) ->
+                    val defaultTargets = listOf("antigravity" to "Antigravity", "claude_code" to "Claude Code", "codex" to "Codex")
+                    val readyTargets = pcState?.providers.orEmpty()
+                        .filter { it.enabled && it.installed }
+                        .map { it.id to it.display_name }
+                        .distinctBy { it.first }
+                    (readyTargets.ifEmpty { defaultTargets }).forEach { (pid, label) ->
                         GravityOutlinedButton(
                             onClick = {
                                 coordinator.forkSessionAtTurn(activeSession.key, forkIdx, pid)

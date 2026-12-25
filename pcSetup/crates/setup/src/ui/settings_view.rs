@@ -482,9 +482,9 @@ pub fn render_security_view(
                 id: "tgl_autostart",
                 label: if is_vi { "Tự khởi động cùng Windows" } else { "Start with Windows" },
                 desc: if is_vi {
-                    "Đăng ký Task Scheduler chạy nền không cửa sổ console khi đăng nhập"
+                    "Tự chạy nền khi bạn đăng nhập máy tính"
                 } else {
-                    "Register hidden background Task Scheduler agent on logon"
+                    "Starts silently when you sign in to Windows"
                 },
                 active: auto_start,
                 on_label: if is_vi { "Bật" } else { "On" },
@@ -497,11 +497,11 @@ pub fn render_security_view(
         .child(toggle_pill(
             TogglePillSpec {
                 id: "tgl_keep_awake",
-                label: if is_vi { "Chống ngủ máy (Focus / Keep Awake)" } else { "Prevent PC Sleep (Keep Awake)" },
+                label: if is_vi { "Giữ máy tính luôn thức" } else { "Keep PC Awake" },
                 desc: if is_vi {
-                    "Giữ phiên Iroh/LAN thông suốt bằng PowerCreateRequest (không dùng SC_MONITORPOWER)"
+                    "Không tự sleep khi đang kết nối điện thoại (màn hình vẫn tắt bình thường)"
                 } else {
-                    "Uses PowerCreateRequest to stay online without forcing monitor sleep"
+                    "Prevents sleep while your phone is connected (screen can still turn off)"
                 },
                 active: keep_awake,
                 on_label: if is_vi { "Bật" } else { "On" },

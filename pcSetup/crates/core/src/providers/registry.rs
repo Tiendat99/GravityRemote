@@ -247,7 +247,10 @@ pub(crate) fn detect_auth_zero_cost_in(
 
 pub fn extract_semver_from_output(raw: &str) -> Option<String> {
     for token in raw.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')') {
-        let cleaned = token.trim().trim_start_matches('v').trim_start_matches('V');
+        let cleaned = token
+            .trim()
+            .trim_end_matches(['.', ';', ':', '"', '\''])
+            .trim_start_matches(['v', 'V', '"', '\'']);
         if SemVer::parse(cleaned).is_ok() {
             return Some(cleaned.to_string());
         }
@@ -322,7 +325,7 @@ fn probe_deep_auth(id: ProviderId, executable: &str) -> Option<(ProviderAuthStat
             .ok()?;
             let text = format!("{}\n{}", res.stdout, res.stderr).trim().to_string();
             let lower = text.to_ascii_lowercase();
-            if res.success() && (lower.contains("logged in") || !lower.contains("not logged")) {
+            if res.success() && !lower.contains("not logged") && lower.contains("logged in") {
                 Some((ProviderAuthState::Authenticated, text.lines().next().unwrap_or("Authenticated").to_string()))
             } else {
                 Some((ProviderAuthState::Unauthenticated, text.lines().next().unwrap_or("Not logged in").to_string()))
@@ -444,10 +447,13 @@ impl ProviderRegistry {
     }
 
     pub fn get_status(&self, id: ProviderId) -> ProviderStatus {
+        let enabled = self.config.read().unwrap().providers.get(id).enabled;
         let guard = self.statuses.read().unwrap();
-        if let Some(st) = guard.get(&id) {
-            return st.clone();
+        if let Some(mut st) = guard.get(&id).cloned() {
+            st.enabled = enabled;
+            return st;
         }
+        drop(guard);
         let cfg = self.config.read().unwrap().clone();
         probe_provider_sync(id, &cfg, false, false)
     }
@@ -455,6 +461,42 @@ impl ProviderRegistry {
     pub fn is_available(&self, id: ProviderId) -> bool {
         let st = self.get_status(id);
         st.enabled && st.installed
+    }
+
+    /// Pure helper that picks a vendor-neutral effective default provider (Sprint 30 / EC-125):
+    /// 1) `preferred` if enabled + installed + authenticated (ready)
+    /// 2) First provider that is enabled + installed + authenticated
+    /// 3) `preferred` if enabled + installed
+    /// 4) First provider that is enabled + installed
+    /// 5) Falls back to `preferred` when no CLI is currently installed.
+    pub fn resolve_effective_default_from(
+        statuses: &[ProviderStatus],
+        preferred: ProviderId,
+    ) -> ProviderId {
+        let is_ready = |st: &ProviderStatus| {
+            st.enabled && st.installed && st.auth_state == ProviderAuthState::Authenticated
+        };
+        let is_usable = |st: &ProviderStatus| st.enabled && st.installed;
+
+        if statuses.iter().any(|s| s.id == preferred && is_ready(s)) {
+            return preferred;
+        }
+        if let Some(st) = statuses.iter().find(|s| is_ready(s)) {
+            return st.id;
+        }
+        if statuses.iter().any(|s| s.id == preferred && is_usable(s)) {
+            return preferred;
+        }
+        if let Some(st) = statuses.iter().find(|s| is_usable(s)) {
+            return st.id;
+        }
+        preferred
+    }
+
+    /// Resolves the effective default provider from cached statuses without spawning subprocesses.
+    pub fn resolve_effective_default(&self, preferred: ProviderId) -> ProviderId {
+        let snap = self.snapshot();
+        Self::resolve_effective_default_from(&snap, preferred)
     }
 
     /// Refreshes all 3 providers in parallel with singleflight deduplication.
@@ -605,5 +647,78 @@ mod tests {
         assert_eq!(found, Some(fake_codex.to_string_lossy().to_string()));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ec125_effective_default_provider_resolution() {
+        let make_status = |id: ProviderId, enabled: bool, installed: bool, auth: ProviderAuthState| {
+            ProviderStatus {
+                id,
+                display_name: id.display_name().to_string(),
+                enabled,
+                installed,
+                executable: if installed { Some("/bin/cli".to_string()) } else { None },
+                version: if installed { Some("1.0.0".to_string()) } else { None },
+                min_supported_version: "1.0.0".to_string(),
+                version_ok: installed,
+                auth_state: auth,
+                auth_kind: crate::providers::ProviderAuthKind::None,
+                auth_detail: String::new(),
+                capabilities: default_capabilities_for(id),
+                last_checked_at: String::new(),
+                error: None,
+            }
+        };
+
+        // 1. Preferred is missing, Claude Code is ready -> picks Claude Code
+        let s1 = vec![
+            make_status(ProviderId::Antigravity, true, false, ProviderAuthState::Unknown),
+            make_status(ProviderId::ClaudeCode, true, true, ProviderAuthState::Authenticated),
+            make_status(ProviderId::Codex, true, true, ProviderAuthState::Unauthenticated),
+        ];
+        assert_eq!(
+            ProviderRegistry::resolve_effective_default_from(&s1, ProviderId::Antigravity),
+            ProviderId::ClaudeCode
+        );
+
+        // 2. Preferred is installed but unauthenticated, Codex is authenticated -> picks Codex
+        let s2 = vec![
+            make_status(ProviderId::Antigravity, true, true, ProviderAuthState::Unauthenticated),
+            make_status(ProviderId::ClaudeCode, false, true, ProviderAuthState::Authenticated),
+            make_status(ProviderId::Codex, true, true, ProviderAuthState::Authenticated),
+        ];
+        assert_eq!(
+            ProviderRegistry::resolve_effective_default_from(&s2, ProviderId::Antigravity),
+            ProviderId::Codex
+        );
+
+        // 3. Preferred is ready -> stays on preferred
+        let s3 = vec![
+            make_status(ProviderId::Antigravity, true, true, ProviderAuthState::Authenticated),
+            make_status(ProviderId::ClaudeCode, true, true, ProviderAuthState::Authenticated),
+        ];
+        assert_eq!(
+            ProviderRegistry::resolve_effective_default_from(&s3, ProviderId::Antigravity),
+            ProviderId::Antigravity
+        );
+
+        // 4. Nothing ready, only Codex installed & enabled -> picks Codex
+        let s4 = vec![
+            make_status(ProviderId::Antigravity, true, false, ProviderAuthState::Unknown),
+            make_status(ProviderId::Codex, true, true, ProviderAuthState::Unauthenticated),
+        ];
+        assert_eq!(
+            ProviderRegistry::resolve_effective_default_from(&s4, ProviderId::Antigravity),
+            ProviderId::Codex
+        );
+
+        // 5. Nothing installed -> safe legacy fallback to preferred
+        let s5 = vec![
+            make_status(ProviderId::Antigravity, true, false, ProviderAuthState::Unknown),
+        ];
+        assert_eq!(
+            ProviderRegistry::resolve_effective_default_from(&s5, ProviderId::Antigravity),
+            ProviderId::Antigravity
+        );
     }
 }

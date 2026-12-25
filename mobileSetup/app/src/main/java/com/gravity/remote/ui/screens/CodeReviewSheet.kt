@@ -210,7 +210,6 @@ fun CodeReviewSheet(
                                 GravityPrimaryButton(
                                     enabled = !finding.is_fixed && !isFixing,
                                     onClick = {
-                                        fixingIds = fixingIds + finding.id
                                         onApplyFix(finding)
                                     },
                                 ) {
@@ -219,8 +218,8 @@ fun CodeReviewSheet(
                                     Text(
                                         text = when {
                                             finding.is_fixed -> if (isVietnamese) "Đã sửa" else "Fixed"
-                                            isFixing -> "Fixing…"
-                                            else -> "Fix"
+                                            isFixing -> if (isVietnamese) "Đang sửa…" else "Fixing…"
+                                            else -> if (isVietnamese) "Sửa" else "Fix"
                                         },
                                         maxLines = 1,
                                         softWrap = false,

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -58,6 +59,7 @@ fun TimeMachineSheet(
     val palette = GravityTheme.colors
     var selectedTier by remember { mutableIntStateOf(1) }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
+    var confirmForceOverwrite by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -205,7 +207,7 @@ fun TimeMachineSheet(
                     ) {
                         Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
                         Text(
-                            text = if (isVietnamese) "Cổng FR-34: Chặn ghi đè tệp đã thay đổi ngoài luồng" else "FR-34 Provenance Gate: Diverged / Unclassified Files",
+                            text = if (isVietnamese) "Chặn ghi đè tệp đã thay đổi bên ngoài" else "Blocked overwriting externally modified files",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.danger,
@@ -233,7 +235,7 @@ fun TimeMachineSheet(
                 Spacer(modifier = Modifier.weight(1f))
                 if (selectedEntryId != null && rewindPreview?.has_provenance_conflict == true && selectedTier >= 2) {
                     GravityDangerButton(
-                        onClick = { onExecuteRewind(selectedEntryId!!, selectedTier, true) },
+                        onClick = { confirmForceOverwrite = true },
                     ) {
                         Text(if (isVietnamese) "Ghi đè bắt buộc" else "Force overwrite", maxLines = 1, softWrap = false)
                     }
@@ -249,5 +251,45 @@ fun TimeMachineSheet(
                 }
             }
         }
+    }
+
+    if (confirmForceOverwrite && selectedEntryId != null) {
+        val count = rewindPreview?.blocked_files?.size ?: 0
+        AlertDialog(
+            onDismissRequest = { confirmForceOverwrite = false },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    if (isVietnamese) "Ghi đè $count tệp đang thay đổi?" else "Overwrite $count modified files?",
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    if (isVietnamese) {
+                        "Thao tác này sẽ xóa các thay đổi bên ngoài trên những tệp đang bị chặn và không thể hoàn tác."
+                    } else {
+                        "This discards external changes in the blocked files and cannot be undone."
+                    },
+                    color = palette.textSecondary,
+                )
+            },
+            confirmButton = {
+                GravityDangerButton(
+                    onClick = {
+                        val id = selectedEntryId!!
+                        confirmForceOverwrite = false
+                        onExecuteRewind(id, selectedTier, true)
+                    },
+                ) {
+                    Text(if (isVietnamese) "Vẫn ghi đè" else "Overwrite", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { confirmForceOverwrite = false }) {
+                    Text(if (isVietnamese) "Hủy" else "Cancel", maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 }

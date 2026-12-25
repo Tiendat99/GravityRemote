@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod custom;
 pub mod registry;
 
 use std::fmt;

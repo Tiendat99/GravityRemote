@@ -292,6 +292,7 @@ fn sync_pair_status_from_agent(cfg: &BridgeConfig, mem: &Arc<WorkerMemory>) {
         if !open {
             *mem.qr_lan.lock().unwrap() = None;
             *mem.qr_tailscale.lock().unwrap() = None;
+            *mem.qr_pwa.lock().unwrap() = None;
         }
     } else {
         *mem.pair_window_open.lock().unwrap() = false;
@@ -338,8 +339,12 @@ fn open_pair_v2_window(cfg: &BridgeConfig, tab: QrTab, mem: &Arc<WorkerMemory>) 
 fn open_pwa_magic_qr(cfg: &BridgeConfig, mem: &Arc<WorkerMemory>) -> Result<(), String> {
     let readiness = diagnostics::compute_setup_readiness(cfg);
     let ts_serve = network::inspect_tailscale_serve_status(cfg.port);
-    let base_url = ts_serve
-        .https_url
+    let active_https = if ts_serve.serve_active {
+        ts_serve.https_url
+    } else {
+        None
+    };
+    let base_url = active_https
         .or_else(|| readiness.tailscale_urls.first().cloned())
         .or_else(|| readiness.lan_urls.first().cloned())
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
@@ -639,19 +644,23 @@ fn handle_command(
                 cfg.clone(),
                 lang,
                 |line| send_log(tx, line),
-                |step| send_log(tx, &format!("[STEP] {:?}", step)),
+                |step| send_log(tx, &format!("[{}] {}", step.status.to_uppercase(), step.detail)),
             ) {
                 Ok(updated) => {
                     send_log(
                         tx,
                         lang.tr("=== Thiết lập hoàn tất! ===", "=== Setup completed! ==="),
                     );
+                    let _ = open_pair_v2_window(&updated, QrTab::Lan, mem);
                     push_snapshot(tx, &updated, mem, launch_opts, false);
                     send_status(
                         tx,
                         "one_click_setup",
                         false,
-                        lang.tr("Thiết lập tự động hoàn tất!", "One-click setup completed!"),
+                        lang.tr(
+                            "Thiết lập xong! Hãy quét mã QR trên màn hình bằng điện thoại.",
+                            "Setup done! Scan the QR code on screen with your phone.",
+                        ),
                         false,
                     );
                 }
@@ -783,23 +792,29 @@ fn handle_command(
                 (ProviderId::Codex, "login") => "codex login",
                 (ProviderId::Codex, _) => "npm install -g @openai/codex",
             };
+            let done_msg = lang.tr(
+                "Xong! Hay quay lai Gravity Remote va bam Kiem tra lai.",
+                "Done! Return to Gravity Remote and click Check again.",
+            );
             let title = format!("Gravity Remote · {} ({})", pid.display_name(), mode);
             let ps_script = format!(
-                "$Host.UI.RawUI.WindowTitle = '{}'; Write-Host '=== {} ===' -ForegroundColor Cyan; Write-Host 'Command: {}' -ForegroundColor Yellow; {}; Write-Host ''; Write-Host 'Xong! Hay quay lai Gravity Remote va bam Xac minh.' -ForegroundColor Green",
-                title, title, cmd_str, cmd_str
+                "$Host.UI.RawUI.WindowTitle = '{}'; Write-Host '=== {} ===' -ForegroundColor Cyan; Write-Host 'Command: {}' -ForegroundColor Yellow; {}; Write-Host ''; Write-Host '{}' -ForegroundColor Green",
+                title, title, cmd_str, cmd_str, done_msg
             );
-            let _ = std::process::Command::new("cmd.exe")
-                .args([
-                    "/C",
-                    "start",
-                    "powershell.exe",
-                    "-NoExit",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    &ps_script,
-                ])
-                .spawn();
+            let mut ps_cmd = std::process::Command::new("powershell.exe");
+            ps_cmd.args([
+                "-NoExit",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &ps_script,
+            ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                ps_cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+            }
+            let _ = ps_cmd.spawn();
             send_status(
                 tx,
                 "guided_cli_terminal",
@@ -883,6 +898,7 @@ fn handle_command(
             for c in convs {
                 if c.cwd.trim().is_empty()
                     || (c.app_data_dir != "antigravity"
+                        && c.app_data_dir != "antigravity-cli"
                         && c.app_data_dir != "claude_code"
                         && c.app_data_dir != "codex")
                 {
@@ -923,10 +939,10 @@ fn handle_command(
                 false,
                 &match lang {
                     Lang::Vi => {
-                        format!("Tìm thấy {} workspace từ Antigravity / Claude / Codex.", count)
+                        format!("Tìm thấy {} workspace từ Claude / Codex / Antigravity.", count)
                     }
                     Lang::En => {
-                        format!("Found {} workspaces from Antigravity / Claude / Codex.", count)
+                        format!("Found {} workspaces from Claude / Codex / Antigravity.", count)
                     }
                 },
                 false,
@@ -1256,10 +1272,10 @@ fn handle_command(
             let _ = tx.send(BackendEvent::UpdateStatus(Box::new(
                 UpdateBannerState::Downloading(match lang {
                     Lang::Vi => {
-                        format!("Đang tải v{} và xác thực SHA-256...", info.latest_version)
+                        format!("Đang tải v{} và kiểm tra an toàn...", info.latest_version)
                     }
                     Lang::En => {
-                        format!("Downloading v{} and verifying SHA-256...", info.latest_version)
+                        format!("Downloading v{} and verifying safety...", info.latest_version)
                     }
                 }),
             )));

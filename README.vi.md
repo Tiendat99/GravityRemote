@@ -4,7 +4,8 @@
 
 # Gravity Remote
 
-**Điều khiển và giám sát các phiên lập trình AI trên PC Windows (Antigravity, Claude Code & OpenAI Codex) từ Android hoặc iOS/Web PWA qua Wi-Fi LAN, 4G/5G độc lập (Embedded Iroh E2EE) hoặc Tailscale Serve HTTPS.**
+**Buồng lái Máy trạm AI Đa Hãng cho Windows — One Cockpit. Every AI CLI. Zero Cloud Lock-in.**
+Điều phối song song **Claude Code, OpenAI Codex & Antigravity** (hướng tới mở rộng custom ACP/BYOK CLI) từ Android (`8.0+`) hoặc iOS/Web PWA qua **Wi-Fi LAN trực tiếp, Embedded Iroh E2EE (4G/5G), hoặc Tailscale Serve HTTPS**.
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
@@ -16,6 +17,24 @@
 [**English**](./README.md) | **Tiếng Việt**
 
 </div>
+
+---
+
+## Tại sao vẫn cần Gravity Remote khi đã có Google Antigravity Mobile?
+
+App chính chủ **Google Antigravity Mobile** (21/12/2026) rất tốt nếu bạn chỉ dùng Gemini/Antigravity cloud agent trên Android 14+/iOS 26+. **Gravity Remote** phục vụ một bài toán khác — **buồng lái máy trạm Windows đa hãng, local-first, không khóa hệ sinh thái**:
+
+| Khả năng | Gravity Remote | App chính chủ đơn hãng |
+| :--- | :--- | :--- |
+| **Đa hãng AI CLI (`Claude Code` + `Codex` + `Antigravity`)** | **Có** — chạy song song, **Session Handoff** & **Turn Fork** chéo CLI | Chỉ 1 hãng duy nhất |
+| **PowerShell Terminal & Smart Run (`localhost:<port>` + Stdin)** | **Có** — ConPTY OSC 133 + backpressure + MCP terminal tools | Không có terminal / service launcher |
+| **Git Panel, Partial Hunk Commit & Worktree cô lập** | **Có** — scratch `GIT_INDEX_FILE`, worktree, push recovery | Chỉ xem diff |
+| **Time Machine Rewind & Undo tin nhắn** | **Có** — snapshot byte-offset + FR-34 Provenance Gate | Chưa hỗ trợ |
+| **Scheduled Tasks (`/loop` & Cron) + Điều phối `#session`** | **Có** — chạy nền tự động kèm hồi phục sau sleep | Không có |
+| **Zero-Server E2EE & Điều khiển phần cứng Windows** | **Có** — LAN + Embedded Iroh QUIC, Focus Mode Anti-S0ix, Gaming Mode, WoL, Portable ZIP | Cloud relay / PC phải tự thức |
+| **Thiết bị, Khu vực & Tài khoản** | **Android 8.0+ (`minSdk 26`)**, PWA mọi iOS, không chặn EEA/UK/CH hay Enterprise | Android 14+, iOS 26+, giới hạn vùng/gói |
+
+> **Mẹo dùng song song:** Nếu vẫn dùng Google Antigravity Mobile, hãy giữ **Gravity Remote** làm **sidekick vận hành máy trạm** (PowerShell, Git/Worktree, Smart Run) và **phao cứu sinh chuyển context sang Claude Code / Codex** ngay khi hết quota tuần.
 
 ---
 

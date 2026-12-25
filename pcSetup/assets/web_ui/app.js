@@ -4,8 +4,8 @@
     vi: {
       pairTitle: "Kết nối với máy tính",
       pairSub: "Quét mã QR PWA Magic-Link trên ứng dụng Gravity Remote PC để ghép đôi tự động.",
-      pairWaitingSas: "Kiểm tra mã SAS 6 ký tự trên PC và bấm Chấp nhận:",
-      pairNoCrypto: "Trình duyệt cần ngữ cảnh bảo mật HTTPS (Tailscale Serve) hoặc localhost để hoàn tất Magic-Link.",
+      pairWaitingSas: "Xác nhận mã 6 ký tự dưới đây khớp với màn hình máy tính rồi bấm Chấp nhận:",
+      pairNoCrypto: "Cần mở bằng địa chỉ bảo mật HTTPS hoặc localhost để hoàn tất ghép đôi.",
       pairRejected: "Yêu cầu ghép đôi đã bị từ chối hoặc hết hạn. Hãy quét lại mã QR mới trên PC.",
       newChat: "+ Cuộc trò chuyện mới",
       newChatTitle: "Cuộc trò chuyện mới",
@@ -24,9 +24,9 @@
       deny: "Từ chối",
       composerPh: "Hỏi AI CLI...",
       welcomeTitle: "Tôi có thể giúp gì cho bạn?",
-      welcomeSub: "Chọn engine (AGY/Claude/Codex) và nhắn trực tiếp bên dưới.",
+      welcomeSub: "Chọn AI (Claude / Codex / Antigravity) và nhắn trực tiếp bên dưới.",
       sessionExpired: "Phiên kết nối hết hạn. Vui lòng ghép đôi lại.",
-      invalidPair: "Vui lòng nhập URL và mã PIN đúng 6 số.",
+      invalidPair: "Liên kết ghép đôi không hợp lệ. Vui lòng quét lại mã QR trên PC.",
       thinkingNow: "Đang suy luận...",
       executingNow: "Đang thực thi...",
       thoughtDone: "Đã suy luận",
@@ -47,10 +47,10 @@
       copy: "Chép",
       copied: "Đã chép ✓",
       allClis: "Tất cả",
-      handoffBtn: "⇄ Handoff",
-      handoffPrompt: "Chuyển sang CLI nào? (antigravity / claude_code / codex)",
-      pushOn: "🔔 Push: Bật",
-      pushOff: "🔔 Push",
+      handoffBtn: "⇄ Chuyển AI",
+      handoffPrompt: "Chuyển sang AI nào? (claude_code / codex / antigravity)",
+      pushOn: "🔔 Thông báo: Bật",
+      pushOff: "🔔 Thông báo",
       lockOn: "🔒 Face ID: Bật",
       lockOff: "🔒 Face ID",
       lockTitle: "Mở khóa Gravity Remote",
@@ -65,19 +65,19 @@
       pushBtn: "Push",
       commitPh: "Thông điệp commit...",
       noTasks: "Không có task khả dụng",
-      wtIsolate: "Worktree cô lập",
+      wtIsolate: "Nhánh cô lập",
       wtCarry: "Mang sửa dở",
-      wtMoveBtn: "⎇ Chuyển Worktree",
-      wtMergeBtn: "Merge (Dry-Run)",
-      wtDelBtn: "Xóa WT",
+      wtMoveBtn: "⎇ Tách nhánh",
+      wtMergeBtn: "Gộp nhánh",
+      wtDelBtn: "Xóa nhánh",
       voiceListening: "Đang nghe...",
-      voiceUnsupported: "Trình duyệt chưa hỗ trợ Web Speech API."
+      voiceUnsupported: "Trình duyệt chưa hỗ trợ nhập giọng nói."
     },
     en: {
       pairTitle: "Connect to Computer",
-      pairSub: "Scan the PWA Magic-Link QR code on Gravity Remote PC to pair automatically.",
-      pairWaitingSas: "Verify this 6-char SAS code on your PC and click Accept:",
-      pairNoCrypto: "Browser requires HTTPS (Tailscale Serve) or localhost secure context for Magic-Link.",
+      pairSub: "Scan the QR code on Gravity Remote PC to pair automatically.",
+      pairWaitingSas: "Confirm this 6-character code matches your PC screen, then click Accept:",
+      pairNoCrypto: "Browser requires HTTPS or localhost to finish secure pairing.",
       pairRejected: "Pairing request rejected or expired. Scan a fresh QR code on PC.",
       newChat: "+ New chat",
       newChatTitle: "New conversation",
@@ -96,9 +96,9 @@
       deny: "Deny",
       composerPh: "Ask AI CLI...",
       welcomeTitle: "How can I help you?",
-      welcomeSub: "Pick an engine (AGY/Claude/Codex) and start chatting below.",
+      welcomeSub: "Pick an AI (Claude / Codex / Antigravity) and start chatting below.",
       sessionExpired: "Session expired. Please pair again.",
-      invalidPair: "Enter a valid URL and 6-digit PIN.",
+      invalidPair: "Invalid pairing link. Please scan a fresh QR code on your PC.",
       thinkingNow: "Thinking...",
       executingNow: "Executing...",
       thoughtDone: "Thought process",
@@ -119,10 +119,10 @@
       copy: "Copy",
       copied: "Copied ✓",
       allClis: "All",
-      handoffBtn: "⇄ Handoff",
-      handoffPrompt: "Handoff to which CLI? (antigravity / claude_code / codex)",
-      pushOn: "🔔 Push: On",
-      pushOff: "🔔 Push",
+      handoffBtn: "⇄ Switch AI",
+      handoffPrompt: "Switch to which AI? (claude_code / codex / antigravity)",
+      pushOn: "🔔 Alerts: On",
+      pushOff: "🔔 Alerts",
       lockOn: "🔒 Face ID: On",
       lockOff: "🔒 Face ID",
       lockTitle: "Unlock Gravity Remote",
@@ -137,13 +137,13 @@
       pushBtn: "Push",
       commitPh: "Commit message...",
       noTasks: "No runnable tasks",
-      wtIsolate: "Isolate Worktree",
+      wtIsolate: "Isolated branch",
       wtCarry: "Carry changes",
-      wtMoveBtn: "⎇ Move to Worktree",
-      wtMergeBtn: "Merge (Dry-Run)",
-      wtDelBtn: "Delete WT",
+      wtMoveBtn: "⎇ Split branch",
+      wtMergeBtn: "Merge branch",
+      wtDelBtn: "Delete branch",
       voiceListening: "Listening...",
-      voiceUnsupported: "Web Speech API is not supported in this browser."
+      voiceUnsupported: "Voice input is not supported in this browser."
     }
   };
 
@@ -222,7 +222,54 @@
   }
 
   function providerMeta(id) {
-    return PROVIDER_META[id] || PROVIDER_META.antigravity;
+    const key = String(id || "").trim();
+    if (PROVIDER_META[key]) return PROVIDER_META[key];
+    const clean = key || "ai";
+    return {
+      badge: clean.slice(0, 3).toUpperCase(),
+      cls: "custom",
+      label: clean.replace(/_/g, " "),
+    };
+  }
+
+  function pickFailoverTarget(currentId) {
+    if (state.failoverHint && state.failoverHint.from_provider === currentId && state.failoverHint.target_provider) {
+      return state.failoverHint.target_provider;
+    }
+    const candidates = (state.providers || []).filter(
+      (p) => p && p.id !== currentId && p.enabled !== false && p.installed !== false
+    );
+    const authed = candidates.find((p) => String(p.auth_state || "").toLowerCase() === "authenticated");
+    const chosen = authed || candidates[0];
+    if (chosen && chosen.id) return chosen.id;
+    return currentId === "claude_code" ? "codex" : "claude_code";
+  }
+
+  async function startArenaRun(projectId, promptText, providers, carryChanges = false) {
+    return api("/api/arena/start", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: projectId,
+        prompt: promptText,
+        providers: providers || [],
+        carry_changes: !!carryChanges,
+      }),
+    });
+  }
+
+  async function getArenaRun(arenaId) {
+    return api(`/api/arena/${encodeURIComponent(arenaId)}`);
+  }
+
+  async function pickArenaWinner(arenaId, winner, dryRun = false) {
+    return api(`/api/arena/${encodeURIComponent(arenaId)}/pick`, {
+      method: "POST",
+      body: JSON.stringify({ winner, dry_run: !!dryRun }),
+    });
+  }
+
+  async function cancelArenaRun(arenaId) {
+    return api(`/api/arena/${encodeURIComponent(arenaId)}`, { method: "DELETE" });
   }
 
   function updateTopbarProviderBadge() {
@@ -633,7 +680,7 @@
     clearEl(wrap);
     const list = state.providers.length > 0
       ? state.providers
-      : [{ id: "antigravity", enabled: true, installed: true }];
+      : (state.provider ? [{ id: state.provider, enabled: true, installed: true }] : []);
     for (const p of list) {
       const meta = providerMeta(p.id);
       const btn = el("button", "provider-pill" + (!state.allProvidersFilter && state.provider === p.id ? " active" : ""), meta.badge + " · " + meta.label);
@@ -663,11 +710,16 @@
     try {
       const data = await api("/api/providers");
       state.providers = data.providers || [];
-      if (data.default_provider && !localStorage.getItem("gr_provider")) {
-        state.provider = data.default_provider;
+      state.customProviders = data.custom_providers || [];
+      state.failoverHint = data.failover_hint || null;
+      const effectiveDefault = data.effective_default_provider || data.default_provider;
+      if (effectiveDefault && !localStorage.getItem("gr_provider")) {
+        state.provider = effectiveDefault;
       }
     } catch {
       state.providers = [];
+      state.customProviders = [];
+      state.failoverHint = null;
     }
     updateTopbarProviderBadge();
     renderProviderPills();
@@ -735,7 +787,7 @@
   if ($("btn-handoff")) {
     $("btn-handoff").addEventListener("click", async () => {
       if (!state.sessionId) return;
-      const target = window.prompt(t().handoffPrompt, state.provider === "claude_code" ? "antigravity" : "claude_code");
+      const target = window.prompt(t().handoffPrompt, pickFailoverTarget(state.provider));
       if (!target || !target.trim()) return;
       const btn = $("btn-handoff");
       setBtnSpin(btn, true);

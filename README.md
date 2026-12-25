@@ -4,7 +4,8 @@
 
 # Gravity Remote
 
-**Control and monitor your Windows AI coding sessions (Antigravity, Claude Code & OpenAI Codex) from Android or iOS/Web PWA over Direct LAN Wi-Fi, Standalone 4G/5G (Embedded Iroh E2EE), or Tailscale Serve HTTPS.**
+**Cross-Vendor AI Workstation Cockpit for Windows — One Cockpit. Every AI CLI. Zero Cloud Lock-in.**
+Run and orchestrate **Claude Code, OpenAI Codex & Antigravity** (plus upcoming custom ACP/BYOK CLIs) from Android (`8.0+`) or iOS/Web PWA over **Direct LAN Wi-Fi, Embedded Iroh E2EE (4G/5G), or Tailscale Serve HTTPS**.
 
 [![PC App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/pc-ci.yml)
 [![Android App CI](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Tiendat99/GravityRemote/actions/workflows/android-ci.yml)
@@ -16,6 +17,24 @@
 **English** | [**Tiếng Việt**](./README.vi.md)
 
 </div>
+
+---
+
+## Why Gravity Remote (Even with Google Antigravity Mobile)?
+
+Google's official **Antigravity Mobile** app (Dec 21, 2026) is great if you only use Gemini/Antigravity cloud agents with a Google account on Android 14+/iOS 26+. **Gravity Remote** is built for a different job — a **vendor-neutral, local-first Windows workstation cockpit** that complements or replaces single-vendor apps:
+
+| Capability | Gravity Remote | Official Single-Vendor Mobile |
+| :--- | :--- | :--- |
+| **Multi-Vendor AI CLIs (`Claude Code` + `Codex` + `Antigravity`)** | **Yes** — parallel sessions, cross-CLI **Session Handoff** & **Turn Fork** | Single vendor only |
+| **PowerShell Terminal & Smart Run (`localhost:<port>` + Stdin)** | **Yes** — ConPTY OSC 133 + backpressure + MCP terminal tools | No terminal / service launcher |
+| **Git Panel, Partial Hunk Commit & Worktree Isolation** | **Yes** — scratch `GIT_INDEX_FILE` commits, worktrees, push recovery | Diff viewer only |
+| **Time Machine Rewind & Message Undo** | **Yes** — byte-offset snapshots + FR-34 Provenance Gate | Not available |
+| **Scheduled Tasks (`/loop` & Cron) + `#session` Orchestration** | **Yes** — unattended runs with sleep/wake stabilization | Not available |
+| **Zero-Server E2EE & Windows Hardware Controls** | **Yes** — LAN + Embedded Iroh QUIC, Anti-S0ix Focus Mode, Gaming Mode, WoL, Portable ZIP | Cloud relay / PC must stay awake |
+| **Device, Region & Account Reach** | **Android 8.0+ (`minSdk 26`)**, any iOS PWA, no EEA/UK/CH or Enterprise block | Android 14+, iOS 26+, region/tier limits |
+
+> **Tip:** Already using Google Antigravity Mobile? Keep Gravity Remote as your **workstation ops sidekick** for PowerShell, Git/Worktrees, Smart Run, and instant failover to Claude Code or Codex whenever Gemini hits a weekly quota wall.
 
 ---
 

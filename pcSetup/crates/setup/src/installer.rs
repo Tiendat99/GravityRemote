@@ -198,21 +198,41 @@ where
             match agy::install_agy_cli() {
                 Ok(installed) => installed,
                 Err(e) => {
-                    let msg = match lang {
-                        Lang::Vi => format!("Cài đặt agy CLI thất bại: {}", e),
-                        Lang::En => format!("Failed installing agy CLI: {}", e),
-                    };
-                    log(&msg);
-                    emit(&mut on_step, "agy", t_agy, "error", &msg);
-                    return Err(msg);
+                    let has_other_cli = gravity_remote_core::providers::registry::discover_provider_executable(
+                        gravity_remote_core::providers::ProviderId::ClaudeCode,
+                        cfg.providers.claude_code.executable.as_deref(),
+                    )
+                    .is_some()
+                        || gravity_remote_core::providers::registry::discover_provider_executable(
+                            gravity_remote_core::providers::ProviderId::Codex,
+                            cfg.providers.codex.executable.as_deref(),
+                        )
+                        .is_some();
+                    if has_other_cli {
+                        let warn_msg = match lang {
+                            Lang::Vi => "Chưa cài được Antigravity CLI, nhưng đã có Claude/Codex — tiếp tục thiết lập.".to_string(),
+                            Lang::En => "Could not install Antigravity CLI, continuing with existing Claude/Codex CLI.".to_string(),
+                        };
+                        log(&format!("{} ({})", warn_msg, e));
+                        emit(&mut on_step, "agy", t_agy, "done", &warn_msg);
+                        "agy".to_string()
+                    } else {
+                        let msg = match lang {
+                            Lang::Vi => format!("Cài đặt CLI thất bại: {}", e),
+                            Lang::En => format!("Failed installing CLI: {}", e),
+                        };
+                        log(&msg);
+                        emit(&mut on_step, "agy", t_agy, "error", &msg);
+                        return Err(msg);
+                    }
                 }
             }
         }
     };
     cfg.agy_executable = agy_path.clone();
     let agy_ver = agy::agy_version(&agy_path).unwrap_or_else(|_| "installed".to_string());
-    let agy_ok_msg = format!("v{} ({})", agy_ver, agy_path);
-    log(&format!("Antigravity CLI: {}", agy_ok_msg));
+    let agy_ok_msg = format!("v{}", agy_ver);
+    log(&format!("CLI ready: {} ({})", agy_ok_msg, agy_path));
     emit(&mut on_step, "agy", t_agy, "done", &agy_ok_msg);
 
     // Step 3: Check / install Git (optional non-blocking)

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +46,7 @@ import com.gravity.remote.data.remote.MultiPcCoordinator
 import com.gravity.remote.data.remote.SessionKey
 import com.gravity.remote.ui.components.GravityDangerButton
 import com.gravity.remote.ui.components.GravityIconLoadingButton
+import com.gravity.remote.ui.components.GravityOutlinedButton
 import com.gravity.remote.ui.components.GravityPrimaryButton
 import com.gravity.remote.ui.components.GravityTonalButton
 import com.gravity.remote.ui.components.InlineLoadingBanner
@@ -76,6 +78,7 @@ fun QuotaSessionsScreen(
     val pcState = activePcId?.let { pcStates[it] }
     var showRawUsage by remember { mutableStateOf(false) }
     var launchingModelId by remember { mutableStateOf<String?>(null) }
+    var confirmCloseSession by remember { mutableStateOf<Pair<String, String>?>(null) }
     val scope = rememberCoroutineScope()
 
     val activeSessions = remember(pcState?.sessions) {
@@ -257,7 +260,7 @@ fun QuotaSessionsScreen(
                     ) {
                         GravityDangerButton(
                             loading = busyActions.contains("delete_conv:${sess.id}"),
-                            onClick = { coordinator.closeSession(pcState.profile.id, sess.id) },
+                            onClick = { confirmCloseSession = pcState.profile.id to sess.id },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -617,5 +620,41 @@ fun QuotaSessionsScreen(
                 }
             }
         }
+    }
+
+    confirmCloseSession?.let { (pcId, sessId) ->
+        AlertDialog(
+            onDismissRequest = { confirmCloseSession = null },
+            containerColor = palette.panelSurface,
+            title = {
+                Text(
+                    if (strings.isVietnamese) "Đóng phiên trò chuyện?" else "Close session?",
+                    color = palette.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    if (strings.isVietnamese) {
+                        "Thao tác này sẽ dừng phiên đang chạy trên máy tính."
+                    } else {
+                        "This will stop the active session on your computer."
+                    },
+                    color = palette.textSecondary,
+                )
+            },
+            confirmButton = {
+                GravityDangerButton(
+                    onClick = {
+                        coordinator.closeSession(pcId, sessId)
+                        confirmCloseSession = null
+                    },
+                ) { Text(strings.closeSessionBtn, maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                GravityOutlinedButton(onClick = { confirmCloseSession = null }) {
+                    Text(strings.cancelAction, maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 }

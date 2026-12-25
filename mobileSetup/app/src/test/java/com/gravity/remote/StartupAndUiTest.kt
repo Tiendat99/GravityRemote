@@ -76,8 +76,9 @@ class StartupAndUiTest {
         composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("btn_check_app_update"))
         composeRule.onNodeWithTag("btn_check_app_update").assertIsDisplayed()
 
+        val englishStrings = AppStrings.resolve(AppLanguage.EN, Locale.US)
         composeRule.onNodeWithContentDescription("Back to chat").performClick()
-        composeRule.onNodeWithText("Hello, I'm Antigravity").assertIsDisplayed()
+        composeRule.onNodeWithText(englishStrings.heroWelcomeNoPc).assertIsDisplayed()
 
         // Test Diff navigation and bottom composer attach sheet in English
         composeRule.onNodeWithContentDescription("Open chat history").performClick()

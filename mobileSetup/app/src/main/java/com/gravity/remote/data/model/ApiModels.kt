@@ -50,6 +50,7 @@ data class ProviderStatusDto(
 @Serializable
 data class ProvidersListResponse(
     val default_provider: String = "antigravity",
+    val effective_default_provider: String? = null,
     val providers: List<ProviderStatusDto> = emptyList(),
     val gaming_mode: Boolean = false,
 )
@@ -73,6 +74,7 @@ data class HealthResponse(
     val running_sessions_count: Int = 0,
     val last_activity_at: String? = null,
     val default_provider: String = "antigravity",
+    val effective_default_provider: String? = null,
     val providers: List<ProviderStatusDto> = emptyList(),
     val gaming_mode: Boolean = false,
     val gaming_mode_manual: Boolean = false,
@@ -1466,3 +1468,64 @@ data class ConfigureProviderProxyRequest(
     val api_key: String? = null,
     val allow_insecure_http_remote: Boolean = false,
 )
+
+@Serializable
+data class ArenaContenderDto(
+    val provider: String = "",
+    val display_name: String = "",
+    val session_id: String = "",
+    val worktree_path: String? = null,
+    val branch: String? = null,
+    val status: String = "running",
+    val elapsed_ms: Long = 0L,
+    val files_changed: Int = 0,
+    val insertions: Int = 0,
+    val deletions: Int = 0,
+    val merge_clean: Boolean? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class ArenaRunDto(
+    val id: String = "",
+    val project_id: String = "",
+    val project_name: String = "",
+    val prompt: String = "",
+    val status: String = "running",
+    val created_at_ms: Long = 0L,
+    val winner_session_id: String? = null,
+    val winner_provider: String? = null,
+    val contenders: List<ArenaContenderDto> = emptyList(),
+)
+
+@Serializable
+data class ArenasListResponse(
+    val arenas: List<ArenaRunDto> = emptyList(),
+)
+
+@Serializable
+data class ArenaStartRequest(
+    val project_id: String,
+    val prompt: String,
+    val providers: List<String> = emptyList(),
+    val carry_changes: Boolean = false,
+)
+
+@Serializable
+data class ArenaPickRequest(
+    val winner: String,
+    val dry_run: Boolean = false,
+)
+
+@Serializable
+data class ArenaPickResponse(
+    val arena_id: String = "",
+    val winner_session_id: String = "",
+    val winner_provider: String = "",
+    val merged: Boolean = false,
+    val has_conflicts: Boolean = false,
+    val conflict_files: List<String> = emptyList(),
+    val pruned_losers: List<String> = emptyList(),
+    val message: String = "",
+)
+

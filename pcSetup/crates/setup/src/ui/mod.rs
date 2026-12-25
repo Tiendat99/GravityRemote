@@ -122,17 +122,19 @@ impl GravitySetupApp {
     fn apply_backend_event(&mut self, ev: BackendEvent) {
         match ev {
             BackendEvent::FullState(snap) => {
-                self.port_draft = snap.config.port;
+                if self.snapshot.is_none() {
+                    self.port_draft = snap.config.port;
+                    if snap.open_updates {
+                        self.nav_tab = NavTab::Diagnostics;
+                    }
+                    if let Some(ref note) = snap.auto_upgrade_notice {
+                        self.toast = Some((note.clone(), false));
+                    }
+                }
                 if let Some(ref opt) = self.optimistic_lang {
                     if opt.eq_ignore_ascii_case(&snap.config.language) {
                         self.optimistic_lang = None;
                     }
-                }
-                if snap.open_updates && self.nav_tab == NavTab::Overview {
-                    self.nav_tab = NavTab::Diagnostics;
-                }
-                if let Some(ref note) = snap.auto_upgrade_notice {
-                    self.toast = Some((note.clone(), false));
                 }
                 self.snapshot = Some(*snap);
             }
@@ -243,9 +245,9 @@ impl GravitySetupApp {
                                 theme.warn
                             })
                             .child(if agent_running {
-                                "Agent ON"
+                                if is_vi { "Sẵn sàng" } else { "Ready" }
                             } else {
-                                "Agent OFF"
+                                if is_vi { "Đang tắt" } else { "Stopped" }
                             }),
                     ),
             )
