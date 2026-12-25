@@ -44,7 +44,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 
 | Nền tảng | Tệp cài đặt | Yêu cầu hệ thống | Tải xuống trực tiếp |
 | :--- | :--- | :--- | :--- |
-| **Windows PC** | `GravityRemote-PC-v2.5.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Không cần Runtime phụ (Native GPU GPUI)** | [**Tải Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
+| **Windows PC** | `GravityRemote-PC-v3.0.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Không cần Runtime phụ (Native GPU GPUI)** | [**Tải Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
 | **Android Mobile** | `GravityRemote.apk` | Android 8.0+ (`minSdk 26`, `targetSdk 35`) | [**Tải `.apk`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) |
 | **Mã kiểm tra** | `SHA256SUMS.txt` | Kiểm tra toàn vẹn tệp tải về (tùy chọn) | [**Xem SHA-256**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/SHA256SUMS.txt) |
 
@@ -71,6 +71,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **In-App MCP Server (`127.0.0.1:0`), Time Machine & Pro Git (`v2.3.0`)**: Streamable-HTTP MCP server (`wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`) bảo vệ bằng Origin/Host/Bearer 32-byte constant-time & giới hạn tool sub-agent; `StatusMachine` + `PromptMirror` đồng bộ khi reconnect; Read-Only Side Chats (`Asides`), `SteerFloat`/`QueueTail`/Early-Stop Unsend, Cross-Engine Turn Fork (`<= 8 KB` ngữ cảnh); Time Machine JSONL Byte-Offset (`timeline.rs`) + Two-Tier Rewind (**FR-34 Provenance Gate** `409`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit (+ cảnh báo Build-Break), và chẩn đoán 7 lỗi `git push` kèm khôi phục 1 chạm.
 - **Smart Run, PowerShell OSC 133, Schedules `/loop`, Orchestration, Tìm kiếm 3 CLI & Local Proxy (`v2.4.0`)**: **Smart Run Engine** tự fingerprint (Task/Service, tự bắt URL `localhost:<port>`, Stdin Quick-Reply sau `1.2s`, chẩn đoán lỗi memoized, MCP `read_run_output`); Windows **PowerShell ConPTY OSC 133** ẩn (`133;A/B/C/D;<exit>;gravity`) + Credit Backpressure `200KB/20KB` + `typing-guard` & 5 tool terminal MCP; **Scheduler** cron/`/loop` (hồi phục sau sleep `5p` chờ `60s`, `EngineHolds`, Bypass Safety, Unattended `45m` Latch); điều phối **`#session` & Depth-1** (`PeerLoopGuard` + `ask-gate`); **Tìm kiếm toàn văn 3 CLI** đọc delta anchor 256B + raw pre-filter; và tùy chọn **Local Provider Proxy** (Anthropic <-> OpenAI SSE/tools + Windows DPAPI + HTTPS-only ra Internet).
 - **Tự cập nhật Portable ZIP từ xa & tại chỗ (`v2.5.0`)**: Kích hoạt cập nhật PC Host trực tiếp từ Android (**Máy tính → Cập nhật Host**) hoặc qua `GravityRemote.exe` (**Native Rust GPUI → Chẩn đoán & Cập nhật**) — tải `.zip` Portable HTTPS từ GitHub Releases, xác thực **SHA-256 + chữ ký Ed25519**, kiểm tra chống Zip-Slip/symlink, dừng gọn tiến trình nền, bảo toàn thư mục `data/`, thay thế nhị phân và tự khởi chạy lại.
+- **Buồng lái Đa Hãng, Worktree Arena & Thiết lập 1 chạm (`v3.0.0`)**: Tự chọn AI mặc định trung lập (`effective_default_provider`), gợi ý chuyển AI khi hết quota, **Worktree Arena** (chạy song song 2–3 AI CLI với `dry_run` & tự dọn tiến trình thua cuộc), schema `custom_providers.json` thử nghiệm chống SSRF, và **Thiết lập 1 chạm** tự mở ngay mã QR khi sẵn sàng.
 
 </td>
 <td width="50%" valign="top">
@@ -84,6 +85,7 @@ Nhấn trực tiếp vào các liên kết bên dưới để tải bộ cài đ
 - **Git Worktree Pro, Terminal Stream, Bảo mật & Hệ sinh thái**: Tạo/chuyển sửa dở (`carryChanges`)/Diff/Merge 2 bước Dry-Run/xóa **Git Worktree** ngay trên `SessionControlSheet`/`WorkspaceScreen`/`DiffScreen`, xem diff tô màu + **Stage / Commit (AI gợi ý) / Pull / Push / Chuyển nhánh**, terminal tác vụ ANSI + `Ctrl+C`, mã hóa token **fail-closed** Android Keystore (`AES-256-GCM`), **Khóa & Xác thực Bước 2 Sinh trắc học (Step-Up Biometric)** cho lệnh nguy hiểm & chế độ `auto`, và **Widget Màn hình chính Android**.
 - **Turn UX Pro, Side Chats, Time Machine & Code Review (`v2.3.0`)**: Hội thoại phụ Chỉ đọc `SideChatSheet` (chế độ `Simple` + *Break down* + thẻ *"Cần bạn quyết định"*), thẻ Next-Step `wrap_up`, `PlanCard` thu gọn được, `TurnSticky`, `EditRollup`, `SteerFloat` & `QueueTail` tương tác, khôi phục prompt khi dừng sớm, Cross-Engine Turn Fork, `BurnForecast` + Warm/Cold Cost Insights + Near-Limit Triage, Time Machine & Two-Tier Rewind (cảnh báo xung đột FR-34), Guided Code Review (`FindingsBar` + `Branch-Safety Guard`), Commit từng phần theo Hunk và khôi phục `git push` 1 chạm.
 - **Smart Run, PowerShell PTY, Lịch `/loop`, Orchestration & Tìm kiếm 3 CLI (`v2.4.0`)**: `SmartRunSheet` (Tasks/Services, badge URL `ready`, chip trả lời nhanh Stdin, *"Đưa lỗi vào Chat"* không tự gửi) + tab PowerShell OSC 133 hiển thị trạng thái backpressure; chip `$terminal` và `#session` ngay trong Composer; màn hình `SchedulesScreen` (`EngineHolds`, cron/`/loop`, tùy chọn Worktree); kết quả tìm kiếm toàn văn 3 CLI ±60 ký tự hủy ngang trong `HistoryDrawer`; và thẻ cấu hình Local Provider Proxy trong `SetupScreen`.
+- **Failover Quota, Arena, File Explorer, MCP Studio & UX Tối giản (`v3.0.0`)**: Banner chuyển nhanh AI 1 chạm khi chạm giới hạn quota, **Đua đa AI (`ArenaSheet`)** (chỉ hiện khi có ≥ 2 CLI), **Duyệt tệp (`FileExplorerSheet`)** chèn đường dẫn không ghi đè nháp, **Nâng cao → MCP & Rules Studio**, chạm mở trực tiếp kết quả tìm kiếm trong `HistoryDrawer`, hộp thoại xác nhận cho thao tác xóa/đóng/ghi đè, và loại bỏ thuật ngữ kỹ thuật rườm rà.
 
 </td>
 </tr>
@@ -125,8 +127,8 @@ flowchart LR
 ## Bắt Đầu Nhanh
 
 1. **Trên PC Windows (100% Portable ZIP)**:
-   - Tải và giải nén `GravityRemote-PC-v2.5.0-win64-portable.zip` vào bất kỳ thư mục có quyền ghi nào, sau đó chạy `GravityRemote.exe` (mọi cấu hình & lịch sử nằm gọn trong `data/`).
-   - Chọn thư mục dự án (`allowed_roots`) và bật dịch vụ nền (`GravityRemote.exe --agent --tray`) — **không cần WebView2 hay cài đặt vào Windows Registry**.
+   - Tải và giải nén `GravityRemote-PC-v3.0.0-win64-portable.zip` vào bất kỳ thư mục có quyền ghi nào, sau đó chạy `GravityRemote.exe` (mọi cấu hình & lịch sử nằm gọn trong `data/`).
+   - Bấm **Thiết lập 1 chạm** để tự cấu hình, chạy dịch vụ nền và tự mở ngay mã QR — **không cần WebView2 hay cài đặt vào Windows Registry**.
    - Giữ thẻ **QR v2** mở trên giao diện GPUI (`LAN` / `Tailscale` / `PWA Magic-Link`) — phương thức nhập tay & PIN 6 số đã bị loại bỏ hoàn toàn (`POST /api/pair` trả `410 Gone`).
 2. **Trên điện thoại Android**:
    - Tải và cài đặt [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (bật *Cài đặt ứng dụng không xác định* nếu hệ thống hỏi).

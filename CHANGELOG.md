@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-25
+
+### Added & Changed
+- **Phase 13 — Cross-Vendor AI Workstation Cockpit Pivot (`Sprints 30–33`, `EC-125..EC-136`)**:
+  - **Neutral Multi-CLI Default Provider (`pcSetup/crates/core/src/providers/registry.rs`, `crates/agent/src/server/{mod.rs, providers.rs}`, `mobileSetup/...`)**: Added `resolve_effective_default` and exposed `effective_default_provider` across `/api/health` and `/api/providers` (preserving `default_provider` for backward compatibility); neutralized default UI copy across Android, PC Setup GPUI, and PWA so no single vendor is privileged.
+  - **Quota-Aware 1-Tap Failover & Experimental Custom Provider Schema (`pcSetup/crates/agent/src/stats.rs`, `crates/core/src/providers/custom.rs`, `QuotaFailoverResolver.kt`)**: Added `classify_quota_or_rate_limit_error`, `recommend_failover_target` (skipping unauthenticated providers), and a 1-tap switch banner in `WorkspaceScreen`; added strict SSRF-hardened validation schema for `data/custom_providers.json` marked `custom_providers_experimental: true` (listing/validation only).
+  - **Multi-CLI Worktree Arena (`pcSetup/crates/agent/src/{arena.rs, server/arena.rs}`, `ArenaSheet.kt`, `web_ui/app.js`)**: Race 2–3 installed AI CLIs concurrently in isolated Git worktrees, compare diff stats, preview merges safely (`dry_run = true` default + confirmation), terminate losing CLI subprocesses cleanly before removing worktrees (`stop_session_process`), and bound in-memory runs (`MAX_STORED_ARENA_RUNS = 32`). Gated in Tools to appear only when ≥ 2 CLIs are ready.
+  - **Remote File Explorer & MCP/Rules Studio (`FileExplorerSheet.kt`, `McpStudioSheet.kt`)**: Browse project source trees with human-readable sizes, block binary prompt insertion, append backticked paths without overwriting drafts (`__APPEND__:`), and inspect/approve `.mcp.json` / `AGENTS.md` with biometric step-up under a collapsible **Advanced** menu.
+- **1-Click Beginner Setup & UX Simplification**:
+  - **PC Setup (`installer.rs`, `app_state.rs`, `overview_view.rs`, `qr_view.rs`, `mod.rs`, `settings_view.rs`)**: `OneClickSetup` continues cleanly if `agy` fails when Claude Code or Codex is already installed, shows busy state, and automatically opens the QR pairing window upon completion; fixed `action_mode` (ready CLIs open login instead of reinstalling), `GuidedCliTerminal` direct `powershell.exe` spawn (`CREATE_NEW_CONSOLE`), QR bounds check, and draft/tab clobbering.
+  - **Android & PWA Cleanup**: Removed internal/technical jargon across UI (`-SkipNativeBuild`, `FR-34`, `OTPT/SAS`, `PowerCreateRequest`, `SC_MONITORPOWER`, `OSC 133`, `DPAPI`, `EngineHolds`, `WoL`, `anti-S0ix`, `SHA-256`, `raw JSON`, stale `PIN` labels); hid duplicate bottom nav on empty hero and extra hero row; added confirmation dialogs for destructive actions (remove PC, delete schedule, close session, force-overwrite rewind); made `HistoryDrawer` full-text search hits clickable; fixed `DiffScreen` overlapping Tasks tab, `CodeReviewSheet` stuck `fixingIds`, and API 35 bar color deprecation warnings.
+- **Security, Stability & CI Fixes**:
+  - Fixed SSRF host/authority validation & expanded `RESERVED_IDS` in `custom.rs`, Codex `"not logged in"` auth false positive & enabled overlay & semver punctuation trimming in `registry.rs`, tray command injection (`powershell.exe -NoExit` + `.current_dir`) in `tray.rs`, `used_pct` vs `utilization` scaling and partial trailing JSONL reads in `stats.rs`, and `Instant::checked_sub` panic guard in `server/mod.rs`.
+  - Fixed Clippy lints (`strip_prefix`, char arrays, `sort_by_key`, moved `git_service.rs` `#[cfg(test)] mod tests` to EOF) and updated `StartupAndUiTest` (`AppLanguage.EN` + neutralized hero assertion).
+
 ## [2.5.0] - 2026-12-18
 
 ### Added & Changed

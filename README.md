@@ -44,7 +44,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 
 | Platform | Package | Requirements | Direct Download |
 | :--- | :--- | :--- | :--- |
-| **Windows PC** | `GravityRemote-PC-v2.5.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Zero Runtime Dependencies (Native GPU GPUI)** | [**Download Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
+| **Windows PC** | `GravityRemote-PC-v3.0.0-win64-portable.zip` | Windows 10 / 11 (`x86_64`), **Zero Runtime Dependencies (Native GPU GPUI)** | [**Download Portable `.zip`**](https://github.com/Tiendat99/GravityRemote/releases/latest) |
 | **Android Mobile** | `GravityRemote.apk` | Android 8.0+ (`minSdk 26`, `targetSdk 35`) | [**Download `.apk`**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) |
 | **Checksums** | `SHA256SUMS.txt` | Optional integrity verification | [**View SHA-256**](https://github.com/Tiendat99/GravityRemote/releases/latest/download/SHA256SUMS.txt) |
 
@@ -71,6 +71,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 - **In-App MCP Server (`127.0.0.1:0`), Time Machine & Pro Git (`v2.3.0`)**: Streamable-HTTP MCP server (`wrap_up`, `update_plan`, `report_code_review`, `check_mermaid`) with Origin/Host/32-byte constant-time Bearer guards & sub-agent restrictions; `StatusMachine` + `PromptMirror` reconnect reconciliation; Read-Only Side Chats (`Asides`), `SteerFloat`/`QueueTail`/Early-Stop Unsend, Cross-Engine Turn Fork (`<= 8 KB` carry); append-only JSONL Byte-Offset Time Machine (`timeline.rs`) + Two-Tier Rewind (**FR-34 Provenance Gate** `409`), Scratch `GIT_INDEX_FILE` Partial Hunk Commit (+ Build-Break detector), and 7-kind Push Diagnosis with 1-tap recovery.
 - **Smart Run, PowerShell OSC 133, Schedules `/loop`, Orchestration, 3-CLI Search & Local Proxy (`v2.4.0`)**: Auto-fingerprinting **Smart Run Engine** (Task/Service, `localhost:<port>` readiness, `1.2s` Stdin Quick-Reply, memoized failure diagnosis, MCP `read_run_output`); native hidden Windows **PowerShell ConPTY OSC 133** (`133;A/B/C/D;<exit>;gravity`) + `200KB/20KB` credit backpressure + `typing-guard` & 5 terminal MCP tools; cron/`/loop` **Scheduler** (`5m` sleep/wake `60s` stabilization + `EngineHolds` + Bypass Safety + Unattended `45m` Latch); **`#session` & Depth-1 Orchestration** (`PeerLoopGuard` + `ask-gate`); 256B-anchor raw-prefiltered **3-CLI Full-Text Search**; and optional **Local Loopback Provider Proxy** (Anthropic <-> OpenAI SSE/tools + Windows DPAPI + HTTPS-only external guard).
 - **Remote & Local Portable Self-Upgrade (`v2.5.0`)**: Trigger PC Host updates directly from Android (**PC Fleet → Update Host**) or locally via `GravityRemote.exe` (Native Rust GPUI **Diagnostics & Updates**) — downloads HTTPS GitHub Releases Portable `.zip`, verifies **SHA-256 + Ed25519 signatures**, checks Zip-Slip/symlinks, stops running listeners, preserves portable `data/`, swaps binaries headless, and automatically restarts the agent.
+- **Cross-Vendor Cockpit, Worktree Arena & 1-Click Setup (`v3.0.0`)**: Neutral `effective_default_provider` resolution, quota-aware failover hints, **Multi-CLI Worktree Arena** (race 2–3 CLIs in parallel with `dry_run` preview & automatic loser cleanup), SSRF-hardened experimental `custom_providers.json` schema, and **1-Click Setup** that auto-opens QR pairing immediately when ready.
 
 </td>
 <td width="50%" valign="top">
@@ -84,6 +85,7 @@ Click directly below to download the latest pre-built installers from [GitHub Re
 - **Git Worktree Pro, Task Terminal, Security & Ecosystem**: Create/carry/diff/2-step dry-run merge/delete isolated **Git Worktrees** directly from `SessionControlSheet`/`WorkspaceScreen`/`DiffScreen`, colorized Git diffs + **Stage / Commit (AI suggestion) / Pull / Push / Switch Branch**, streaming ANSI Task Terminal + `Ctrl+C`, fail-closed Android Keystore (`AES-256-GCM`) token vault, **Step-Up Biometric / Device Lock** for sensitive approvals & `auto` mode, and **Android Home Screen Widget**.
 - **Turn UX Pro, Side Chats, Time Machine & Guided Code Review (`v2.3.0`)**: Read-Only Side Chat sheet (`Simple` mode + *Break down* + *"Needs decision"* highlight), Next-Step `wrap_up` cards, collapsible live `PlanCard`, `TurnSticky`, `EditRollup`, `SteerFloat` & interactive `QueueTail`, early-stop composer restore, Cross-Engine Turn Fork, `BurnForecast` & Warm/Cold Cost Insights + Near-Limit Triage, Time Machine scrubber with Two-Tier Rewind (FR-34 conflict surface), Guided Code Review (`FindingsBar` + `Branch-Safety Guard`), selective Hunk Commit, and 1-tap Push Recovery.
 - **Smart Run, PowerShell PTY, Schedules, Orchestration & 3-CLI Search (`v2.4.0`)**: `SmartRunSheet` (fingerprinted Tasks/Services, `ready` Service URL pill, interactive Stdin Quick-Reply, *"Insert Error into Chat"* draft handoff) + PowerShell OSC 133 tab with backpressure status; `$terminal` and `#session` composer autocomplete chips; dedicated `SchedulesScreen` (`EngineHolds` banner, `/loop` & cron toggles, Worktree execution); cancel-on-type 3-CLI Full-Text Search snippets in `HistoryDrawer`; and optional Local Provider Proxy configuration in `SetupScreen`.
+- **Quota Failover, Arena, File Explorer, MCP Studio & Minimal UX (`v3.0.0`)**: 1-tap quota-aware CLI failover banner, **Multi-CLI Arena** (`ArenaSheet`, shown when 2+ CLIs are ready), **File Explorer** (`FileExplorerSheet` with non-destructive draft append), collapsible **Advanced → MCP & Rules Studio**, clickable search hits in `HistoryDrawer`, confirmation dialogs for destructive actions, and plain-language jargon-free copy throughout.
 
 </td>
 </tr>
@@ -125,8 +127,8 @@ flowchart LR
 ## Quick Start
 
 1. **On Windows PC (100% Portable ZIP)**:
-   - Download and extract `GravityRemote-PC-v2.5.0-win64-portable.zip` to any writable folder and run `GravityRemote.exe` (all state stays self-contained in `data/`).
-   - Pick your workspace folders (`allowed_roots`) and start the background agent (`GravityRemote.exe --agent --tray`) — **zero WebView2 or installer required**.
+   - Download and extract `GravityRemote-PC-v3.0.0-win64-portable.zip` to any writable folder and run `GravityRemote.exe` (all state stays self-contained in `data/`).
+   - Click **One-Click Setup** to configure, start the background agent, and automatically open the QR code — **zero WebView2 or installer required**.
    - Keep the **QR v2** card open in GPUI (`LAN` / `Tailscale` / `PWA Magic-Link`) — manual PIN entry has been removed (`POST /api/pair` returns `410 Gone`).
 2. **On Android**:
    - Download and install [`GravityRemote.apk`](https://github.com/Tiendat99/GravityRemote/releases/latest/download/GravityRemote.apk) (enable *Install unknown apps* if prompted).
