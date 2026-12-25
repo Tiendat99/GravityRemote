@@ -76,7 +76,7 @@ class StartupAndUiTest {
         composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("btn_check_app_update"))
         composeRule.onNodeWithTag("btn_check_app_update").assertIsDisplayed()
 
-        val englishStrings = AppStrings.resolve(AppLanguage.ENGLISH, Locale.US)
+        val englishStrings = AppStrings.resolve(AppLanguage.EN, Locale.US)
         composeRule.onNodeWithContentDescription("Back to chat").performClick()
         composeRule.onNodeWithText(englishStrings.heroWelcomeNoPc).assertIsDisplayed()
 

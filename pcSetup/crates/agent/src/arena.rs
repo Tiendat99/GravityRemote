@@ -138,7 +138,7 @@ impl ArenaManager {
 
     pub fn list(&self) -> Vec<ArenaRun> {
         let mut items: Vec<ArenaRun> = self.runs.lock().unwrap().values().cloned().collect();
-        items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        items.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
         items
     }
 
