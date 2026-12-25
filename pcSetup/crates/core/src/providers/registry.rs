@@ -249,8 +249,8 @@ pub fn extract_semver_from_output(raw: &str) -> Option<String> {
     for token in raw.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')') {
         let cleaned = token
             .trim()
-            .trim_end_matches(|c: char| c == '.' || c == ';' || c == ':' || c == '"' || c == '\'')
-            .trim_start_matches(|c: char| c == 'v' || c == 'V' || c == '"' || c == '\'');
+            .trim_end_matches(['.', ';', ':', '"', '\''])
+            .trim_start_matches(['v', 'V', '"', '\'']);
         if SemVer::parse(cleaned).is_ok() {
             return Some(cleaned.to_string());
         }

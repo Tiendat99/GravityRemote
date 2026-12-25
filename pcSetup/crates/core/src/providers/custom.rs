@@ -61,8 +61,7 @@ pub fn default_custom_providers_path() -> PathBuf {
 
 fn is_allowed_base_url(raw: &str) -> bool {
     let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.starts_with("https://") {
-        let rest = &trimmed["https://".len()..];
+    if let Some(rest) = trimmed.strip_prefix("https://") {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         return !authority.is_empty() && !authority.contains('@');
     }
